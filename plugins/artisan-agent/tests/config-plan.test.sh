@@ -776,6 +776,20 @@ test_a_ticket_with_no_criteria_anywhere_makes_the_plan_unapprovable_and_is_named
   assert_status 1 "$SCRIPTS/state.sh" init "$PROJECT/.artisan-agent/runs/r1" "$TEST_TMPDIR/plan.json"
 }
 
+# #480: a draft's hand-written acceptance list does not hide a ticket whose
+# body has no checkboxes: verify.sh reads the tracker, so it would refuse.
+test_a_drafts_own_acceptance_does_not_hide_a_body_with_no_checkboxes() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  jq '.tickets["10"].acceptance = ["written by hand from prose"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  put_issue 10 $'## What\n**Done when:** it retries'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
+  assert_eq '["10"]' "$(jq -c .criteria_missing "$TEST_TMPDIR/plan.json")"
+  assert_eq '["written by hand from prose"]' "$(jq -c '.tickets["10"].acceptance' "$TEST_TMPDIR/plan.json")" "the draft's list is kept"
+  assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "Not approvable yet: 1 ticket(s) with no acceptance criteria"
+}
+
 # #215: a plan built from to-plan.sh graph takes a ticket's criteria from its
 # triage comment, so it is not missing criteria and a Human-check criterion
 # there is flagged.

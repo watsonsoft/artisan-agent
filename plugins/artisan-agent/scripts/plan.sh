@@ -61,6 +61,10 @@
 #                  the draft, the issue body or a triage "Agent Brief" comment
 #                  (criteria.py ticket; body wins, then the newest comment;
 #                  a heading "Agent brief (triage, <date>)" needs no disclaimer).
+#                  A draft's own `acceptance` list does not hide one (#480):
+#                  verify.sh reads the tracker, so a ticket whose issue has no
+#                  criteria is listed whatever the draft says (not one with a
+#                  ticket_path, which verify.sh reads from its file).
 #                  tickets.<t>.acceptance_source says where a read list came
 #                  from ("body" or the comment's url). While one stands the
 #                  plan is not approvable: render says so, state.sh init refuses.
@@ -342,8 +346,9 @@ cmd_build() {
       minutes_per_merge: $m.minutes, from_runs: $m.runs} + (if $m.note then {note: $m.note} else {} end))')
   fi
   # A ticket the draft gives no `acceptance` list gets its criteria from its
-  # issue body (criteria.py extract); a draft's own list wins and its issue is
-  # not read. Tickets whose issue can't be read are named on stderr.
+  # issue body (criteria.py extract); a draft's own list wins, but a body
+  # that has no criteria still flags the ticket (#480: verify.sh reads the
+  # tracker, not the draft). Tickets whose issue can't be read are named on stderr.
   local repo="" t="" issue="" tc="" pt="" unchecked=""
   repo=$(jq -r '.repo // ""' "$draft")
   while IFS= read -r t; do
@@ -362,7 +367,8 @@ cmd_build() {
     out=$(printf '%s' "$out" | jq --arg t "$t" --argjson c "$tc" --argjson pt "$pt" '
       (if .tickets[$t].acceptance == null
        then .tickets[$t].acceptance = $c.criteria | .tickets[$t].acceptance_source = $c.source else . end)
-      | if ($pt | length) > 0 then .tickets[$t].playtest = $pt else . end')
+      | if ($pt | length) > 0 then .tickets[$t].playtest = $pt else . end
+      | if ($c.criteria | length) == 0 and (.tickets[$t].ticket_path // "") == "" then .tickets[$t].criteria_unread = true else . end')
   done < <(printf '%s' "$out" | jq -r '.tickets | to_entries[] | select((.value.human_check_for // null) == null) | .key')
   if [ -n "$unchecked" ]; then
     printf 'plan.sh: could not read the issue for %s: those tickets'"'"' criteria were not checked for Human check or merge-gate flags\n' "$unchecked" >&2
@@ -370,7 +376,9 @@ cmd_build() {
   # A ticket that still has no criteria (neither the draft, the body nor an
   # Agent Brief comment gave any) can't be verified: the plan isn't approvable.
   out=$(printf '%s' "$out" | jq '.criteria_missing = [.tickets | to_entries[]
-    | select((.value.human_check_for // null) == null and .value.acceptance != null and (.value.acceptance | length) == 0) | .key]')
+    | select((.value.human_check_for // null) == null
+        and ((.value.acceptance != null and (.value.acceptance | length) == 0) or (.value.criteria_unread // false))) | .key]
+    | .tickets |= map_values(del(.criteria_unread))')
   # The verifier's deadline (#347), for the ticket with the most criteria: the
   # recorded checks' measured time plus a criteria allowance, or the fixed
   # value without history. A plan's own verifier.minutes is not set here.
