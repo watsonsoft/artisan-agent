@@ -539,6 +539,13 @@ STATE_JQ_DEFS='
      "seam-card": "new seam (decision card)"}[.]
     // (if startswith("area:") then "area \(.[5:]) gate setting" else . end);
   def seam_card: ((.criterion? // "") | tostring) == "3";
+  # A smell-only rework (#468): a rework ticket (plan.tickets.<t>.rework_of)
+  # whose evidence cards, if any, are all review remarks left as is
+  # (job 13) that is no new seam. Its risk gate folds into the next gate.
+  def smell_only_rework($t):
+    (.plan.tickets[$t | tostring].rework_of? // null) != null
+    and ((.tickets[$t | tostring].evidence.decisions? // []) as $d
+         | all($d[]; ((.job? // "") | tostring) == "13" and (seam_card | not)));
   def human_check_for($t):
     (.tickets[$t | tostring].human_check.for? // .plan.tickets[$t | tostring].human_check_for? // null)
     | if . == null then null else tostring end;

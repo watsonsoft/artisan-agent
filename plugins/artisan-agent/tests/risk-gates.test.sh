@@ -281,6 +281,47 @@ test_a_risk_gate_with_an_unmerged_dependent_opens_and_holds_as_before() {
   assert_eq held "$("$G" holds "$RUN_DIR" 1 2)"
 }
 
+# A rework (#468) of ticket 9 whose cards are all job 13 (review remarks left
+# as is) is a smell-only rework: its risk gate folds although 2 waits on it.
+rework_with_job() { # ticket job criterion
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .plan.tickets[$t].rework_of = "9"
+    | .tickets[$t] |= (.status = "merged" | .merge_commit = "abcdef1234567"
+      | .evidence = {ticket: $t, verdict: "pass",
+          acceptance: [{criterion: "t\($t).txt exists", met: true, evidence: {tests: ["tests/t.sh"]}}],
+          unsure: [],
+          decisions: [{job: ($j | tonumber), question: "Rename it?", choice: "leave", alternative: "rename",
+                       by: "worker \($t)", kind: "engineering", criterion: $c, confidence: "firm"}]})' \
+    --arg t "$1" --arg j "$2" --arg c "$3"
+}
+
+test_a_smell_only_reworks_risk_gate_folds_though_a_dependent_waits() {
+  setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  rework_with_job 1 13 none
+  local out=
+  out=$("$G" sync "$RUN_DIR")
+  assert_contains "$out" "folded risk-2 into"
+  assert_eq folded "$(state_get '.review_gates[] | select(.id == "risk-2") | .status')"
+  assert_eq free "$("$G" holds "$RUN_DIR" 1 2)"
+}
+
+test_a_rework_with_a_new_seam_card_opens_its_own_risk_gate() {
+  setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  rework_with_job 1 3 3
+  local out=
+  out=$("$G" sync "$RUN_DIR")
+  assert_not_contains "$out" "folded"
+  assert_eq open "$(state_get '.review_gates[] | select(.id == "risk-2") | .status')"
+  assert_eq held "$("$G" holds "$RUN_DIR" 1 2)"
+}
+
+test_a_smell_only_reworks_kept_risk_gate_still_opens() {
+  setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"], "own": true}, {"kind": "end"}]'
+  rework_with_job 1 13 none
+  assert_not_contains "$("$G" sync "$RUN_DIR")" "folded"
+  assert_eq open "$(state_get '.review_gates[] | select(.id == "risk-2") | .status')"
+}
+
 test_a_kept_risk_gate_opens_on_its_own() {
   setup_risk '[{"kind": "slice", "tickets": ["3", "4"]}, {"kind": "risk", "after": "3", "tests": ["new-seam"], "own": true}, {"kind": "end"}]'
   merged_with_cards 4 none
