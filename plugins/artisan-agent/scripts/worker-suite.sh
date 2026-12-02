@@ -3,9 +3,8 @@
 # cuts across scripts (whole-tree rule checks, one script's output read
 # through another), and a red merge gate costs a new attempt, so the worker
 # (/artisan-agent:implement) runs the project's recorded suite on its own
-# commit before it writes its result. It runs on the home PC: the host the
-# merge gate's local fallback uses (ci_gate.fallback_host, default
-# home-wsl), in a fresh clone of the commit sent there as a git bundle
+# commit before it writes its result. It runs on the home PC: the host
+# ci_gate.fallback_host names (default home-wsl), in a fresh clone of the commit sent there as a git bundle
 # (lib/remote-suite-lib.sh). When the host doesn't answer, nothing runs here:
 # a full local suite is the slow case #376 ruled out, so the worker runs the
 # guard tests and its covering tests instead. The merge gate still runs the

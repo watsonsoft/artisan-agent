@@ -2,6 +2,10 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## Unreleased
+
+- **No CI verdict parks the run:** a CI-mode merge gate that gets no verdict (no runner started the run within `ci_gate.start_wait_minutes`, or the push or dispatch failed) parks the run on CI naming the commit and merges nothing. The local fallback of #386 is gone; `ci_gate.local_fallback` is no longer read. A `local` gate is unchanged (#461).
+
 ## 0.15.0 (2026-11-27)
 
 Merge gates that read CI failures correctly, runs whose record survives a lost machine, plan-step checks that catch problems before dispatch, and an end gate that does the routine work.

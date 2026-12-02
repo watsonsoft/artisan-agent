@@ -1663,14 +1663,9 @@ launch_gate() {
       args+=(--reuse-run "$reuse_run" --reuse-sha "$reuse_sha")
     fi
     [ "${1:-}" != --resume ] || args+=(--resume)
-    # The third tier (#386): no runner took the run, so the suite runs on the
-    # fallback host or here, unless the project turned it off.
-    local fb=
-    fb=$(ci_fallback)
-    if [ "$(jq -r .on <<<"$fb")" = true ]; then
-      args+=(--fallback-command "$suite" --fallback-log "$RUN_DIR/$suite_log"
-             --fallback-host "$(jq -r .host <<<"$fb")" --start-minutes "$(jq -r .start_minutes <<<"$fb")")
-    fi
+    # A run no runner takes in the start window parks the gate (#461): the
+    # suite is never run here in its place.
+    args+=(--start-minutes "$(ci_start_minutes)")
   else
     args=(local --dir "$(integration_worktree)" --command "$suite"
           --log "$RUN_DIR/$suite_log")
@@ -1816,15 +1811,11 @@ finish_gate() {
       if [ "$rc" -eq 7 ]; then
         apply '.tickets[$t].suite = ({command: $c, passed: false}
             + ($g | {mode, workflow, branch, sha, run_id, url, conclusion, jobs})
-            + {tier: ($g.tier // "ci")} + (if $g.fallback then {fallback: $g.fallback} else {} end)
+            + {tier: ($g.tier // "ci")}
             + (if $g.runner_reruns then {runner_reruns: $g.runner_reruns} else {} end)
             + (if $g.base_check then {base_check: $g.base_check} else {} end))' \
           --arg t "$t" --arg c "$suite" --argjson g "$GATE_JSON"
         why="CI went red after merging ($(jq -r '.conclusion' <<<"$GATE_JSON") on $url); the merge was undone"
-        if [ "$(jq -r '.fallback != null' <<<"$GATE_JSON")" = true ]; then
-          url=$(jq -r '"the local fallback on \(.fallback.host), \(.fallback.log)"' <<<"$GATE_JSON")
-          why="the suite failed after merging, run on $(jq -r '.fallback.host' <<<"$GATE_JSON") because CI gave no verdict ($(jq -r '.fallback.why' <<<"$GATE_JSON"); $(jq -r '.fallback.log' <<<"$GATE_JSON")); the merge was undone"
-        fi
         if is_urgent_sync "$t"; then
           gate_failed "$t" "$why"
           state_die 7 "wave.sh: #$t not merged: CI concluded $(jq -r '.conclusion' <<<"$GATE_JSON") for the merge ($url)"
@@ -1851,7 +1842,7 @@ finish_gate() {
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .reused then {reused, relied_on, why} else {} end)
       + (if .runner_reruns then {runner_reruns} else {} end)
-      + {tier: (.tier // "ci")} + (if .fallback then {fallback} else {} end)
+      + {tier: (.tier // "ci")}
       + (if .base_check then {base_check, failing_tests} else {} end)' <<<"$GATE_JSON")
   fi
   if is_urgent_sync "$t"; then
@@ -2068,7 +2059,7 @@ batch_outcome() {
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .failing_tests then {failing_tests} else {} end)
       + (if .runner_reruns then {runner_reruns} else {} end)
-      + {tier: (.tier // "ci")} + (if .fallback then {fallback} else {} end)
+      + {tier: (.tier // "ci")}
       + (if .base_check then {base_check} else {} end)' <<<"$GATE_JSON")
     note_ci_wait "$rc" "$(get -c '{batch: .merge_batch.id, tickets: .merge_gate.tickets}')"
   fi
@@ -2336,19 +2327,13 @@ ci_setting() { # key
   printf '%s\n' "$v"
 }
 
-# The local fallback (#386), as {on, host, start_minutes}: ci_gate's
-# local_fallback (default true), fallback_host (default home-wsl; empty for
-# this machine only) and start_wait_minutes (default 10), each the plan's,
-# else the project's.
-ci_fallback() {
-  local p= c=
-  p=$(get -c '.plan.config.ci_gate // {}')
-  c=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -c '.ci_gate // {}') || c='{}'
-  [ -n "$c" ] || c='{}'
-  jq -nc --argjson p "$p" --argjson c "$c" '
-    def pick($k; $d): if ($p | has($k)) and $p[$k] != null then $p[$k] elif ($c | has($k)) and $c[$k] != null then $c[$k] else $d end;
-    {on: (pick("local_fallback"; true) != false), host: (pick("fallback_host"; "home-wsl") | tostring),
-     start_minutes: pick("start_wait_minutes"; 10)}'
+# The minutes a gate run may wait for a runner to start it (#461):
+# ci_gate.start_wait_minutes, the plan's, else the project's, default 10.
+ci_start_minutes() {
+  local v=""
+  v=$(get -c '.plan.config.ci_gate.start_wait_minutes // empty')
+  [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -r '.ci_gate.start_wait_minutes // empty')
+  printf '%s\n' "${v:-10}"
 }
 
 # The merge gate's waits before rerunning jobs no runner picked up (#258):
