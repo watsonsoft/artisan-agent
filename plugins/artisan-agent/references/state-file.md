@@ -106,6 +106,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 
 - `kind` is `exception` (a ticket out of attempts or blocked; adds `issue` and `gate` once its exception gate is open) or `design` (a worker stopped for a design question; adds `recommendation`)
 - `end-gate` and `pr-boundary` (`references/end-gate.md`) among others, including an `exception` with `reason: "guardrail-base"` (no ticket: `base`, `ref`, `product`, `fingerprint`, `base_only`, `ref_only`, `files`, `options`, and `applied` once a halt answer was carried out)
+- and an `exception` with `reason: "no-criteria"` (#480: `verify.sh start` found no acceptance criteria on the ticket and blocked it; the question names the ticket and what to add)
 - and `overrun` (`gate`, `issue`, `gate_actions: ["defer"]`, `options`) and `usage` (`window`, `resets_at`, `options`)
 - and `base-red` (#195: merging is parked on a red base, `base_park`; decided by `wave.sh unpark-base` with `choice: "base fixed"`)
 - and `orchestrator-exit` (#171: the orchestrator exited without finishing its wave; `cause`: `nonzero-exit`, `error_max_turns`, `budget`, `deadline`, `not-completed`, `no-verdict` or `unmerged`; `wave`, `tickets` (its wave's unfinished tickets), `detail`, `orchestrator`, `attempt`, `options: ["resume", "retry", "halt"]`, and `applied` once `wave.sh status` or `launch` carried the answer out).

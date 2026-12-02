@@ -288,7 +288,8 @@ cmd_start() {
   else
     ccount=$(printf '%s' "$criteria" | jq length) || ccount=""
   fi
-  if ! [ "$ccount" -gt 0 ]; then
+  case "$ccount" in ''|*[!0-9]*) die "could not count #$t's criteria" ;; esac
+  if [ "$ccount" -eq 0 ]; then
     # #480: not an error the orchestrator can only exit on. The ticket is
     # blocked with a decision that names the cause, so the wave carries on.
     local why="no acceptance criteria on #$t: add checkbox criteria to the ticket, then retry"
