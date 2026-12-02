@@ -1366,3 +1366,15 @@ test_mg_wave_passes_the_plans_rate_limit_threshold_to_the_gate() {
   assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq "0" "$(state_get '[.events[] | select(.event == "rate-limited")] | length')"
 }
+
+test_mg_rate_limit_hit_while_polling_waits_then_parks_with_the_rate_limited_kind() {
+  setup_ci
+  # Plenty left for the dispatch, then 50 with the reset 2 s away on every read.
+  printf '5000 3600\n50 2\n' >"$FAKE_GH_DIR/rate-limit"
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  ARTISAN_CI_RATE_CHECK_SECONDS=0 mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 5))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
+}

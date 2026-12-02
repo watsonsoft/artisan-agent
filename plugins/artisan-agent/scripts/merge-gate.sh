@@ -589,7 +589,7 @@ is_rate_limit_error() { printf '%s' "$1" | grep -Eiq 'rate limit|secondary rate|
 
 CI_BASE=
 cmd_ci() {
-  local derr="" timeout=30 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} conclusion="" resume=0 allowed=""
+  local derr="" timeout=30 run="" id="" view="" deadline=0 poll=0 poll_start=0 conclusion="" resume=0 allowed=""
   local reuse_run="" reuse_sha=""
   local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
@@ -626,7 +626,8 @@ cmd_ci() {
   case "$CI_POLL" in '' | *[!0-9]*) die "--poll-seconds must be a whole number" ;; esac
   case "$CI_RATE_MIN" in '' | *[!0-9]*) die "--rate-threshold must be a whole number" ;; esac
   # The poll interval grows from this start while the run is in progress.
-  poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
+  poll_start=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
+  poll=$poll_start
   allowed="$timeout minutes"
   if [ "$deadline" -gt 0 ]; then allowed="the gate's deadline"; else deadline=$(($(date +%s) + timeout * 60)); fi
 
@@ -663,6 +664,16 @@ cmd_ci() {
   # waiting for it and parks (#461). Off without --start-minutes.
   start_by=$(($(date +%s) + ${start_minutes:-0} * 60))
   while :; do
+    # Near the API limit, wait for the reset before reading the run; one that
+    # cannot be waited out before the deadline ends the wait as no verdict.
+    if ! rate_guard "$deadline"; then
+      delete_branch
+      [ -n "$seen_run" ] || seen_run='{}'
+      run_taken "$seen_run" || cancel_queued "$seen_run"
+      RATE_KIND=rate-limited
+      record "$seen_run" "$RATE_WHY; no conclusion from $CI_WF for $CI_SHA"
+      return 19
+    fi
     run=$(find_run)
     # A run listed before and missing now is a failed or short poll, not a
     # run that vanished: keep the last listing (#455).
@@ -686,16 +697,7 @@ cmd_ci() {
     # The interval grows by half each poll up to four times its start, so a
     # long run costs few API calls (#460).
     poll=$((poll + poll / 2))
-    [ "$poll" -le $((${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} * 4)) ] || poll=$((${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} * 4))
-    # Near the API limit, wait for the reset before the next poll; one that
-    # cannot be waited out before the deadline ends the wait as no verdict.
-    if ! rate_guard "$deadline"; then
-      delete_branch
-      [ -n "$run" ] || run='{}'
-      run_taken "$run" || cancel_queued "$run"
-      record "$run" "$RATE_WHY; no conclusion from $CI_WF for $CI_SHA"
-      return 19
-    fi
+    [ "$poll" -le $((poll_start * 4)) ] || poll=$((poll_start * 4))
   done
   id=$(jq -r .databaseId <<<"$run")
   # The jobs, and the head SHA once more, from the run itself.
