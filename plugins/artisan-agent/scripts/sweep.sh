@@ -112,6 +112,8 @@ stop_worker() {
 
 # A failed attempt for ticket $t; jq args: --arg t, --arg reason, --argjson now.
 FAIL_FILTER="$STATE_JQ_DEFS"'failed_attempt($t; $reason; $now)'
+# The same for a session that ended without a completion line (#464).
+FAIL_NC_FILTER="$STATE_JQ_DEFS"'failed_attempt($t; $reason; "not-completed"; $now)'
 
 # An environment failure (#423): the worker's record says the machine it
 # depends on broke (the suite host's build, a tool not on PATH there), not
@@ -252,7 +254,10 @@ sweep() {
         step "$STATE_JQ_DEFS"'steered($t; $note; $now)' --arg t "$t" --argjson now "$now" \
           --arg note "$(jq -r '.note // ""' "$RUN_DIR/steering/$t.$attempt.json")"
       else
-        step "$FAIL_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now"
+        case "$("$SCRIPT_DIR/classify-worker.sh" "$RUN_DIR" "$t" "$attempt" 2>/dev/null || true)" in
+          not-completed*) step "$FAIL_NC_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now" ;;
+          *) step "$FAIL_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now" ;;
+        esac
       fi
     elif [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
       [ -n "$pid" ] && stop_worker "$pid"

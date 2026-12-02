@@ -418,7 +418,9 @@ state_usage() {
 #   current_wave: the last orchestrator's wave (0 before any); a dispatch is part of it
 #   failed_attempt(t; reason; at): attempt .attempts of ticket t failed; back to
 #     queued for a fresh worker, or blocked with an exception decision once it
-#     has used the run's attempts per ticket
+#     has used the run's attempts per ticket; failed_attempt(t; reason; kind; at)
+#     with kind "not-completed" (#464) also blocks when the ticket's automatic
+#     retry (auto_retry, the attempt wave.sh dispatch made it) ends that way
 #   ticket_areas(ts): the areas of tickets ts (plan.tickets.<t>.areas), one list
 #   join_human_check(h; t; title): Human check h of agent ticket t joins the
 #     run's scope, open (verify.sh judge's split, gate-action.sh split --human)
@@ -498,22 +500,31 @@ STATE_JQ_DEFS='
   def current_wave: ((.orchestrators // []) | last | .wave) // 0;
   # On a ticket: a verifier pass for its current attempt (verify.sh judge).
   def verified_pass: .evidence != null and .evidence.verdict == "pass" and .evidence.attempt == .attempts;
-  def failed_attempt($t; $reason; $at):
+  # A not-completed attempt (#464) is retried once, automatically: the next
+  # dispatch commits its worktree as WIP and records auto_retry (the attempt
+  # number of the retry). When that retry ends not-completed too, the gate opens
+  # even with attempts left.
+  def failed_attempt($t; $reason; $kind; $at):
     (.plan.attempts_per_ticket + (.tickets[$t].extra_attempts // 0)) as $max
     | .tickets[$t] as $tk
+    | (($kind == "not-completed") and (($tk.auto_retry // null) == $tk.attempts)) as $retry_failed
+    | (($tk.attempts - (($tk.steering // []) | length)) >= $max or $retry_failed) as $gate
     | .tickets[$t] |= (
-        .failures += [{attempt: .attempts, reason: $reason, at: $at}]
+        .failures += [{attempt: .attempts, reason: $reason, at: $at}
+                      + (if $kind == null then {} else {kind: $kind} end)
+                      + (if $retry_failed then {auto_retry: true} else {} end)]
         | .pid = null
-        | .status = (if (.attempts - ((.steering // []) | length)) >= $max then "blocked" else "queued" end))
-    | if ($tk.attempts - (($tk.steering // []) | length)) >= $max then
+        | .status = (if $gate then "blocked" else "queued" end))
+    | if $gate then
         .decisions += [{
           id: ((.decisions | length) + 1), kind: "exception", ticket: $t,
-          question: "Ticket \($t) failed \($tk.attempts) attempts (last: \($reason)). Retry with notes, reslice, take it myself or drop; or bypass or defer its exception gate?",
+          question: "Ticket \($t) failed \($tk.attempts) attempts (last: \($reason))\(if $retry_failed then "; the automatic retry after the first not-completed attempt also ended without a completion line" else "" end). Retry with notes, reslice, take it myself or drop; or bypass or defer its exception gate?",
           status: "waiting", at: $at
         }]
       else . end
     | event({event: "failed", ticket: $t, attempt: $tk.attempts, reason: $reason,
              next: .tickets[$t].status}; $at);
+  def failed_attempt($t; $reason; $at): failed_attempt($t; $reason; null; $at);
   def join_human_check($h; $t; $title):
     .plan.scope = ((.plan.scope + [$h]) | unique)
     | .plan.tickets[$h] = ((.plan.tickets[$h] // {}) + {title: $title, human_check_for: $t})

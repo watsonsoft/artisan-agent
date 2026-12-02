@@ -484,6 +484,61 @@ test_an_attempt_that_did_not_complete_is_a_failed_attempt_at_merge() {
   assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "did not complete (not-completed"
 }
 
+# #464: an attempt that ended without a completion line gets its worktree
+# committed as WIP and one automatic retry before any exception gate.
+# not_completed_attempt ticket: dispatch with a worker that writes no
+# completion line, leave uncommitted work in its worktree, and have the merge
+# record the failed attempt.
+not_completed_attempt() {
+  local t="$1" n= wt=
+  n=$(( $(state_get ".tickets[\"$t\"].attempts") + 1 ))
+  FAKE_CLAUDE_MODE=no-marker "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$t" >/dev/null
+  wait_for "$RUN_DIR/results/$t.$n.exit.json"
+  wt=$(state_get ".tickets[\"$t\"].worktree")
+  printf 'unfinished\n' >"$wt/unfinished-$n.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" ".tickets[\"$t\"].status = \"returned\""
+  assert_status 6 "$SCRIPTS/wave.sh" merge "$RUN_DIR" "$t"
+}
+
+test_a_not_completed_attempt_is_committed_as_wip_and_the_next_worker_starts_on_that_branch() {
+  setup_waves 3 1
+  not_completed_attempt 1
+  assert_eq queued "$(status_of 1)" "no exception gate after the first not-completed attempt"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.2.exit.json"
+  local branch= subjects=
+  branch=$(state_get '.tickets["1"].branch')
+  subjects=$(git -C "$PROJECT" log --format=%s "refs/heads/$branch")
+  assert_contains "$subjects" "WIP: attempt 1 of ticket 1 ended without a completion line (automatic)"
+  assert_eq "unfinished" "$(git -C "$PROJECT" show "refs/heads/$branch:unfinished-1.txt" | tr -d '\n')"
+  assert_contains "$(cat "$RUN_DIR/workers/1.2/prompt.md")" "ended without a completion line"
+  assert_contains "$(cat "$RUN_DIR/workers/1.2/prompt.md")" "A WIP commit holds its work"
+  assert_eq "wip-commit auto-retry" "$(state_get '[.events[] | select(.event == "wip-commit" or .event == "auto-retry") | .event] | join(" ")')"
+  assert_eq true "$(state_get '[.events[] | select(.event == "auto-retry")][0].automatic')"
+}
+
+test_the_automatic_retry_respects_the_attempt_limit() {
+  setup_waves 3 1
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 1'
+  not_completed_attempt 1
+  assert_eq blocked "$(status_of 1)"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')"
+}
+
+test_a_second_not_completed_attempt_opens_the_gate_naming_the_automatic_retry() {
+  setup_waves 3 1
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 3'
+  not_completed_attempt 1
+  assert_eq queued "$(status_of 1)"
+  not_completed_attempt 1
+  assert_eq blocked "$(status_of 1)" "the automatic retry ended not-completed: gate, with an attempt left"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
+  assert_contains "$(state_get '.decisions[] | select(.kind == "exception") | .question')" "automatic retry"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')"
+}
+
 # ------------------------------------------------------------- slice gates
 
 # #170: slice "greeting" is {1, 2}; 2 depends on 1, and 3 (outside the slice)
