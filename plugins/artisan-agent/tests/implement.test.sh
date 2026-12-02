@@ -112,6 +112,9 @@ test_the_record_names_the_integration_commit_merged_before_hand_in() {
   status=0; out=$("$CHECK" nocommit.json) || status=$?
   assert_eq 1 "$status" "a merge without its commit is refused"
   assert_contains "$out" "integration_merge: must be null or {branch, commit}"
+  example_record | jq '.integration_merge.commit = "the tip"' > notsha.json
+  status=0; out=$("$CHECK" notsha.json) || status=$?
+  assert_eq 1 "$status" "a commit that is not a sha is refused"
   assert_contains "$(cat "$EVIDENCE")" '`integration_merge`'
 }
 

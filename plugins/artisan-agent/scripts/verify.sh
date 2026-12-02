@@ -393,23 +393,27 @@ cmd_start() {
   } >"$prompt"
 
   estimate=$(clamp_estimate "$estimate")
-  local vname="" itip=""
+  local vname="" itip="" ibranch="$ib"
   vname=$(verifier_name "$t")   # its session name (#189), recorded with it
-  # The integration tip as the verifier starts: judge compares the commit the
-  # worker last merged with it (#269).
-  itip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$ib^{commit}" 2>/dev/null) || itip=""
+  # The tip of the branch the worker merges before hand-in, as the verifier
+  # starts: judge compares the commit the worker last merged with it (#269).
+  # An urgent ticket branches from main and merges main.
+  if [ "$(get --arg t "$t" '.tickets[$t].urgent == true')" = true ]; then
+    ibranch=${ARTISAN_MAIN_BRANCH:-$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null || echo main)}
+  fi
+  itip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$ibranch^{commit}" 2>/dev/null) || itip=""
   # Recorded before it launches, so no verifier ever runs unrecorded.
   apply '
     .tickets[$t].verifications = ((.tickets[$t].verifications // [])
       + [{attempt: $v, worker_attempt: $n, commit: $c, base: $b, model: $m, worktree: $wt, name: $vname, started_at: $now, verdict: null,
-          integration_tip: (if $itip == "" then null else $itip end),
+          integration_tip: (if $itip == "" then null else $itip end), integration_branch: $ibranch,
           checks: ($ck | {recorded, file, reason, commands: [.checks[].command | select(. as $c | $c != $leave and ($ci | index($c) | not))], results: $co}
                    + (if $leave != "" and ([.checks[].command] | index($leave)) != null
                       then {left_to_merge_gate: [$leave]} else {} end)
                    + (if $ci == [] then {} else {ci_only: $ci} end))}])
     | event({event: "verify", ticket: $t, attempt: $n, verifier: $v}; $now)' \
     --arg t "$t" --argjson v "$v" --argjson n "$n" --arg c "$tip" --arg b "$base" --arg m "$model" --arg wt "$wt" \
-    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip"
+    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip" --arg ibranch "$ibranch"
   trap - EXIT   # recorded: the claim stays, and the state file speaks for it
   local pid=
   # The project's worktree_setup (#173) runs before the verifier starts. A
@@ -485,7 +489,8 @@ ci_only_results() {
 # the merge gate. It never changes the verdict. null when no tip was recorded.
 integration_seen() {
   local t="$1" rec="$2" base="$3" tip="" merged="" ib="" behind=0 current=true note=""
-  fields tip ib -- '[(.tickets[$t].verifications[-1].integration_tip // ""), .integration.branch]' --arg t "$t"
+  fields tip ib -- '[(.tickets[$t].verifications[-1].integration_tip // ""),
+    (.tickets[$t].verifications[-1].integration_branch // .integration.branch)]' --arg t "$t"
   [ -n "$tip" ] || { echo null; return 0; }
   merged=$(printf '%s' "$rec" | jq -r '.integration_merge | objects | .commit // empty | strings')
   [ -n "$merged" ] || merged=$base

@@ -835,3 +835,19 @@ test_v_a_worker_that_merged_the_integration_tip_is_current() {
   judge_verifier 1
   assert_eq "true 0 null" "$(state_get '.tickets["1"].evidence.integration | "\(.current) \(.behind) \(.note)"')"
 }
+
+# An urgent ticket branches from main and merges main before hand-in, so the
+# verifier compares it with main's tip, not the integration branch's (#269).
+test_v_an_urgent_tickets_integration_commit_is_compared_with_main() {
+  setup_wave
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true'
+  local iwt=
+  iwt=$(state_get '.integration.worktree')
+  echo sibling >"$iwt/sibling.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -m "a sibling lands"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "$(git -C "$PROJECT" symbolic-ref --short HEAD) true" "$(state_get '.tickets["1"].evidence.integration | "\(.branch) \(.current)"')"
+}

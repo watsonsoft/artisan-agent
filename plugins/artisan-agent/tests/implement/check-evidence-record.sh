@@ -29,8 +29,9 @@ problems=$(jq -r '
     else (.results | to_entries[] | .key as $i | .value
           | need(.; ["command","passed","result"]; "checks.results[\($i)]")) end),
   (select(has("integration_merge")) | .integration_merge |
-    select(. != null and (type != "object" or (.branch | type) != "string" or (.commit | type) != "string"))
-    | "integration_merge: must be null or {branch, commit}: the integration commit merged before hand-in"),
+    select(. != null and (type != "object" or (.branch | type) != "string"
+      or (.commit | type) != "string" or (.commit | test("^[0-9a-f]{7,40}$") | not)))
+    | "integration_merge: must be null or {branch, commit}: the integration commit merged before hand-in, commit a sha"),
   (select(has("status")) | oneof(.status; ["complete","blocked","failed"]; "status")),
   (select(has("acceptance")) | .acceptance |
     if type != "array" or length == 0 then "acceptance: must be a non-empty array"
