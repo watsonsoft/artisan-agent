@@ -20,7 +20,7 @@ problems=$(jq -r '
   def oneof($v; $allowed; $where):
     select(($allowed | index($v)) == null) | "\($where): \($v | tojson) is not one of \($allowed | join(", "))";
 
-  need(.; ["ticket","status","branch","commit","base","acceptance","tests","checks","unsure","decisions","review","findings"]; "record"),
+  need(.; ["ticket","status","branch","commit","base","integration_merge","acceptance","tests","checks","unsure","decisions","review","findings"]; "record"),
   (select(has("checks")) | .checks |
     if type != "object" or (.recorded | type) != "boolean" then "checks: must be checks.sh run output, with recorded true or false"
     elif (.results | type) != "array" then "checks: results must be an array"
@@ -28,6 +28,9 @@ problems=$(jq -r '
     elif .recorded and (.results | length) == 0 and ([(.not_run // [])[] | tostring | select(contains("left to the merge gate"))] | length) == 0 then "checks: recorded checks, but none ran"
     else (.results | to_entries[] | .key as $i | .value
           | need(.; ["command","passed","result"]; "checks.results[\($i)]")) end),
+  (select(has("integration_merge")) | .integration_merge |
+    select(. != null and (type != "object" or (.branch | type) != "string" or (.commit | type) != "string"))
+    | "integration_merge: must be null or {branch, commit}: the integration commit merged before hand-in"),
   (select(has("status")) | oneof(.status; ["complete","blocked","failed"]; "status")),
   (select(has("acceptance")) | .acceptance |
     if type != "array" or length == 0 then "acceptance: must be a non-empty array"

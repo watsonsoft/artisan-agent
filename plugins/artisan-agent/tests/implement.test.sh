@@ -96,6 +96,34 @@ test_the_record_says_where_the_full_suite_ran_and_its_counts() {
   assert_contains "$(cat "$EVIDENCE")" '`tests.files`'
 }
 
+# #269: the integration commit the worker merged before hand-in, or null
+# when the integration branch had not moved since its base.
+test_the_record_names_the_integration_commit_merged_before_hand_in() {
+  local out= status=0
+  example_record | jq -e '.integration_merge | .branch == "run/p12-1114" and (.commit | test("^[0-9a-f]{7,40}$"))' >/dev/null \
+    || fail "the example names no integration commit merged before hand-in"
+  example_record | jq '.integration_merge = null' > unmoved.json
+  "$CHECK" unmoved.json || fail "a record whose integration branch did not move is valid with null"
+  example_record | jq 'del(.integration_merge)' > missing.json
+  out=$("$CHECK" missing.json) || status=$?
+  assert_eq 1 "$status" "a record that says nothing of the integration branch is refused"
+  assert_contains "$out" "record: missing integration_merge"
+  example_record | jq '.integration_merge = {branch: "run/p12-1114"}' > nocommit.json
+  status=0; out=$("$CHECK" nocommit.json) || status=$?
+  assert_eq 1 "$status" "a merge without its commit is refused"
+  assert_contains "$out" "integration_merge: must be null or {branch, commit}"
+  assert_contains "$(cat "$EVIDENCE")" '`integration_merge`'
+}
+
+test_the_skill_and_brief_merge_the_integration_branch_before_hand_in() {
+  local body=
+  body=$(cat "$SKILL")
+  assert_contains "$body" "Merge the current integration branch"
+  assert_contains "$body" "integration_merge"
+  assert_contains "$body" "git merge-base --is-ancestor"
+  assert_contains "$(cat "$PLUGIN_ROOT/scripts/wave.sh")" "merge the current integration branch"
+}
+
 test_a_record_whose_full_suite_failed_is_not_complete() {
   local out= status=0
   example_record | jq '.tests.full_suite.passed = false | .tests.full_suite.counts = {passed: 9, failed: 1}' > red.json
