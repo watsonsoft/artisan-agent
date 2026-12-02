@@ -218,6 +218,58 @@ test_mb_a_batch_gate_still_running_returns_20_and_a_later_call_finishes_the_batc
   assert_eq 2 "$(gates)" "the batch, then [1] green: 2 is red without a gate of its own"
 }
 
+test_mb_a_red_gate_overrides_a_merge_the_reconciler_recorded_while_the_gate_ran() {
+  setup_batch
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  ready 1 a.txt
+  ready 2 BROKEN
+  # The gate is still running (the CI run, then its base check, takes seconds)
+  # when the call returns, as when the PC rebooted mid-gate.
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
+  # A resumed orchestrator's reconcile sees both merge commits on the
+  # integration branch while the gate runs, and records them merged.
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  assert_eq "merged merged" "$(state_get '[.tickets["1","2"].status] | join(" ")')" "reconcile recorded the merges"
+  local i=0
+  MERGE_STATUS=20
+  while [ "$MERGE_STATUS" -eq 20 ]; do
+    i=$((i + 1)); [ "$i" -le 30 ] || fail "the batch never settled"
+    merge_batch 2
+  done
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged queued" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq 1 "$(state_get '.tickets["2"].failures | length')" "the red gate is recorded as a failure"
+  assert_eq ci "$(state_get '.tickets["2"].failures[0].kind')"
+  assert_eq null "$(state_get '.tickets["2"].merge_commit')" "no merge commit stays on a red ticket"
+  assert_eq '["1"]' "$(state_get '[.integration.merges[].ticket] | tojson')"
+  ! git -C "$PROJECT" cat-file -e "run/r1:BROKEN" 2>/dev/null || fail "the red ticket is on the integration branch"
+}
+
+test_mb_a_red_gate_overrides_a_merge_the_reconciler_recorded_for_a_single_ticket() {
+  setup_ci
+  verified_ticket
+  red_ci_with_log failure
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  assert_eq merged "$(state_get '.tickets["1"].status')" "reconcile recorded the merge"
+  local i=0
+  MERGE_STATUS=20
+  while [ "$MERGE_STATUS" -eq 20 ]; do
+    i=$((i + 1)); [ "$i" -le 30 ] || fail "the gate never settled"
+    merge_1
+  done
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq null "$(state_get '.tickets["1"].merge_commit')"
+  assert_eq '[]' "$(state_get '[.integration.merges[].ticket] | tojson')"
+}
+
 test_mb_ci_giving_a_batch_no_verdict_parks_the_run_and_unpark_lets_the_batch_merge_afresh() {
   setup_batch
   ready 1 a.txt

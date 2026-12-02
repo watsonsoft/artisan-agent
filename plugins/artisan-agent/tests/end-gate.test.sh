@@ -165,6 +165,23 @@ test_a_one_ticket_bug_run_has_one_end_gate_leading_with_the_failing_test() {
   assert_eq "end-gate" "$(state_get '.decisions[-1].kind')"
 }
 
+test_open_refuses_a_merged_ticket_whose_merge_commit_is_off_the_integration_tip() {
+  setup_end
+  # Ticket 2's recorded merge commit sits on a branch the integration branch never merged.
+  echo stray >"$TEST_TMPDIR/w2/stray.txt"
+  git_quiet -C "$TEST_TMPDIR/w2" add -A
+  git_quiet -C "$TEST_TMPDIR/w2" commit -m stray
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].merge_commit = $c' --arg c "$(git -C "$TEST_TMPDIR/w2" rev-parse HEAD)"
+  assert_status 6 "$E" open "$RUN_DIR"
+  "$E" open "$RUN_DIR" >/dev/null 2>"$TEST_TMPDIR/open.err" || true
+  assert_contains "$(cat "$TEST_TMPDIR/open.err")" "#2 ($(git -C "$TEST_TMPDIR/w2" rev-parse --short=7 HEAD))"
+  [ "$(state_get '.end_gate.issue // "none"')" = none ] || fail "an end gate was opened"
+  # Once the ticket's merge commit is on the tip again, the gate opens.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].merge_commit = $c' --arg c "$M2"
+  "$E" open "$RUN_DIR" >/dev/null
+  [ -n "$(state_get '.end_gate.issue // empty')" ] || fail "the end gate did not open"
+}
+
 # ------------------------------------------------------------ PR boundaries
 
 test_per_slice_from_the_product_guardrail_cuts_one_pr_per_slice() {
