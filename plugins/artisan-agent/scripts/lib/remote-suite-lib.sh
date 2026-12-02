@@ -1,5 +1,5 @@
-# The suite on another machine over ssh (#386, #406): the merge gate's local
-# fallback and a worker's full suite before hand-in both run it this way. The
+# The suite on another machine over ssh (#386, #406): a worker's full suite
+# before hand-in runs this way (the merge gate's local fallback did too, until #461). The
 # commit goes there as a git bundle into a fresh clone that is removed after,
 # so nothing on the host has to be set up per project and two runs never
 # share a checkout.

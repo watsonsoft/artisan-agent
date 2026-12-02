@@ -49,7 +49,6 @@
 #                    [--timeout-minutes M | --deadline EPOCH] [--resume] [--remote R]
 #                    [--skip-path PATTERN]... [--base SHA] [--reuse-run ID --reuse-sha W]
 #                    [--runner-waits "M..."] [--start-minutes S]
-#                    [--fallback-command CMD --fallback-log FILE [--fallback-host H]]
 #       push SHA (a commit in the git checkout D) to branch B on remote R
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
 #       workflow_dispatch run on B whose head SHA is SHA, and delete B, pass
@@ -97,16 +96,12 @@
 #       (green, red or 19) gains runner_reruns: [{attempt, waited_minutes,
 #       jobs, conclusion}]. A cancel without the annotation, or beside a real
 #       failure, is judged as before.
-#       Every record has tier: "ci", unless the local fallback (#386) gave
-#       the verdict. With --fallback-command, a gate CI gave no verdict
-#       because no runner took the run (the push or dispatch failed, or the
-#       run was still queued after S minutes, default 10, or at the deadline;
-#       a queued run is cancelled) runs CMD itself: on host H when it answers
-#       ssh within 10 seconds, in a fresh clone of SHA sent there as a git
-#       bundle, else (or when that clone fails) in D on this machine. The
-#       record is then tier "local:<machine>", conclusion success or failure,
-#       fallback {why (CI's), host, command, log, passed}, output in FILE;
-#       exit 0 or 7. A run a runner started is never judged this way.
+#       Every record has tier: "ci": a merge on the CI gate needs a CI
+#       verdict (#461). A gate CI gave no verdict because no runner took the
+#       run (the push or dispatch failed, or the run was still queued after
+#       S minutes of --start-minutes; a queued run is cancelled, also at
+#       the deadline) is 19, the why naming the commit. It never runs the suite
+#       itself. A run a runner started is judged as before.
 #       A red record (exit 7) also holds failing_tests: what failed-tests
 #       read from the run's failed jobs (#176).
 #       --base (#195) is the integration tip before the merge (a merge
@@ -188,8 +183,6 @@ set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/lib/detach-lib.sh"
 # shellcheck source=lib/priority-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/priority-lib.sh"
-# shellcheck source=lib/remote-suite-lib.sh
-. "$(cd "$(dirname "$0")" && pwd)/lib/remote-suite-lib.sh"
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HOST_FILE=${ARTISAN_HOME:-$CFG/artisan-agent}/host.json
@@ -499,7 +492,7 @@ runner_retry() {
   return 19
 }
 
-# ------------------------------------------------ the local fallback (#386)
+# ------------------------------------------------ no runner took the run (#461)
 
 # run_started run-json: a runner has taken the run (it is past queued,
 # waiting, requested or pending). An empty run (none listed) has not.
@@ -508,54 +501,15 @@ run_started() {
   case "$(jq -r '.status // ""' <<<"$1")" in '' | queued | waiting | requested | pending) return 1 ;; esac
 }
 
-# When no runner took the gate run (the push or dispatch failed, or the run
-# never started), the gate runs the suite itself: on FB_HOST when it answers
-# ssh, else on this machine. Off when FB_CMD is empty.
-FB_CMD= FB_LOG= FB_HOST=
-fb_on() { [ -n "$FB_CMD" ]; }
-
 # cancel_queued run-json: cancel a run no runner took, so none starts it
-# after the gate has judged the commit itself.
+# after the gate has given up on it.
 cancel_queued() {
   [ "$1" = '{}' ] || [ -z "$1" ] || gh run cancel "$(jq -r .databaseId <<<"$1")" -R "$CI_REPO" >/dev/null 2>&1 || true
 }
 
-# fb_host_up / fb_remote: the suite on FB_HOST (lib/remote-suite-lib.sh):
-# its exit status, FB_NO_CHECKOUT when the clone could not be made there, or
-# ssh's 255 when the link failed: then it runs here.
-FB_NO_CHECKOUT=$REMOTE_NO_CHECKOUT
-fb_host_up() { remote_host_up "$FB_HOST"; }
-fb_remote() { remote_suite "$FB_HOST" "$CI_DIR" "$CI_SHA" "$FB_CMD" "$FB_LOG"; }
-
-# fallback why: the gate's verdict from a local run, CI having given none
-# (why). Prints the record (tier local:<machine>, conclusion success or
-# failure, fallback {why, host, command, log, passed}); 0 green, 7 red.
-fallback() {
-  local why="$1" machine="" rc=0 passed=true
-  mkdir -p "$(dirname "$FB_LOG")"
-  if fb_host_up; then
-    machine=$FB_HOST
-    fb_remote || rc=$?
-  fi
-  if [ -z "$machine" ] || [ "$rc" -eq "$FB_NO_CHECKOUT" ] || [ "$rc" -eq 255 ]; then
-    [ -z "$machine" ] || echo "merge-gate.sh: no verdict from $machine (could not check out $CI_SHA there, or ssh failed: $rc); running the suite here" >&2
-    rc=0
-    machine=$(hostname -s 2>/dev/null || hostname)
-    priority_init || exit 1
-    (cd "$CI_DIR" && priority_run sh -c "$FB_CMD") >"$FB_LOG" 2>&1 || rc=$?
-  fi
-  [ "$rc" -eq 0 ] || passed=false
-  echo "merge-gate.sh: CI gave no verdict ($why); ran the suite on $machine: $([ "$passed" = true ] && echo passed || echo failed)" >&2
-  record '{}' "" | jq -c --arg m "local:$machine" --arg why "$why" --arg c "$FB_CMD" --arg l "$FB_LOG" --argjson p "$passed" \
-    '.tier = $m | .conclusion = (if $p then "success" else "failure" end)
-     | .fallback = {why: $why, host: ($m | ltrimstr("local:")), command: $c, log: $l, passed: $p}'
-  [ "$passed" = true ] || return 7
-}
-
 # no_runner why: CI gave no verdict because no runner took the run: the
-# fallback's verdict when it is on, else the no-verdict record and 19.
+# no-verdict record and 19. The suite is never run here instead (#461).
 no_runner() {
-  if fb_on; then fallback "$1"; return $?; fi
   record '{}' "$1"
   return 19
 }
@@ -564,7 +518,7 @@ CI_BASE=
 cmd_ci() {
   local timeout=30 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-20} conclusion="" resume=0 allowed=""
   local reuse_run="" reuse_sha=""
-  local window=0 red="" infra="" attempt="" w="" start_minutes=10 start_by=0
+  local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0
   local -a skip=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -582,9 +536,6 @@ cmd_ci() {
       --reuse-run) [ $# -ge 2 ] || usage; reuse_run=$2; shift 2 ;;
       --reuse-sha) [ $# -ge 2 ] || usage; reuse_sha=$2; shift 2 ;;
       --runner-waits) [ $# -ge 2 ] || usage; CI_RUNNER_WAITS=$2; shift 2 ;;
-      --fallback-command) [ $# -ge 2 ] || usage; FB_CMD=$2; shift 2 ;;
-      --fallback-log) [ $# -ge 2 ] || usage; FB_LOG=$2; shift 2 ;;
-      --fallback-host) [ $# -ge 2 ] || usage; FB_HOST=$2; shift 2 ;;
       --start-minutes) [ $# -ge 2 ] || usage; start_minutes=$2; shift 2 ;;
       *) usage ;;
     esac
@@ -593,8 +544,7 @@ cmd_ci() {
   case "$CI_BRANCH" in ci/*) ;; *) die "the gate branch must be under ci/, not $CI_BRANCH" ;; esac
   case "$timeout" in '' | *[!0-9]*) die "--timeout-minutes must be a whole number" ;; esac
   case "$deadline" in '' | *[!0-9]*) die "--deadline must be an epoch second" ;; esac
-  case "$start_minutes" in '' | *[!0-9]*) die "--start-minutes must be a whole number" ;; esac
-  [ -z "$FB_CMD" ] || [ -n "$FB_LOG" ] || die "--fallback-command needs --fallback-log"
+  case "$start_minutes" in *[!0-9]*) die "--start-minutes must be a whole number" ;; esac
   for w in $CI_RUNNER_WAITS; do
     case "$w" in *[!0-9]*) die "--runner-waits must be whole numbers of minutes, not \"$CI_RUNNER_WAITS\"" ;; esac
   done
@@ -603,12 +553,12 @@ cmd_ci() {
     if try_reuse "$reuse_run" "$reuse_sha"; then return 0; fi
     if try_skip ${skip[@]+"${skip[@]}"}; then return 0; fi
     if ! git -C "$CI_DIR" push -q "$CI_REMOTE" "$CI_SHA:refs/heads/$CI_BRANCH" >/dev/null 2>&1; then
-      no_runner "could not push $CI_BRANCH to $CI_REMOTE"
+      no_runner "could not push $CI_BRANCH to $CI_REMOTE for $CI_SHA"
       return $?
     fi
     if ! gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$CI_BRANCH" >/dev/null 2>&1; then
       delete_branch
-      no_runner "could not dispatch $CI_WF on $CI_BRANCH (gh workflow run failed)"
+      no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
       return $?
     fi
   fi
@@ -617,26 +567,23 @@ cmd_ci() {
   # The base check's own span: as long as the gate itself was given.
   window=$((deadline - $(date +%s)))
   [ "$window" -ge 60 ] || window=60
-  # A run no runner has started by then never will (#386): with the fallback
-  # on, the gate stops waiting for it.
-  start_by=$(($(date +%s) + start_minutes * 60))
+  # A run no runner has started by then never will (#386): the gate stops
+  # waiting for it and parks (#461). Off without --start-minutes.
+  start_by=$(($(date +%s) + ${start_minutes:-0} * 60))
   while :; do
     run=$(find_run)
     if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then break; fi
-    if fb_on && [ "$(date +%s)" -ge "$start_by" ] && ! run_started "$run"; then
+    if [ -n "$start_minutes" ] && [ "$(date +%s)" -ge "$start_by" ] && ! run_started "$run"; then
       cancel_queued "$run"
       delete_branch
-      fallback "no runner started $CI_WF for $CI_SHA within $start_minutes minutes"
+      no_runner "no runner started $CI_WF for $CI_SHA within $start_minutes minutes"
       return $?
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       delete_branch
       [ -n "$run" ] || run='{}'
-      if fb_on && ! run_started "$run"; then
-        cancel_queued "$run"
-        fallback "no runner started $CI_WF for $CI_SHA within $allowed"
-        return $?
-      fi
+      # A run still queued at the deadline is cancelled, so none starts it later.
+      run_started "$run" || cancel_queued "$run"
       record "$run" "no conclusion from $CI_WF for $CI_SHA within $allowed"
       return 19
     fi
