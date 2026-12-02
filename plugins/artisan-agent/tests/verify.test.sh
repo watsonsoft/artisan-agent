@@ -460,6 +460,17 @@ test_v_a_record_from_another_plugin_version_fails_the_attempt_naming_both_versio
   assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "$run_version"
 }
 
+test_v_the_retry_note_names_a_process_failure_beside_an_unmet_criterion() {
+  setup_wave
+  export WORKER_PLUGIN_VERSION=0.12.0 VERIFIER_UNMET="It says hi"
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  local reason
+  reason=$(state_get '.tickets["1"].failures[-1].reason')
+  assert_contains "$reason" "1 of 2 criteria unmet, first: It says hi"
+  assert_contains "$reason" "plugin version 0.12.0, the run's is $RUN_PLUGIN_VERSION"
+}
+
 test_v_a_record_with_no_plugin_version_fails_the_attempt() {
   setup_wave
   export WORKER_PLUGIN_VERSION=""

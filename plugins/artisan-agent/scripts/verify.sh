@@ -795,8 +795,9 @@ cmd_judge() {
       ([.acceptance[] | select(.human == true) | .criterion] | tojson),
       ([.acceptance[] | select(.unmeetable.verifier_agrees == true)] | length),
       (([.acceptance[] | select((.met | not) and .human != true and .gate != true) | .criterion] | first) as $u
-        | if $u == null then "the record fails the process checks, first: \(.process_failures[0])"
-          else "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \($u)" end)]' \
+        | (if $u == null then "" else "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \($u)" end) as $unmet
+        | (if (.process_failures | length) == 0 then "" else "the record fails the process checks, first: \(.process_failures[0])" end) as $proc
+        | [$unmet, $proc | select(. != "")] | join("; "))]' \
     || die "could not read the evidence contract for #$t"
   if [ "$cverdict" = pass ] && [ "$hcrit" != "[]" ]; then
     if [ -n "$tpath" ]; then
