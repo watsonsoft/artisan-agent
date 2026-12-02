@@ -450,10 +450,10 @@ ci_only_results() {
   if [ "$run" = null ]; then
     why="no green CI run for $commit in the worker's evidence (ci_runs); the worker runs worker-ci.sh run on its branch for a check that can't run locally"
   elif [ "$(printf '%s' "$run" | jq -r '.conclusion')" != success ]; then
-    why="no green CI run for $commit: the worker's last run for it, $(printf '%s' "$run" | jq -r '.run_id'), concluded $(printf '%s' "$run" | jq -r '.conclusion // "nothing"')"
+    why="no green CI run for $commit: the worker's last run for it, $(printf '%s' "$run" | jq -r '.run_id'), concluded $(printf '%s' "$run" | jq -r '.conclusion // "nothing"'); fix it and run worker-ci.sh run again"
     run=null
   elif [ "$(printf '%s' "$run" | jq -c --argjson ck "$ck" '$ck.ci_only - (.checks // [])')" != '[]' ]; then
-    why="no green CI run for $commit covering $(printf '%s' "$run" | jq -r --argjson ck "$ck" '$ck.ci_only - (.checks // []) | join(", ")')"
+    why="no green CI run for $commit covering $(printf '%s' "$run" | jq -r --argjson ck "$ck" '$ck.ci_only - (.checks // []) | join(", ")'); run worker-ci.sh run again"
     run=null
   else
     id=$(printf '%s' "$run" | jq -r .run_id)
