@@ -448,7 +448,7 @@ ci_only_results() {
   run=$(jq -c --arg c "$commit" '[(.ci_runs // [])[] | objects | select(.sha == $c)] | last // null' "$rec" 2>/dev/null) || run=null
   [ -n "$run" ] || run=null
   if [ "$run" = null ]; then
-    why="no green CI run for $commit in the worker's evidence (ci_runs)"
+    why="no green CI run for $commit in the worker's evidence (ci_runs); the worker runs worker-ci.sh run on its branch for a check that can't run locally"
   elif [ "$(printf '%s' "$run" | jq -r '.conclusion')" != success ]; then
     why="no green CI run for $commit: the worker's last run for it, $(printf '%s' "$run" | jq -r '.run_id'), concluded $(printf '%s' "$run" | jq -r '.conclusion // "nothing"')"
     run=null

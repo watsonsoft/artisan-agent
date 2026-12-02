@@ -1111,6 +1111,7 @@ test_mg_worker_ci_the_verifier_fails_a_commit_with_no_green_run_for_a_ci_only_ch
   judged_ticket
   assert_eq fail "$(state_get '.tickets["1"].evidence.verdict')"
   assert_contains "$(state_get '.tickets["1"].evidence.acceptance[0].evidence.why')" "no green CI run"
+  assert_contains "$(state_get '[.tickets["1"].evidence.checks.results[] | select(.ci) | .result] | join(" ")')" "worker-ci.sh run"
   assert_eq '["sh e2e.sh:false"]' "$(state_get '[.tickets["1"].evidence.checks.results[] | select(.ci) | "\(.command):\(.passed)"] | tojson')"
 }
 
