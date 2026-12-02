@@ -271,7 +271,7 @@ queue_sync_decision() {
 # "what" ends the refusal: "not merged", "not verified".
 ATTEMPT= TIP=
 check_returned() {
-  local who="$1" t="$2" what="$3" status= cls= branch= claimed= hands_done=
+  local who="$1" t="$2" what="$3" status= cls= branch= claimed= hands_done= named=
   # One read for the checks below (#185); only a failed attempt writes, and
   # then the call ends.
   fields status ATTEMPT hands_done branch claimed -- '.tickets[$t] | [.status // "", .attempts,
@@ -284,6 +284,14 @@ check_returned() {
     # A classifier error is not a dead session: stop, and let the caller run it again.
     cls=$("$SCRIPT_DIR/classify-worker.sh" "$RUN_DIR" "$t" "$ATTEMPT") \
       || state_die 1 "$who: could not classify #$t attempt $ATTEMPT; nothing recorded, run it again"
+  fi
+  # A max-turns exit goes to the verifier only when the commit its result names
+  # is in the repository (#474); otherwise it is a failed attempt.
+  if [ "$cls" = "completed max-turns" ]; then
+    named=$(jq -r '.commit // ""' "$RUN_DIR/results/$t.$ATTEMPT.result.json" 2>/dev/null) || named=
+    if [ -z "$named" ] || ! git -C "$MAIN" rev-parse -q --verify "$named^{commit}" >/dev/null 2>&1; then
+      cls="failed turns"
+    fi
   fi
   case "$cls" in
     running*) state_die 8 "$who: #$t's worker is still running; wait for its exit record" ;;

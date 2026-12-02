@@ -500,6 +500,20 @@ test_a_max_turns_exit_with_a_complete_result_goes_to_the_verifier_with_a_signal(
   assert_eq 1 "$(state_get '[.events[] | select(.event == "max-turns-exit" and .ticket == "1")] | length')"
 }
 
+# #474: a max-turns exit whose complete result names a commit that is not in
+# the repository is a failed attempt, as before.
+test_a_max_turns_exit_whose_result_commit_is_missing_is_a_failed_attempt() {
+  setup_waves 3 1
+  export FAKE_CLAUDE_MODE=turns-nocommit
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
+  assert_status 6 "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1
+  assert_eq queued "$(status_of 1)"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "did not complete (failed turns"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "max-turns-exit")] | length')"
+}
+
 # #464: an attempt that ended without a completion line gets its worktree
 # committed as WIP and one automatic retry before any exception gate.
 # not_completed_attempt ticket: dispatch with a worker that writes no
