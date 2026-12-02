@@ -1039,6 +1039,9 @@ $reviews"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
   human_checks_line
+  # The merge gate's waits for the GitHub API limit's reset (#460).
+  get -r '[.events[]? | select(.event == "rate-limited")] | select(length > 0)
+    | "rate-limited: \(length) gate wait\(if length == 1 then "" else "s" end) for the GitHub API limit (last: \(last.remaining) calls left, waited \(last.wait_seconds)s)"'
   [ "$next" != stranded ] || echo "$stranded"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
   [ "$next" != halted ] || get '"halted: \(.halted.reason) (\(.halted.tickets | map("#" + .) | join(", "))); nothing more launches until the Artisan decides"'
@@ -1712,6 +1715,8 @@ launch_gate() {
     # A run no runner takes in the start window parks the gate (#461): the
     # suite is never run here in its place.
     args+=(--start-minutes "$(ci_start_minutes)")
+    # Stay under the GitHub API limit (#460).
+    args+=(--poll-seconds "$(ci_gate_number poll_seconds 60)" --rate-threshold "$(ci_gate_number rate_limit_threshold 300)")
   else
     args=(local --dir "$(integration_worktree)" --command "$suite"
           --log "$RUN_DIR/$suite_log")
@@ -2318,7 +2323,11 @@ note_ci_wait() {
     | ((if $fin == "" then $now else ($fin | fromdateiso8601) end) - ($g.at // $now)) as $s
     | event({event: "ci-wait", gate: $g.gate, sha: $g.sha, tier: ($r.tier // "ci"),
              minutes: (if $s < 0 then 0 else ($s / 6 | round) / 10 end),
-             outcome: (if $rc == 0 then "success" elif $rc == 7 then "red" elif ($r.kind // "") == "infrastructure" then "infrastructure" else "no-verdict" end)} + $who; $now)' \
+             outcome: (if $rc == 0 then "success" elif $rc == 7 then "red" elif ($r.kind // "") == "infrastructure" then "infrastructure" else "no-verdict" end)} + $who; $now)
+    # Each wait for the API limit to reset (#460), shown by wave.sh status.
+    | reduce (($r.rate_limited // [])[]) as $x (.;
+        event({event: "rate-limited", gate: $g.gate, remaining: $x.remaining, threshold: $x.threshold,
+               wait_seconds: $x.wait_seconds, reset: $x.reset} + $who; $x.at))' \
     --arg fin "$fin" --argjson rc "$1" --argjson who "$2" --argjson r "$(jq -c 'if type == "object" then . else {} end' <<<"${GATE_JSON:-null}")"
 }
 
@@ -2380,6 +2389,15 @@ ci_start_minutes() {
   v=$(get -c '.plan.config.ci_gate.start_wait_minutes // empty')
   [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -r '.ci_gate.start_wait_minutes // empty')
   printf '%s\n' "${v:-10}"
+}
+
+# A whole-number ci_gate setting (#460), the plan's else the project's, else
+# the default: ci_gate_number poll_seconds 60.
+ci_gate_number() { # key default
+  local v=""
+  v=$(ci_setting "$1" 2>/dev/null) || v=""
+  case "$v" in '' | *[!0-9]*) v=$2 ;; esac
+  printf '%s\n' "$v"
 }
 
 # The merge gate's waits before rerunning jobs no runner picked up (#258):
