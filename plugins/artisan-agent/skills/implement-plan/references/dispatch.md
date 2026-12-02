@@ -44,7 +44,7 @@ You are the worker for ticket <ticket>, attempt <n>, in run <run-id>.
 - Base: <sha> (the integration branch run/<run-id>). Your branch: agent/<ticket>, already checked out here.
 - Expected output: <from the plan>
 - Write the evidence record to the result file named below, as in references/evidence-record.md.
-- Do not close the ticket, edit the tracker, merge or push. Do not use git stash; commit instead.
+- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when the recorded checks include one with runs_locally: never (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/<ticket> branch and waits for the gate workflow. Make no other push.
 - Brief: <the plan's brief, if any>
 - This is a retry. The last attempt failed: <reason>      (attempt 2 only)
 ```

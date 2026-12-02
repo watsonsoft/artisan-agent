@@ -7,7 +7,7 @@ description: Build one ticket in the current worktree as a pipeline worker. Buil
 
 Build one ticket on the current branch, in the current worktree, and leave behind two things: commits, and an **evidence record** the orchestrator, verifier and packet read instead of your transcript. The Artisan judges your work through that record, so the decisions you made alone have to be visible in it. That is the point of this skill: interface shape and review fixes are not decided silently.
 
-You are a worker. You never close your ticket, merge or push your branch, or edit the tracker. Those are orchestrator jobs, and an agent that judges its own completion has no independent check.
+You are a worker. You never close your ticket, merge your branch, or edit the tracker, and you push only through `worker-ci.sh` (step 5, for a check that can't run here). Those are orchestrator jobs, and an agent that judges its own completion has no independent check.
 
 Anything in the record that the Artisan will read (decision cards, what you were unsure of, notes) follows `${CLAUDE_PLUGIN_ROOT}/ARTISAN.md`: each decision card arrives with the choice already made and the strongest alternative named (rules 2 and 3).
 

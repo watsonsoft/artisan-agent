@@ -264,6 +264,20 @@ test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
   assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is home-wsl, reached over ssh"
 }
 
+# #476: the brief forbids merging and pushing, except worker-ci.sh for a check
+# that never runs locally.
+test_the_worker_brief_allows_only_worker_ci_to_push() {
+  setup_wave
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local brief=
+  brief=$(cat "$RUN_DIR/prompts/1.1.md")
+  assert_contains "$brief" "Do not close the ticket, edit the tracker or merge."
+  assert_contains "$brief" "worker-ci.sh"
+  assert_contains "$brief" "runs_locally"
+  assert_contains "$brief" "Make no other push"
+}
+
 test_a_one_ticket_run_ends_merged_green_and_closed() {
   setup_wave
   start_and_launch
