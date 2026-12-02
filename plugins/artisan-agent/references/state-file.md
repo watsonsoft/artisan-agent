@@ -281,7 +281,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `dispatch` (`ticket`, `attempt`, `pid`; `unrecorded: true` when the sweep recorded a launch whose dispatch was stopped before it recorded it, #190)
 - `result` (`ticket`, `attempt`, `status`)
 - `verify` and `verified` (above)
-- `wip-commit` (`ticket`, `attempt`, `commit`, `automatic: true`; `wave.sh dispatch`, #464: the uncommitted work of a not-completed attempt committed as WIP) and `auto-retry` (`ticket`, `attempt`, `why`, `automatic: true`: the ticket's one automatic retry started)
+- `wip-commit` (`ticket`, `attempt`, `commit`, `automatic: true`; `wave.sh dispatch`, #464: the uncommitted work of a not-completed attempt committed as WIP) and `auto-retry` (`ticket`, `attempt`, `why`, `automatic: true`: the ticket's one automatic retry started); `max-turns-exit` (`ticket`, `attempt`; `wave.sh merge` and `verify.sh`, #474: the attempt hit `--max-turns` after writing a complete result naming a commit, so it went to the verifier instead of failing; logged once per attempt)
 - `failed` (`ticket`, `attempt`, `reason`, `next`, and `kind: "ci"` for a red CI merge gate)
 - `blocked` (`ticket`, `reason`)
 - `merge` (`ticket`, `commit`, and `source: "reconcile"` when the reconciler found it in git)
