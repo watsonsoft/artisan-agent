@@ -315,6 +315,14 @@ test_a_rework_with_a_new_seam_card_opens_its_own_risk_gate() {
   assert_eq held "$("$G" holds "$RUN_DIR" 1 2)"
 }
 
+test_a_risk_gate_on_a_ticket_that_is_no_rework_opens_though_its_cards_are_job_13() {
+  setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  rework_with_job 1 13 none
+  "$SCRIPTS/state.sh" update "$RUN_DIR" 'del(.plan.tickets["1"].rework_of)'
+  assert_not_contains "$("$G" sync "$RUN_DIR")" "folded"
+  assert_eq open "$(state_get '.review_gates[] | select(.id == "risk-2") | .status')"
+}
+
 test_a_smell_only_reworks_kept_risk_gate_still_opens() {
   setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"], "own": true}, {"kind": "end"}]'
   rework_with_job 1 13 none
