@@ -1,3 +1,4 @@
+# whole-tree rule: hooks.json wiring and main-checkout protection
 # Main-checkout protection and the one-run-per-repo lock: the plugin hook
 # (guard/protect.sh), its generated wiring, and the two fallbacks that work
 # with the plugin hook disabled (git pre-commit hook, run-lock.sh check).
