@@ -2347,7 +2347,7 @@ base_park() {
   names=$(test_names "$(jq -c '.base_check.base.failing_tests // {}' <<<"$GATE_JSON")")
   [ -n "$names" ] || names=$(test_names "$(jq -c '.failing_tests // {}' <<<"$GATE_JSON")")
   # The failed job and step, and a network or runner error as flaky (#458).
-  steps=$(jq -r '(.base_check.base.failed_steps // []) | map("\(.job): \(.step // "the job")" + (if .error then " (\(.error | .[0:160]))" else "" end)) | join("; ")' <<<"$GATE_JSON")
+  steps=$(jq -r '(.base_check.base.failed_steps // []) | map("\(.job): \(.step // "the job")" + (if .error then " (\(.error | gsub("[\\r\\n]+"; " ") | .[0:160]))" else "" end)) | join("; ")' <<<"$GATE_JSON")
   flaky=$(jq -r '.base_check.base.flaky // false' <<<"$GATE_JSON")
   if [ -z "$names" ]; then
     names="no test named in its log"

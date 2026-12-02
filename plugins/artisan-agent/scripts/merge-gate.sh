@@ -859,7 +859,7 @@ cmd_infra_failure() {
 # failed_step_summary run-id: {failed_steps: [{job, step, error}], flaky} for
 # a red run whose log names no test, so its park can say which step failed
 # and whether a network or runner error caused it (#458). Flaky also when
-# the failed jobs' log shows a network error. Reads nothing: {} .
+# the failed jobs' log shows a network error. {} when the run cannot be read.
 failed_step_summary() {
   local view="" inf="" log=""
   view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null) || { echo '{}'; return 0; }
@@ -964,7 +964,8 @@ base_check() {
   case "$bconc" in
     failure | timed_out)
       btests=$(failed_tests "$(jq -r .databaseId <<<"$brun")" 50)
-      bsteps=$(failed_step_summary "$(jq -r .databaseId <<<"$brun")") ;;
+      # A test named in the log is a real failure, never marked flaky (#458).
+      bsteps=$(failed_step_summary "$(jq -r .databaseId <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
