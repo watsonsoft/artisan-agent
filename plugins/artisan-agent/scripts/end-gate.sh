@@ -987,6 +987,7 @@ cmd_finish() {
     retire_designs || die "some designs are not retired; fix that and run end-gate.sh finish again"
     if [ -n "$waiting" ]; then echo "Run $RUN_ID has ended; designs still waiting on their PR's merge:$waiting."
     else echo "Run $RUN_ID has ended; every design it ships is retired."; fi
+    release_lock   # the chat may have taken it back since (#454)
     tidy_run
     return 0
   fi
