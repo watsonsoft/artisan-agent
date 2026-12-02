@@ -15,7 +15,7 @@ Before anything else, read the design standards in force: run `${CLAUDE_PLUGIN_R
 
 ## 2. Start or resume
 
-- **Start**: settle with the Artisan the design's name and the journey steps it touches, then run `design.sh start --name "<name>" --step <step> [--step <step>]... [--designer <who>] [--no-fetch]`. A design starts from prod: with an origin it fetches origin first and works from `origin/<default branch>`; with none, from the local default branch. It captures a "before" screenshot of each step from that base with the recorded capture command, cuts `feature/<slug>` and `prototype/<slug>` from it, and opens the design ticket (label `design`) recording both branches, the tool link, the designer, the steps and the base it was cut from. It never touches the main checkout. If the fetch fails it stops and says why: retry, or, with the Artisan's say-so, pass `--no-fetch` to start from origin as last fetched (the ticket records that). With no capture command recorded it stops: project setup records one.
+- **Start**: settle with the Artisan the design's name and the journey steps it touches, then run `design.sh start --name "<name>" --step <step> [--step <step>]... [--designer <who>] [--no-fetch]`. A design starts from prod: with an origin it fetches origin first and works from `origin/<default branch>`; with none, from the local default branch. It captures a "before" screenshot of each step from that base with the recorded capture command, cuts `feature/<slug>` and `prototype/<slug>` from it, and opens the design ticket (label `design`) recording both branches, the tool link, the designer, the steps and the base it was cut from. It never touches the main checkout. If the fetch fails it stops and says why: retry, or, with the Artisan's say-so, pass `--no-fetch` to start from origin as last fetched (the ticket records that). With no capture command recorded the product has no app yet (pre-code): `start` captures nothing, records "no before: pre-code" on the design ticket in place of the screenshots' folder, and carries on with the branches and the ticket. `journey` and `approve` work as usual after it.
 - **What is in progress**: `design.sh status` lists the open design tickets.
 - **Resume**: `design.sh resume <n>` prints a design ticket's branches, links, designer, steps and screenshots' folder. Pick up from there.
 
@@ -59,6 +59,10 @@ With the server connected, the adapter does three things, each only when the Art
 - **Write a design**: `use_figma` writes and edits frames on the canvas. Writing is remote-server only.
 
 With or without the server, the Figma file's link is the tool link: comment it on the design ticket (`gh issue comment <n> --body "**Tool link:** <figma link>"`) and pass `--tool-link <figma link>` at approval. Figma's tool names change: when one named here is missing, check Figma's current MCP docs and use its replacement.
+
+### Screenshots from a tool
+
+A changed step's screenshot can come from the design tool instead of the running app, which a pre-code product needs. The Artisan exports the frame to an image file (nothing exports from a canvas or Figma file automatically). Run `design.sh screenshot --design <design slug> --step <step> --image <file> [--tool-link <url>]`: it commits the image to `docs/journeys/screenshots/<step>.<ext>` on the feature branch and records the link for that step, which `approve` lists beside the step.
 
 ## 6. Approve
 
