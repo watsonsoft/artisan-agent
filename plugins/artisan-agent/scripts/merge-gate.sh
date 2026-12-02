@@ -49,6 +49,7 @@
 #                    [--timeout-minutes M | --deadline EPOCH] [--resume] [--remote R]
 #                    [--skip-path PATTERN]... [--base SHA] [--reuse-run ID --reuse-sha W]
 #                    [--runner-waits "M..."] [--start-minutes S]
+#                    [--poll-seconds P] [--rate-threshold N]
 #       push SHA (a commit in the git checkout D) to branch B on remote R
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
 #       workflow_dispatch run on B whose head SHA is SHA, and delete B, pass
@@ -64,6 +65,17 @@
 #       counts. --deadline stops waiting at that epoch second instead of M
 #       minutes from now. --resume waits on a run already dispatched on B
 #       (a gate whose runner died): no push and no new dispatch.
+#       Stays under the GitHub API limit (#460): polls every P seconds
+#       (--poll-seconds, default 60), the interval growing by half each poll
+#       up to four times P. Before it dispatches, and then at most once a
+#       minute (ARTISAN_CI_RATE_CHECK_SECONDS), it reads gh api rate_limit
+#       (which costs no call); with fewer than N calls left (--rate-threshold,
+#       default 300) it logs a rate-limited line and waits for the reset, and
+#       the record gains rate_limited: [{at, remaining, threshold, reset,
+#       wait_seconds}]. A reset past the deadline, or a dispatch GitHub
+#       refuses for the limit, is 19 with kind "rate-limited" and a why
+#       starting "rate limited:": the run parks on ci, never "no runner
+#       started".
 #       --skip-path (#168, from merge_gate_skip_paths in the config) is the
 #       release allowlist: before pushing, find the newest run of FILE that
 #       concluded success on a commit that is an ancestor of SHA; when every
@@ -169,7 +181,7 @@
 # (on|off) and ARTISAN_LOCAL_SUITE_PRIORITY (background|normal) override
 # host.json, for tests and trials; ARTISAN_HOST_OS (macos|linux) stands in for uname;
 # ARTISAN_HOME, CLAUDE_CONFIG_DIR place host.json (as login-check.sh);
-# ARTISAN_CI_POLL_SECONDS, the wait between readings (default 20).
+# ARTISAN_CI_POLL_SECONDS, the wait between readings (default 60, from ci_gate.poll_seconds; it grows by half each poll up to four times that).
 #
 # Exit status: 0 ok, 1 error, 2 usage, 7 CI concluded red (failure or
 # timed_out), 19 no CI verdict (scripts/README.md, "Exit status").
@@ -278,14 +290,52 @@ cmd_mode() { mode_choose; printf '%s\n' "$MODE"; }
 # record why: the gate's record with no conclusion.
 # With runner reruns (#258), it names them.
 CI_REPO= CI_WF= CI_BRANCH= CI_SHA= CI_DIR= CI_REMOTE=origin CI_RUNNER_WAITS="15 30" RUNNER_RERUNS='[]'
+# The poll interval's start, in seconds (#460; ci_gate.poll_seconds), and the
+# remaining API calls below which the gate waits for the reset
+# (ci_gate.rate_limit_threshold). RATE_LIMITED holds each wait, for the record;
+# RATE_KIND is "rate-limited" once a rate limit decided the gate's outcome.
+CI_POLL=60 CI_RATE_MIN=300 RATE_LIMITED='[]' RATE_KIND= RATE_LAST=0
 record() { # run-json why
   jq -nc --argjson r "$1" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
-    --argjson rr "$RUNNER_RERUNS" '
+    --argjson rr "$RUNNER_RERUNS" --argjson rl "$RATE_LIMITED" --arg kind "$RATE_KIND" '
     {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha,
      run_id: ($r.databaseId // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
      jobs: [($r.jobs // [])[] | {name, conclusion}]}
     + (if $rr == [] then {} else {runner_reruns: $rr} end)
+    + (if $rl == [] then {} else {rate_limited: $rl} end)
+    + (if $kind == "" then {} else {kind: $kind} end)
     + (if $why == "" then {} else {why: $why} end)'
+}
+
+# rate_guard deadline [force]: the GitHub API calls left, read from the
+# rate_limit endpoint (which costs none) at most every
+# ARTISAN_CI_RATE_CHECK_SECONDS (default 60) unless forced. Below
+# CI_RATE_MIN the gate logs a rate-limited entry and sleeps until the reset,
+# then reads again. Returns 1, with the park's why in RATE_WHY, when the reset
+# lies past the deadline (epoch second) or the limit is still low then.
+RATE_WHY=
+rate_guard() {
+  local deadline="$1" force="${2:-}" now="" out="" rem="" reset="" wait=""
+  now=$(date +%s)
+  [ -n "$force" ] || [ $((now - RATE_LAST)) -ge "${ARTISAN_CI_RATE_CHECK_SECONDS:-60}" ] || return 0
+  while :; do
+    now=$(date +%s)
+    RATE_LAST=$now
+    out=$(gh api rate_limit 2>/dev/null | jq -r '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null) || out=""
+    case "$out" in [0-9]*" "[0-9]*) ;; *) return 0 ;; esac
+    rem=${out% *} reset=${out#* }
+    [ "$rem" -lt "$CI_RATE_MIN" ] || return 0
+    wait=$((reset - now + 1))
+    [ "$wait" -ge 1 ] || wait=1
+    RATE_LIMITED=$(jq -c --argjson rem "$rem" --argjson min "$CI_RATE_MIN" --argjson reset "$reset" --argjson at "$now" --argjson w "$wait" \
+      '. + [{at: $at, remaining: $rem, threshold: $min, reset: $reset, wait_seconds: $w}]' <<<"$RATE_LIMITED")
+    printf 'merge-gate.sh: rate-limited: %s GitHub API calls left (below %s), waiting %ss for the reset\n' "$rem" "$CI_RATE_MIN" "$wait" >&2
+    if [ "$deadline" -gt 0 ] && [ $((now + wait)) -gt "$deadline" ]; then
+      RATE_WHY="rate limited: $rem GitHub API calls left (below $CI_RATE_MIN) and the limit resets after the gate's deadline"
+      return 1
+    fi
+    sleep "$wait"
+  done
 }
 
 delete_branch() { # [branch], default the gate's
@@ -455,7 +505,7 @@ no_runner_jobs() {
 # and returns 19.
 RUNNER_VIEW=
 runner_retry() {
-  local id="$1" view="$2" window="$3" jobs="" wait="" att=0 end=0 rr="" waited="" why="" poll=${ARTISAN_CI_POLL_SECONDS:-20}
+  local id="$1" view="$2" window="$3" jobs="" wait="" att=0 end=0 rr="" waited="" why="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
   RUNNER_VIEW=$view
   jobs=$(no_runner_jobs "$view") || return 0
   for wait in $CI_RUNNER_WAITS; do
@@ -527,9 +577,19 @@ no_runner() {
   return 19
 }
 
+# rate_limited_out why: no verdict because of GitHub's API limit (#460): the
+# record's kind says so, and the gate parks on ci like any other no-verdict.
+rate_limited_out() {
+  RATE_KIND=rate-limited
+  no_runner "$1"
+}
+
+# is_rate_limit_error text: gh's error for the API limit (HTTP 403 or 429).
+is_rate_limit_error() { printf '%s' "$1" | grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests'; }
+
 CI_BASE=
 cmd_ci() {
-  local timeout=30 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-20} conclusion="" resume=0 allowed=""
+  local derr="" timeout=30 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} conclusion="" resume=0 allowed=""
   local reuse_run="" reuse_sha=""
   local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
@@ -550,6 +610,8 @@ cmd_ci() {
       --reuse-sha) [ $# -ge 2 ] || usage; reuse_sha=$2; shift 2 ;;
       --runner-waits) [ $# -ge 2 ] || usage; CI_RUNNER_WAITS=$2; shift 2 ;;
       --start-minutes) [ $# -ge 2 ] || usage; start_minutes=$2; shift 2 ;;
+      --poll-seconds) [ $# -ge 2 ] || usage; CI_POLL=$2; shift 2 ;;
+      --rate-threshold) [ $# -ge 2 ] || usage; CI_RATE_MIN=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -561,6 +623,12 @@ cmd_ci() {
   for w in $CI_RUNNER_WAITS; do
     case "$w" in *[!0-9]*) die "--runner-waits must be whole numbers of minutes, not \"$CI_RUNNER_WAITS\"" ;; esac
   done
+  case "$CI_POLL" in '' | *[!0-9]*) die "--poll-seconds must be a whole number" ;; esac
+  case "$CI_RATE_MIN" in '' | *[!0-9]*) die "--rate-threshold must be a whole number" ;; esac
+  # The poll interval grows from this start while the run is in progress.
+  poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
+  allowed="$timeout minutes"
+  if [ "$deadline" -gt 0 ]; then allowed="the gate's deadline"; else deadline=$(($(date +%s) + timeout * 60)); fi
 
   if [ "$resume" -eq 0 ]; then
     if try_reuse "$reuse_run" "$reuse_sha"; then return 0; fi
@@ -569,14 +637,25 @@ cmd_ci() {
       no_runner "could not push $CI_BRANCH to $CI_REMOTE for $CI_SHA"
       return $?
     fi
-    if ! gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$CI_BRANCH" >/dev/null 2>&1; then
+    # Near the API limit the gate waits for the reset before it dispatches,
+    # or parks when the reset is past its deadline (#460).
+    if ! rate_guard "$deadline" force; then
       delete_branch
-      no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
+      rate_limited_out "$RATE_WHY; $CI_WF was not dispatched on $CI_BRANCH for $CI_SHA"
+      return $?
+    fi
+    if ! derr=$(gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$CI_BRANCH" 2>&1 >/dev/null); then
+      delete_branch
+      # A dispatch GitHub refused for the API limit is no verdict because of
+      # the limit, never "no runner started" (#460).
+      if is_rate_limit_error "$derr"; then
+        rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded)"
+      else
+        no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
+      fi
       return $?
     fi
   fi
-  allowed="$timeout minutes"
-  if [ "$deadline" -gt 0 ]; then allowed="the gate's deadline"; else deadline=$(($(date +%s) + timeout * 60)); fi
   # The base check's own span: as long as the gate itself was given.
   window=$((deadline - $(date +%s)))
   [ "$window" -ge 60 ] || window=60
@@ -604,6 +683,19 @@ cmd_ci() {
       return 19
     fi
     sleep "$poll"
+    # The interval grows by half each poll up to four times its start, so a
+    # long run costs few API calls (#460).
+    poll=$((poll + poll / 2))
+    [ "$poll" -le $((${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} * 4)) ] || poll=$((${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} * 4))
+    # Near the API limit, wait for the reset before the next poll; one that
+    # cannot be waited out before the deadline ends the wait as no verdict.
+    if ! rate_guard "$deadline"; then
+      delete_branch
+      [ -n "$run" ] || run='{}'
+      run_taken "$run" || cancel_queued "$run"
+      record "$run" "$RATE_WHY; no conclusion from $CI_WF for $CI_SHA"
+      return 19
+    fi
   done
   id=$(jq -r .databaseId <<<"$run")
   # The jobs, and the head SHA once more, from the run itself.
@@ -715,7 +807,7 @@ cmd_infra_failure() {
 # time), so the base is no verdict.
 BASE_RUNNER= BASE_RUNNER_VIEW=
 base_runner_retry() {
-  local brun="$1" window="$2" bid="" view="" rr="" att=1 end=0 wait="" poll=${ARTISAN_CI_POLL_SECONDS:-20}
+  local brun="$1" window="$2" bid="" view="" rr="" att=1 end=0 wait="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
   BASE_RUNNER= BASE_RUNNER_VIEW=
   bid=$(jq -r '.databaseId // empty' <<<"$brun")
   [ -n "$bid" ] || return 0
@@ -748,7 +840,7 @@ base_runner_retry() {
 # passed.
 base_check() {
   local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" btests='null' bbranch="$CI_BRANCH-base"
-  local rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-20} bunjudged=false
+  local rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
@@ -909,7 +1001,7 @@ failed_tests() {
     try=$((try + 1))
     log=$(gh run view "$id" -R "$CI_REPO" --log-failed 2>/dev/null) || log=""
     [ -z "$log" ] || break
-    [ "$try" -ge 3 ] || sleep "${ARTISAN_CI_POLL_SECONDS:-20}"
+    [ "$try" -ge 3 ] || sleep "${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}"
   done
   if [ -z "$log" ]; then
     jq -nc --arg id "$id" '{tests: [], total: 0, truncated: false, why: "could not read the failed jobs'"'"' log of run \($id) (gh run view --log-failed)"}'

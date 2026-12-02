@@ -61,6 +61,10 @@
 #                           ci-job-details  a JSON object, job name -> {steps, annotations}: merged into that job
 #                                           (the steps gh run view --json jobs gives; the annotations gh api serves)
 #                           ci-unavailable  present: the dispatch fails, as with GitHub down
+#                           ci-rate-limited present: the dispatch fails with GitHub's HTTP 403 rate limit error (#460)
+#                           rate-limit      "REMAINING RESET_IN_SECONDS": what gh api rate_limit reports
+#                                           (the core limit; reset is that many seconds from the call);
+#                                           absent, 5000 left; with more lines, each call uses up the first
 #                           ci-no-runner    a JSON list of job names no runner picks up (#258): each is
 #                                           cancelled with GitHub's "not acquired by Runner" annotation
 #                                           and the run concludes failure, though every job that ran passed
@@ -194,6 +198,16 @@ fi
 case "${1:-} ${2:-}" in
   "api "*)
     path=$2
+    if [ "$path" = rate_limit ]; then
+      rl=5000; rs=3600
+      if [ -s "$FAKE_GH_DIR/rate-limit" ]; then
+        read -r rl rs <"$FAKE_GH_DIR/rate-limit"
+        # With more lines, each call uses up the first.
+        [ "$(wc -l <"$FAKE_GH_DIR/rate-limit")" -le 1 ] || { sed 1d "$FAKE_GH_DIR/rate-limit" >"$FAKE_GH_DIR/rate-limit.tmp" && mv "$FAKE_GH_DIR/rate-limit.tmp" "$FAKE_GH_DIR/rate-limit"; }
+      fi
+      jq -cn --argjson r "$rl" --argjson s "$rs" '{resources: {core: {limit: 5000, remaining: $r, reset: ((now | floor) + $s)}}}'
+      exit 0
+    fi
     if [ "$path" = graphql ]; then
       req=$( [ "$api_input" = - ] && cat || cat "$api_input" )
       printf '%s' "$req" | jq -e '.query | test("updateIssueComment")' >/dev/null 2>&1 \
@@ -464,6 +478,7 @@ case "${1:-} ${2:-}" in
       esac
     done
     [ -n "$wf" ] && [ -n "$ref" ] || { echo "gh: workflow run needs a workflow and --ref" >&2; exit 1; }
+    [ ! -e "$FAKE_GH_DIR/ci-rate-limited" ] || { echo "gh: HTTP 403: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID." >&2; exit 1; }
     [ ! -e "$FAKE_GH_DIR/ci-unavailable" ] || { echo "gh: HTTP 503: Service Unavailable" >&2; exit 1; }
     : "${FAKE_GH_REMOTE:?set FAKE_GH_REMOTE to the git repo CI runs from}"
     sha=$(git -C "$FAKE_GH_REMOTE" rev-parse -q --verify "refs/heads/$ref^{commit}") \

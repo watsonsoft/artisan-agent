@@ -1279,3 +1279,90 @@ test_mg_no_verdict_wave_merge_on_a_run_no_runner_starts_parks_and_merges_nothing
   assert_not_contains "$(state_get '.tickets["1"].suite.tier')" "local:"
   [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with no CI verdict"
 }
+
+# ------------------------------------------- stay under the GitHub API limit (#460)
+
+test_mg_rate_limit_low_waits_logs_rate_limited_and_never_dispatches() {
+  setup_ci
+  # 50 calls left, the reset 2 s away on every read: the gate waits for it,
+  # still finds the limit low, and parks before its deadline.
+  echo "50 2" >"$FAKE_GH_DIR/rate-limit"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 5))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "was not dispatched"
+  assert_eq 50 "$(jq -r '.rate_limited[0].remaining' <<<"$MG_OUT")"
+  assert_eq 300 "$(jq -r '.rate_limited[0].threshold' <<<"$MG_OUT")"
+  assert_contains "$(cat "$TEST_TMPDIR/mg.err")" "rate-limited"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
+  assert_eq "" "$(ci_branches)" "the ci branch is gone"
+}
+
+test_mg_rate_limit_that_resets_in_time_is_waited_out_then_the_gate_goes_on() {
+  setup_ci
+  printf '50 1\n5000 3600\n' >"$FAKE_GH_DIR/rate-limit"
+  echo success >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0
+  assert_eq 0 "$MG_STATUS" "$MG_OUT"
+  assert_eq 1 "$(jq -r '.rate_limited | length' <<<"$MG_OUT")"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
+}
+
+test_mg_rate_limit_threshold_comes_from_the_flag() {
+  setup_ci
+  echo "400 1" >"$FAKE_GH_DIR/rate-limit"
+  echo success >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0 --rate-threshold 300
+  assert_eq 0 "$MG_STATUS" "$MG_OUT"
+  assert_eq "null" "$(jq -c '.rate_limited' <<<"$MG_OUT")" "400 left is above 300"
+}
+
+test_mg_dispatch_that_fails_for_rate_limiting_parks_on_ci_with_that_reason() {
+  setup_ci
+  touch "$FAKE_GH_DIR/ci-rate-limited"
+  mg_ci --start-minutes 10
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited: could not dispatch ci.yml"
+  assert_not_contains "$(jq -r .why <<<"$MG_OUT")" "no runner"
+}
+
+test_mg_wave_merge_on_a_rate_limited_dispatch_parks_ci_and_status_shows_it() {
+  setup_ci
+  verified_ticket
+  touch "$FAKE_GH_DIR/ci-rate-limited"
+  printf '50 1\n5000 3600\n' >"$FAKE_GH_DIR/rate-limit"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "returned" "$(state_get '.tickets["1"].status')"
+  assert_eq "ci" "$(state_get '[.events[] | select(.event == "parked")] | last | .reason')"
+  assert_eq "rate-limited" "$(state_get '[.events[] | select(.event == "parked")] | last | .kind')"
+  assert_contains "$(state_get '.ci_park.why')" "rate limited: could not dispatch"
+  assert_eq "50" "$(state_get '[.events[] | select(.event == "rate-limited")] | last | .remaining')"
+  local status_out=
+  status_out=$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)
+  assert_contains "$status_out" "rate limited: could not dispatch"
+  assert_contains "$status_out" "rate-limited: 1 gate wait for the GitHub API limit"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with no CI verdict"
+}
+
+test_mg_default_poll_interval_is_longer_than_20_seconds_and_read_from_config() {
+  local tpl=
+  tpl=$(python3 -I "$SCRIPTS/lib/yaml-subset.py" "$PLUGIN_ROOT/templates/config.yml")
+  [ "$(jq -r '.ci_gate.poll_seconds' <<<"$tpl")" -gt 20 ] || fail "the template's ci_gate.poll_seconds is not over 20"
+  assert_eq 300 "$(jq -r '.ci_gate.rate_limit_threshold' <<<"$tpl")"
+  assert_contains "$(cat "$PLUGIN_ROOT/templates/config.yml")" "poll_seconds (#460)"
+}
+
+test_mg_wave_passes_the_plans_rate_limit_threshold_to_the_gate() {
+  setup_ci
+  # 100 calls left is under the default 300 but over the plan's 60: no wait.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.rate_limit_threshold = 60 | .plan.config.ci_gate.poll_seconds = 7'
+  verified_ticket
+  echo "100 1" >"$FAKE_GH_DIR/rate-limit"
+  echo success >"$FAKE_GH_DIR/ci-outcome"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "0" "$(state_get '[.events[] | select(.event == "rate-limited")] | length')"
+}
