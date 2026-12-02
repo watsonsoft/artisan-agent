@@ -212,6 +212,8 @@ test_bc_a_red_merge_whose_tests_cannot_be_named_is_unchecked_never_base_red() {
   assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
   assert_eq "1 ci" "$(state_get '.tickets["1"] | "\(.failures | length) \(.failures[0].kind)"')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "couldn't name the failing tests"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "actions/runs/9001"
   assert_eq null "$(state_get '.base_park')"
   assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "base-red")] | length')"
 }
@@ -224,6 +226,7 @@ test_bc_a_base_whose_tests_cannot_be_named_is_unchecked_never_base_red() {
   merge_1
   assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "couldn't name the base's failing tests"
   assert_eq null "$(state_get '.base_park')"
 }
 
