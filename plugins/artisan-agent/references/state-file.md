@@ -208,6 +208,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `orchestrators[].chat_pid` | absent: the run status file names no chat during that wave |
 | `findings_read` | `{}`; no finding line is read yet |
 | `relays` | `[]` |
+| `tickets.<n>.auto_retry` | absent: the ticket has had no automatic retry (#464) |
 | `pushed` | `{}`: no ticket branch pushed, nothing to delete |
 | `lessons` | `[]` |
 | `review_gates` | `[]` |

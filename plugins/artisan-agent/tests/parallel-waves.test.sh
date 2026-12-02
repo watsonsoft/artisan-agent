@@ -537,6 +537,13 @@ test_a_second_not_completed_attempt_opens_the_gate_naming_the_automatic_retry() 
   assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
   assert_contains "$(state_get '.decisions[] | select(.kind == "exception") | .question')" "automatic retry"
   assert_eq 1 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')"
+  # The Artisan answers "retry": the dirty worktree of the gated attempt is
+  # committed as WIP too, so the dispatch isn't blocked on it.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "queued"'
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(git -C "$PROJECT" log --format=%s "refs/heads/$(state_get '.tickets["1"].branch')")" \
+    "WIP: attempt 2 of ticket 1 ended without a completion line (automatic)"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')" "only one automatic retry"
 }
 
 # ------------------------------------------------------------- slice gates

@@ -2,10 +2,6 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
-## Unreleased
-
-- **Not-completed attempts retry on their own:** an attempt that ends without a completion line has its uncommitted work committed as a WIP commit, and the ticket is redispatched once with a note, before any exception gate. The retry uses an attempt and is logged as automatic (`wip-commit`, `auto-retry`); if it also ends not-completed, or the attempts are used up, the gate opens and its packet says the retry ran (#464).
-
 ## 0.15.0 (2026-11-27)
 
 Merge gates that read CI failures correctly, runs whose record survives a lost machine, plan-step checks that catch problems before dispatch, and an end gate that does the routine work.
