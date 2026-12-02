@@ -387,7 +387,7 @@ run_failed_annotations() {
   jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 0
   while IFS=$'\t' read -r jid name; do
     [ -n "$jid" ] || continue
-    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --jq '.[].message // empty' 2>/dev/null) || continue
+    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --paginate --jq '.[].message // empty' 2>/dev/null) || continue
     printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
   done <<<"$jobs"
 }

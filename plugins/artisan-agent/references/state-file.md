@@ -60,7 +60,7 @@ Each event is one `state.sh` call (the file is rewritten once per event):
 | closed on the tracker | `closed <run-dir> <ticket>` | `tracker_closed` set |
 | any other event | `event <run-dir> <json>` | logged in `events` |
 | decision waits | `decision <run-dir> <decision.json>` | adds to the decision queue |
-| decision answered | `decide <run-dir> <id> <choice> [--by] [--job] [--why] [--level] [--reach] [--area] [--confidence] [--redirect]` | a waiting decision decided as a decision record; 6 when it is not waiting (`references/gate-actions.md`) |
+| decision answered | `decide <run-dir> <id> <choice> [--by] [--job] [--why] [--level] [--reach] [--area] [--confidence] [--redirect] [--note]` | a waiting decision decided as a decision record; 6 when it is not waiting (`references/gate-actions.md`) |
 | orchestrator spend | `cost <run-dir> <usd>` | adds to `costs` |
 | number overridden for this run | `override <run-dir> <key> <value>` | changes `plan.config` and records `plan.overrides`; `.artisan-agent/config.yml` is never written |
 | anything else | `update <run-dir> <jq-filter> [jq args...]` | a locked, one-step jq rewrite |
@@ -111,7 +111,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 - and `base-red` (#195: merging is parked on a red base, `base_park`; decided by `wave.sh unpark-base` with `choice: "base fixed"`)
 - and `orchestrator-exit` (#171: the orchestrator exited without finishing its wave; `cause`: `nonzero-exit`, `error_max_turns`, `budget`, `deadline`, `not-completed`, `no-verdict` or `unmerged`; `wave`, `tickets` (its wave's unfinished tickets), `detail`, `orchestrator`, `attempt`, `options: ["resume", "retry", "halt"]`, and `applied` once `wave.sh status` or `launch` carried the answer out).
 - and `end-gate-setup` (#182: the project's `worktree_setup` failed in a PR's worktree at `end-gate.sh cut`; `gate: "end"`, `pr`, `branch`, `question`, `command`, `exit` (124 for a timeout, `null` when it never started), `stderr` (its last lines), `detail`, `options: ["retry", "bypass"]`, and `applied` once that PR is cut)
-- Answered, it is `status: "decided"` with `decided_at` and the decision record's fields (`choice`, `by`, `job?`, `why?`, `guardrail_level?`, `reach?`, `area?`, `confidence?`, `redirect?`): `state.sh decide`, or the gate action that answered it
+- Answered, it is `status: "decided"` with `decided_at` and the decision record's fields (`choice`, `by`, `job?`, `why?`, `guardrail_level?`, `reach?`, `area?`, `confidence?`, `redirect?`, `note?`: the steering note of a base-red retry): `state.sh decide`, or the gate action that answered it
 
 `merge_gate`, continued:
 
