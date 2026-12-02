@@ -891,6 +891,8 @@ ticket_table() {
                 + (if $k.tracker_closed then ", closed" else ", not closed yet" end)
              elif $k.status == "blocked" then ": \($k.blocked_reason // ($k.failures | last | .reason) // "see decisions")"
              elif $k.status == "in_flight" then " (attempt \($k.attempts))"
+             elif $k.status == "queued" and ($k.blockers_waiting // []) != [] then
+               ": waiting on " + ($k.blockers_waiting | map("#\(.number) (from the \(if .from == "state" then "run state" elif .from == "tracker" then "tracker" else "tracker and run state" end))") | join(", "))
              elif $k.status == "queued" and ($k.gate_waits // []) != [] then
                ": waiting on " + ($k.gate_waits | map("\(.kind) gate \(.slice)") | join(", "))
              else "" end) + " |" )' "$FILE"
@@ -1064,16 +1066,30 @@ $reviews"
 # ---------------------------------------------------------------- dispatch
 
 # Every blocker of the ticket must be merged into the integration branch (a
-# blocker in the run) or closed (one outside it). The tracker says what blocks
-# what; git says what is merged. Refuses with 5, or 1 if either can't be read.
+# blocker in the run) or closed (one outside it). The tracker and the run
+# state's blocked_by (#470) say what blocks what; git says what is merged. Refuses with 5, or 1 if either can't be read.
 check_blockers() { # ticket
-  local t="$1" repo= ib= tip= blockers= b= state= status= sha=
+  local t="$1" repo= ib= tip= blockers= b= state= status= sha= from= sb= extra=
   repo=$(run_repo)
   ib=$(integration_branch)
   tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$ib") || die "no integration branch $ib"
   blockers=$(gh api "repos/$repo/issues/$t/dependencies/blocked_by") \
     || die "could not read the blockers of #$t from the tracker; not dispatching blind"
-  for b in $(printf '%s' "$blockers" | jq -r '.[] | "\(.number)=\(.state | ascii_downcase)"'); do
+  # Blockers set in the run state (tickets.<t>.blocked_by, #470) count too; one
+  # outside the run is read from the tracker.
+  extra=$(printf '%s' "$blockers" | jq -r '[.[] | .number | tostring]')
+  for sb in $(get --arg t "$t" '(.tickets[$t].blocked_by // [])[] | tostring'); do
+    if [ -n "$(get --arg b "$sb" '.tickets[$b].status // empty')" ]; then state=open
+    else
+      state=$(gh api "repos/$repo/issues/$sb" | jq -r '.state | ascii_downcase') \
+        || die "could not read #$sb, a blocker of #$t named in the run state, from the tracker; not dispatching blind"
+    fi
+    blockers=$(printf '%s' "$blockers" | jq -c --argjson n "$sb" --arg s "$state" --argjson e "$extra" \
+      'if ($e | index($n | tostring)) != null then . else . + [{number: $n, state: $s, from_state: true}] end')
+  done
+  for b in $(printf '%s' "$blockers" | jq -r '.[] | "\(.number)=\(.state | ascii_downcase)=\(.from_state // false)"'); do
+    from=; [ "${b##*=}" != true ] || from=" (from the run state)"
+    b=${b%=*}
     state=${b#*=} b=${b%%=*}
     # A Human check in the run never holds anything up (references/human-checks.md).
     [ "$(get --arg b "$b" "$STATE_JQ_DEFS"' is_human_check($b)')" = false ] || continue
@@ -1081,14 +1097,14 @@ check_blockers() { # ticket
     if [ -n "$status" ]; then
       sha=$(get --arg b "$b" '.tickets[$b].merge_commit // ""')
       if [ "$status" != merged ] || [ -z "$sha" ] || ! git -C "$MAIN" merge-base --is-ancestor "$sha" "$tip" 2>/dev/null; then
-        state_die 5 "wave.sh: refusing #$t: its blocker #$b is not merged into $ib (status $status); dispatch only on merged work"
+        state_die 5 "wave.sh: refusing #$t: its blocker #$b$from is not merged into $ib (status $status); dispatch only on merged work"
       fi
       [ "$(get --arg b "$b" '.tickets[$b].risk_gate.status? // ""')" != waiting ] \
-        || state_die 5 "wave.sh: refusing #$t: its blocker #$b merged under a risk gate the Artisan hasn't cleared (drain.sh gate)"
+        || state_die 5 "wave.sh: refusing #$t: its blocker #$b$from merged under a risk gate the Artisan hasn't cleared (drain.sh gate)"
       [ "$("$SCRIPT_DIR/gate.sh" holds "$RUN_DIR" "$b" "$t" 2>/dev/null)" = free ] \
-        || state_die 5 "wave.sh: refusing #$t: its blocker #$b is in a slice whose review gate the Artisan hasn't answered (gate.sh)"
+        || state_die 5 "wave.sh: refusing #$t: its blocker #$b$from is in a slice whose review gate the Artisan hasn't answered (gate.sh)"
     elif [ "$state" != closed ]; then
-      state_die 5 "wave.sh: refusing #$t: its blocker #$b, outside this run, is still open"
+      state_die 5 "wave.sh: refusing #$t: its blocker #$b$from, outside this run, is still open"
     fi
   done
 }

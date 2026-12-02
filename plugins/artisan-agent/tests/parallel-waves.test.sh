@@ -592,6 +592,15 @@ setup_slice() {
 
 review_gate_issue() { state_get '(.review_gates // [])[] | select(.id == "slice-1") | .issue'; }
 
+test_a_slice_gate_holds_a_dependent_set_in_the_run_state_too() {
+  setup_slice
+  echo '[]' >"$FAKE_GH_DIR/blocked_by-3.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["3"].blocked_by = ["1"]'
+  run_wave 1
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "| #3 (Ticket 3) | 1 | claude-sonnet-5-5 | queued: waiting on slice gate greeting |"
+  assert_eq 2 "$(state_get '.frontier | join(" ")')" "3 is held by the gate"
+}
+
 test_a_slice_gate_holds_its_outside_dependent_until_it_is_answered() {
   setup_slice
   run_wave 1

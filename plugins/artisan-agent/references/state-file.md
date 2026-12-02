@@ -195,6 +195,8 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `urgent` | `true` for an urgent ticket (`lever.sh urgent`): dispatched on the one extra slot above Max Agents, from `main`, never on the frontier or merged into the integration branch; it ships through its own end gate (`urgent_gates`) |
 | `shipped` | an urgent ticket once `end-gate.sh urgent-finish` has run: `{pr, main_merged_into, sync_commit, at}` |
 | `gate_waits` | a `queued` ticket only, written by the reconciler: the gates not yet answered that hold it through a merged blocker, `[{id, kind, slice}]` (`gate_waits` in `lib/state-lib.sh`, #170). `wave.sh status` prints `queued: waiting on slice gate <slice>` (`risk gate #<t>` for a risk gate), and `gate-action.sh parked` counts it as held. Absent when nothing holds it |
+| `blocked_by` | optional, set with `state.sh update`: ticket numbers that block this one besides the tracker's native edges (#470). The reconciler keeps the ticket off the frontier, and `wave.sh dispatch` refuses it (exit 5), until each is merged into the integration branch (in the run) or closed (outside it). Never written by a script |
+| `blockers_waiting` | a `queued` ticket only, written by the reconciler: the blockers not yet merged or closed, `[{number, from}]`, `from` being `tracker`, `state` or `tracker and state`. `wave.sh status` prints `queued: waiting on #<n> (from the run state)` (or `the tracker`). Absent when nothing blocks it |
 | `blocked_reason` | why `wave.sh` or `verify.sh` blocked it (a conflict, a red suite, a result describing another commit, a verifier that failed twice); a ticket blocked after its last failed attempt has none, and its `failures` say why |
 
 ## Optional fields
@@ -238,7 +240,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `ci_retry` | absent (ticket field): no gate to retry |
 | `tracker_closed` | `false` (ticket field) |
 | `wave` | `0` (ticket field) |
-| `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits` | absent (ticket fields) |
+| `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `blocked_by`, `blockers_waiting` | absent (ticket fields) |
 | `questions`, `answers` | `[]` (ticket fields) |
 
 #54 added `events`, `plan.suite_command`, `plan.orchestrator`, the ticket's `tracker_closed`, and (with the two-tier scripts) `integration.worktree`, `integration.base`, the ticket's `worktree`, `base` and `suite`. It also let a ticket's `cost_usd` fall back to the session's `total_cost_usd` when the result file has none. Reviewed in #96: none of these changed the meaning or type of a field that existed before (the cost fallback only fills a value that was `null`), so none needed a bump.
