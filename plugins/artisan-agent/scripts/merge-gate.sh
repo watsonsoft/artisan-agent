@@ -378,6 +378,20 @@ run_failed_log() {
   done <<<"$jobs"
 }
 
+# run_failed_annotations run-id: the failed jobs' check-run annotations, one
+# "<job>\t\t<line>" per line of each annotation's message. A project whose
+# reporter step ignores Playwright's exit code (|| true) prints its summary
+# only there (#457). Annotations it cannot read give no lines.
+run_failed_annotations() {
+  local id="$1" jobs="" jid="" name="" ann=""
+  jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 0
+  while IFS=$'\t' read -r jid name; do
+    [ -n "$jid" ] || continue
+    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --jq '.[].message // empty' 2>/dev/null) || continue
+    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+  done <<<"$jobs"
+}
+
 # The dispatched run for exactly this commit: the newest workflow_dispatch run
 # on the branch whose head SHA is ours. Empty while none is listed yet.
 find_run() { find_run_on "$CI_BRANCH" "$CI_SHA"; }
@@ -992,8 +1006,10 @@ function noline(w) { sub(/:[0-9]+$/, "", w); return w }
   t = trim(line)
   if (cur && J[cur] != job) cur = 0
   # Playwright: "  1) [project] › file:line:col › title ───"
-  if (t ~ /^[0-9]+\) /) {
-    r = substr(t, index(t, ") ") + 2)
+  # In a check-run annotation (-v ann=1) the same line has no number: "[project] › file:line:col › title".
+  isann = (ann == 1 && t ~ /^\[[^]]+\] › /)
+  if (t ~ /^[0-9]+\) / || isann) {
+    r = isann ? t : substr(t, index(t, ") ") + 2)
     if (substr(r, 1, 1) == "[" && (i = index(r, "] ")) > 0) r = substr(r, i + 2)
     if (index(r, "› ") == 1) r = substr(r, length("› ") + 1)
     if ((i = index(r, " › ")) > 0) {
@@ -1031,7 +1047,7 @@ END { for (i = 1; i <= n; i++) printf "%s\t%s\t%s\t%s\n", J[i], W[i], cut(N[i], 
 
 # failed_tests run-id max: the failing tests of a red run, as JSON (above).
 failed_tests() {
-  local id="$1" max="$2" log="" esc="" parsed="" excerpt='[]' try=0
+  local id="$1" max="$2" log="" esc="" parsed="" ann="" excerpt='[]' try=0
   esc=$(printf '\033')
   # GitHub can be slow to serve a run's log just after it concludes.
   while [ "$try" -lt 3 ]; do
@@ -1040,13 +1056,20 @@ failed_tests() {
     [ -z "$log" ] || break
     [ "$try" -ge 3 ] || sleep "${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}"
   done
-  if [ -z "$log" ]; then
+  if [ -n "$log" ]; then
+    # In the C locale: a log cut mid-character never stops BSD sed or awk.
+    log=$(printf '%s\n' "$log" | LC_ALL=C sed "s/${esc}\[[0-9;]*[A-Za-z]//g")
+    parsed=$(printf '%s\n' "$log" | LC_ALL=C awk "$FAILED_TESTS_AWK")
+  fi
+  # A log that names no test: the failed jobs' annotations may (#457).
+  if [ -z "$parsed" ]; then
+    ann=$(run_failed_annotations "$id") || ann=""
+    [ -z "$ann" ] || parsed=$(printf '%s\n' "$ann" | LC_ALL=C awk -v ann=1 "$FAILED_TESTS_AWK")
+  fi
+  if [ -z "$log" ] && [ -z "$parsed" ]; then
     jq -nc --arg id "$id" '{tests: [], total: 0, truncated: false, why: "could not read the failed jobs'"'"' log of run \($id) (its jobs and their logs, through the REST API)"}'
     return 0
   fi
-  # In the C locale: a log cut mid-character never stops BSD sed or awk.
-  log=$(printf '%s\n' "$log" | LC_ALL=C sed "s/${esc}\[[0-9;]*[A-Za-z]//g")
-  parsed=$(printf '%s\n' "$log" | LC_ALL=C awk "$FAILED_TESTS_AWK")
   if [ -z "$parsed" ]; then
     excerpt=$(printf '%s\n' "$log" | LC_ALL=C awk -F '\t' '{
         l = $0; j = ""
