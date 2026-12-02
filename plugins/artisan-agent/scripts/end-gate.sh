@@ -658,6 +658,15 @@ cmd_open() {
   echo "$num"
 }
 
+# Reworks the end gate's own cards opened (#471) that haven't merged: "#n, #m".
+open_reworks() {
+  get -r "$STATE_JQ_DEFS"'. as $s
+    | [(.review_gates // [])[] | select(.folded_into == "end") | (.reworks // [])[] | .ticket | tostring
+       | select(. as $t | ($s.tickets[$t].status // "queued") as $st
+                | ($st == "merged" or $st == "closed" or (out_of_run | index($st))) | not)]
+    | unique | map("#" + .) | join(", ")'
+}
+
 open_deferred() {
   get -r "$(state_deferred_gates_jq)"'| map("\(.title) #\(.issue)") | join("; ")'
 }
@@ -759,6 +768,9 @@ cmd_approve() {
   st=$(status_word)
   [ "$st" = not-due ] || [ -z "$(open_deferred)" ] \
     || refuse "deferred gates are still waiting here; answer each first: $(open_deferred)"
+  # A rework opened from a card at this gate (gate.sh change, #471) is built and merged first.
+  [ "$st" = not-due ] || [ -z "$(open_reworks)" ] \
+    || refuse "reworks opened at this gate are still to merge: $(open_reworks). Approve once they have merged"
   # Nothing an open decision touches reaches main before it is ruled on.
   [ "$st" = not-due ] || need_ruled "The end gate can't be approved"
   # No PR is cut while a Human check is open, unless it is deferred past the run.

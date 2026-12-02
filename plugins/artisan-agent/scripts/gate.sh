@@ -43,6 +43,10 @@
 #   gate.sh change <run-dir> <issue> <card> <choice> [--why W] [--by NAME] [--bug]
 #       "change" on one card: a rework ticket in this run (in scope, queued,
 #       a native blocker of the slice's dependents), the decision recorded.
+#       <issue> may be the end gate (its number, or "end") to change a card of
+#       a risk or slice gate folded into it: the rework is not a blocker of
+#       anything, and end-gate.sh approve waits for it. A card number belongs
+#       to its gate, so --gate <gate-id> says which when two have it.
 #       --bug: the Artisan found a bug in the card's ticket; a bug-found
 #       event (tighten evidence in its areas) is logged in the same write.
 #       Prints the rework ticket's number.
@@ -404,6 +408,29 @@ decided_cards() { # gate-id
   } | sort -u
 }
 
+# The end gate (#471): <issue> is "end" or the end gate's issue number, and the
+# card is one of the risk or slice gates folded into it. Sets GATE to that
+# folded gate's record. Card numbers belong to their gate, so --gate names it
+# when two folded gates both have the card; 6 when none or several fit.
+END_ISSUE=
+is_end_gate() { # issue-or-"end"
+  [ "$1" = end ] && return 0
+  [ -n "$(get -r '.end_gate.issue // empty')" ] && [ "$(get -r '.end_gate.issue')" = "$1" ] && [ -z "$(recorded "$1")" ]
+}
+open_end_card() { # card-number
+  local n="$1" ids=
+  [ "$(get -r '.end_gate.status // ""')" = open ] || state_die 6 "gate.sh: the end gate is not open"
+  END_ISSUE=$(get -r '.end_gate.issue // empty')
+  ids=$(jq -r --arg n "$n" --arg w "$WANT_GATE" '
+    (.review_gates // [])[] | select(.status == "folded" and .folded_into == "end" and ($w == "" or .id == $w))
+    | select(any((.cards // [])[]; (.card | tostring) == $n)) | .id' "$FILE")
+  [ -n "$ids" ] || state_die 6 "gate.sh: no gate folded into the end gate has card $n${WANT_GATE:+ in $WANT_GATE}"
+  if [ "$(printf '%s\n' "$ids" | wc -l)" -gt 1 ]; then
+    state_die 6 "gate.sh: card $n is on several gates folded into the end gate ($(printf '%s' "$ids" | tr '\n' ' ')); say which with --gate"
+  fi
+  GATE=$(recorded "$ids")
+}
+
 card_json() { # card-number
   local c=
   c=$(jq -c --argjson n "$1" '.cards[] | select(.card == $n)' <<<"$GATE")
@@ -541,12 +568,13 @@ new_action() { # gate-id type by: a fresh action file's path
   printf '%s\n' "$f"
 }
 
-parse_opts() { # sets BY WHY CONF AREA LEVEL REACH BUG (--bug only where BUG_OK=1)
-  BY=Artisan WHY= CONF= AREA= LEVEL= REACH= BUG=0
+parse_opts() { # sets BY WHY CONF AREA LEVEL REACH BUG WANT_GATE (--bug only where BUG_OK=1)
+  BY=Artisan WHY= CONF= AREA= LEVEL= REACH= BUG=0 WANT_GATE=
   while [ $# -gt 0 ]; do
     case "$1" in
       --bug) [ "${BUG_OK:-0}" = 1 ] || usage; BUG=1; shift ;;
       --by) [ $# -ge 2 ] || usage; BY=$2; shift 2 ;;
+      --gate) [ $# -ge 2 ] && [ -n "$2" ] || usage; WANT_GATE=$2; shift 2 ;;
       --why) [ $# -ge 2 ] || usage; WHY=$2; shift 2 ;;
       --confidence) [ $# -ge 2 ] || usage; CONF=$2; shift 2 ;;
       --area) [ $# -ge 2 ] || usage; AREA=$2; shift 2 ;;
@@ -577,25 +605,33 @@ cmd_change() {
   local issue="$2" n="$3" choice="$4" card= repo= dec= num= url= gid= t= f= title=
   shift 4
   BUG_OK=1 parse_opts "$@"
-  open_gate "$issue"
+  local at="slice" mark="Review gate #$issue, card $n,"
+  if is_end_gate "$issue"; then
+    open_end_card "$n"
+    at="end"
+    mark="End gate, gate $(jq -r .id <<<"$GATE"), card $n,"
+    issue=$END_ISSUE
+  else
+    open_gate "$issue"
+  fi
   card=$(card_json "$n")
   repo=$(run_repo)
   t=$(jq -r .ticket <<<"$card")
   title="Rework #$t: $(jq -r '.question // "a decision"' <<<"$card")"
   # A call that crashed after opening the rework ticket left it open: reuse it.
   num=$(gh issue list -R "$repo" --state open --limit 10000 --label in-run --json number,title,body \
-          | jq -r --arg t "$title" --arg mark "Review gate #$issue, card $n," \
+          | jq -r --arg t "$title" --arg mark "$mark" \
               '[.[] | select(.title == $t and (.body | contains($mark)))] | first | .number // empty')
   [ -z "$num" ] || url="/$num"
   [ -n "$num" ] || url=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind rework --from "$t" --run-dir "$RUN_DIR" -- -R "$repo" --title "$title" --label ready-for-agent --label in-run --body-file - <<<"$(
-    jq -r --arg choice "$choice" --arg why "$WHY" --arg issue "$issue" --arg run "$RUN_ID" '
+    jq -r --arg choice "$choice" --arg why "$WHY" --arg mark "${mark%,}" --arg run "$RUN_ID" --arg at "$at" '
 "## Parent
 
-Review gate #\($issue), card \(.card), on #\(.ticket). In run \($run).
+\($mark), on #\(.ticket). In run \($run).
 
 ## What to build
 
-At the slice gate the Artisan changed a decision #\(.ticket) made alone.
+At the \($at) gate the Artisan changed a decision #\(.ticket) made alone.
 
 | | |
 |---|---|
@@ -615,8 +651,10 @@ At the slice gate the Artisan changed a decision #\(.ticket) made alone.
   fi
   dec=$(decision_from "$card" change "$choice" | jq -c --argjson r "$num" --argjson bug "$BUG" \
     '. + {rework: ($r | tostring)} + (if $bug == 1 then {bug: true} else {} end)')
-  gh issue comment "$issue" -R "$repo" --body "Card $n changed by $BY: \"$choice\". Rework ticket #$num, in this run; the slice's dependents wait for it too." >/dev/null \
-    || echo "gate.sh: could not comment on #$issue" >&2
+  if [ -n "$issue" ]; then
+    gh issue comment "$issue" -R "$repo" --body "Card $n changed by $BY: \"$choice\". Rework ticket #$num, in this run; $([ "$at" = end ] && echo "the end gate waits for it" || echo "the slice's dependents wait for it too")." >/dev/null \
+      || echo "gate.sh: could not comment on #$issue" >&2
+  fi
   f=$(new_action "$(jq -r .id <<<"$GATE")")
   jq -n --arg key "$(basename "$f" .json)" --arg g "$(jq -r .id <<<"$GATE")" --argjson d "$dec" --arg by "$BY" \
     --argjson r "$num" --arg from "$t" --arg title "$title" \
