@@ -825,6 +825,7 @@ test_v_the_verifier_notes_a_worker_whose_integration_commit_is_behind_the_tip() 
   assert_eq "pass 2/2" "$JUDGE_OUT" "a stale commit is noted, not failed"
   assert_eq "$tip $base false 1" "$(state_get '.tickets["1"].evidence.integration | "\(.tip) \(.merged) \(.current) \(.behind)"')"
   assert_contains "$(state_get '.tickets["1"].evidence.integration.note')" "1 commit(s) behind the tip ${tip:0:7}"
+  assert_contains "$("$SCRIPTS/evidence.sh" comment "$RUN_DIR" 1)" "- **Integration:** The worker last merged run/r1"
 }
 
 test_v_a_worker_that_merged_the_integration_tip_is_current() {
