@@ -347,6 +347,22 @@ test_v_verify_reads_a_comment_only_tickets_criteria_from_its_agent_brief() {
   assert_eq '["brief one","brief two"]' "$(jq -c . "$RUN_DIR"/prompts/*.criteria.json)"
 }
 
+# #480: a ticket whose tracker body has no checkboxes is blocked with a
+# decision naming the cause; the orchestrator has no reason to exit.
+test_v_start_blocks_a_ticket_with_no_criteria_and_names_the_cause() {
+  setup_wave
+  jq '.body = "## What\n**Done when:** prose only"' "$FAKE_GH_DIR/issue-1.json" >"$TEST_TMPDIR/i" && mv "$TEST_TMPDIR/i" "$FAKE_GH_DIR/issue-1.json"
+  returned_ticket
+  assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].blocked_reason')" "no acceptance criteria on #1: add checkbox criteria to the ticket, then retry"
+  assert_eq exception "$(state_get '.decisions[-1].kind')"
+  assert_contains "$(state_get '.decisions[-1].question')" "no acceptance criteria on #1"
+  assert_eq no-criteria "$(state_get '.decisions[-1].reason')"
+  assert_eq 0 "$(state_get '[.tickets["1"].verifications // [] | .[]] | length')" "no verifier launched"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.reason == "no-criteria")] | length')"
+}
+
 test_v_align_matches_by_text_then_position_and_keeps_the_claim() {
   local py="$PLUGIN_ROOT/scripts/lib/criteria.py"
   echo '["A thing", "B thing"]' >c.json

@@ -29,7 +29,10 @@
 #       8: the worker (or a verifier left from an earlier attempt) is
 #       still running, or another call's verifier did not come up: call again. 6: the attempt did not complete (a failed attempt, as
 #       wave.sh merge counts it) or the result does not describe the branch
-#       tip (blocked).
+#       tip (blocked). 6 also: the ticket has no acceptance criteria
+#       (#480): it is blocked with an exception decision, reason
+#       "no-criteria", naming the ticket and what to add; the orchestrator
+#       carries on with the rest.
 #   verify.sh judge <run-dir> <ticket>
 #       once the verifier has ended: read its verdict, build the ticket's
 #       evidence contract, write it to the state file (one event,
@@ -285,8 +288,18 @@ cmd_start() {
   else
     ccount=$(printf '%s' "$criteria" | jq length) || ccount=""
   fi
-  [ "$ccount" -gt 0 ] \
-    || die "#$t has no acceptance criteria (checkbox lines) to verify against"
+  if ! [ "$ccount" -gt 0 ]; then
+    # #480: not an error the orchestrator can only exit on. The ticket is
+    # blocked with a decision that names the cause, so the wave carries on.
+    local why="no acceptance criteria on #$t: add checkbox criteria to the ticket, then retry"
+    apply '
+      .tickets[$t] |= (.status = "blocked" | .pid = null | .blocked_reason = $r)
+        | .decisions += [{id: ((.decisions | length) + 1), kind: "exception", reason: "no-criteria", ticket: $t,
+            question: "Ticket \($t) is blocked: \($r). Its work is committed and unverified. Add `- [ ]` criteria to the ticket (or a triage Agent Brief comment), then retry; or take it myself, or drop; or bypass or defer its exception gate?",
+            status: "waiting", at: $now}]
+        | event({event: "blocked", ticket: $t, reason: $r}; $now)' --arg t "$t" --arg r "$why"
+    state_die 6 "verify.sh: #$t blocked: $why"
+  fi
   # Everything the prompt and the launch read of the state, in one read
   # (#185): nothing below writes it before the launch is recorded.
   local result_file=
