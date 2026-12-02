@@ -82,6 +82,7 @@ cmd_comment() {
          end)
         + (if $e.checks.worker_matches == false then ". **The worker'"'"'s evidence listed other checks:** \($e.checks.worker_listed | map("`" + . + "`") | join(", ") | cell)" else "" end),
       (if $e.note then "- **Note:** \($e.note | cell)" else empty end),
+      (if $e.integration.note then "- **Integration:** \($e.integration.note | cell)" else empty end),
       "- **Diff:** \(if ($e.diff.summary // "") == "" then "no changes" else $e.diff.summary end)",
       "- **Cost:** \($e.cost.total_usd | usd) (worker \($e.cost.worker_usd | usd), verifier \($e.cost.verifier_usd | usd)) against an estimate of \($e.cost.estimate_usd | usd)",
       "",
