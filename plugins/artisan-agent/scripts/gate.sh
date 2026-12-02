@@ -346,7 +346,7 @@ cmd_open() {
 # rule itself is GATE_FOLD_JQ (lib/gate-lib.sh), which gate-plan.sh shares.
 fold_target() { # def dependents-json
   jget "$GATE_FOLD_JQ"'
-    fold_into($g;
+    fold_into($g + {smell_rework: (($g.kind // "") == "risk" and ($g.tickets | length) == 1 and smell_only_rework($g.tickets[0]))};
       [slice_gates[] | {id, kind, tickets}] + [(.plan.gates // [])[] | select(.kind? == "end") | {id: "end", kind: "end", tickets: []}];
       $w;
       [(.review_gates // [])[].id] + (if .end_gate.issue? != null or .end_gate.status? != null then ["end"] else [] end))
