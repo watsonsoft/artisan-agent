@@ -659,17 +659,52 @@ test_build_reads_a_drafts_missing_acceptance_from_the_issue_and_flags_it() {
   assert_eq "" "$(cat "$TEST_TMPDIR/err")"
 }
 
-test_build_uses_a_drafts_acceptance_as_is_and_does_not_read_its_issue() {
+test_build_uses_a_drafts_acceptance_as_is_and_takes_no_criteria_from_its_issue() {
   make_project
   write_draft "$TEST_TMPDIR/draft.json"
   put_issue 10 $'## Acceptance criteria\n- [ ] the banner looks right in game\n'
   put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
   jq '.tickets["10"].acceptance = ["retries twice"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
-  : >"$FAKE_GH_DIR/calls"
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
   assert_eq '[]' "$(jq -c .human_check_flags "$TEST_TMPDIR/plan.json")"
-  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "issue view 10"
-  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "issue view 11"
+  assert_eq '["retries twice"]' "$(jq -c '.tickets["10"].acceptance' "$TEST_TMPDIR/plan.json")"
+}
+
+# ------------------------------------------------- playtest checklists (#459)
+
+test_build_flags_a_playtest_checklist_item_the_drafts_acceptance_leaves_out() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  put_issue 10 $'## Acceptance criteria\n- [ ] retries twice\n\n## Playtest checklist\n- [ ] the door opens\n- [x] the lamp lights\n\n## Notes\n- [ ] unrelated box\n'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  jq '.tickets["10"].acceptance = ["retries twice"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
+  assert_eq '[{"ticket":"10","criterion":"the door opens","phrase":"playtest checklist"},{"ticket":"10","criterion":"the lamp lights","phrase":"playtest checklist"}]' \
+    "$(jq -c .human_check_flags "$TEST_TMPDIR/plan.json")"
+  assert_eq '["retries twice"]' "$(jq -c '.tickets["10"].acceptance' "$TEST_TMPDIR/plan.json")"
+  assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "| #10 (Retry failed uploads) | the door opens | \"playtest checklist\" |"
+  assert_status 1 "$SCRIPTS/state.sh" init "$PROJECT/.artisan-agent/runs/r1" "$TEST_TMPDIR/plan.json"
+}
+
+test_build_flags_a_playtest_item_once_when_the_draft_already_lists_it() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  put_issue 10 $'**Playtest:**\n- [ ] The door  opens in game\n'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  jq '.tickets["10"].acceptance = ["retries twice", "the door opens in game"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
+  assert_eq '1' "$(jq '[.human_check_flags[] | select(.ticket == "10")] | length' "$TEST_TMPDIR/plan.json")"
+}
+
+test_a_playtest_item_can_be_overridden_with_a_reason() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  put_issue 10 $'## Playtest\n- [ ] the door opens\n'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  jq '.tickets["10"].acceptance = ["retries twice"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json" \
+    --override-human-check 10 "the door opens" --why "a unit test shows it") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[]' "$(jq -c .human_check_flags "$TEST_TMPDIR/plan.json")"
 }
 
 test_build_succeeds_when_an_issue_cant_be_read_and_names_the_unchecked_tickets() {

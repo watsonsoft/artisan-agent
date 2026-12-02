@@ -51,6 +51,9 @@
 #                  plus config human_check_phrases): [{ticket, criterion, phrase}];
 #                  one measured on the run's PR or CI run after merge (#244,
 #                  criteria.py after_merge_criterion) also has after_merge: true.
+#                  Every ticket's issue body is also read for a playtest checklist
+#                  (criteria.py playtest), kept in tickets.<t>.playtest and flagged
+#                  with the phrase "playtest checklist" (#459).
 #                  While one stands the plan is not approvable: render says so
 #                  and state.sh init refuses it. Split it into a Human check
 #                  (to-plan.sh split-human-check) or override it:
@@ -341,7 +344,7 @@ cmd_build() {
   # A ticket the draft gives no `acceptance` list gets its criteria from its
   # issue body (criteria.py extract); a draft's own list wins and its issue is
   # not read. Tickets whose issue can't be read are named on stderr.
-  local repo="" t="" issue="" tc="" unchecked=""
+  local repo="" t="" issue="" tc="" pt="" unchecked=""
   repo=$(jq -r '.repo // ""' "$draft")
   while IFS= read -r t; do
     [ -n "$t" ] || continue
@@ -353,9 +356,14 @@ cmd_build() {
       unchecked="${unchecked:+$unchecked, }#$t"
       continue
     fi
-    out=$(printf '%s' "$out" | jq --arg t "$t" --argjson c "$tc" '.tickets[$t].acceptance = $c.criteria
-      | .tickets[$t].acceptance_source = $c.source')
-  done < <(printf '%s' "$out" | jq -r '.tickets | to_entries[] | select(.value.acceptance == null and (.value.human_check_for // null) == null) | .key')
+    # The ticket's playtest checklist (#459) is read from its body whatever the
+    # draft's acceptance says: only a person can play it.
+    pt=$(printf '%s' "$issue" | jq -r '.body // ""' | python3 -I "$SCRIPT_DIR/lib/criteria.py" playtest 2>/dev/null) || pt='[]'
+    out=$(printf '%s' "$out" | jq --arg t "$t" --argjson c "$tc" --argjson pt "$pt" '
+      (if .tickets[$t].acceptance == null
+       then .tickets[$t].acceptance = $c.criteria | .tickets[$t].acceptance_source = $c.source else . end)
+      | if ($pt | length) > 0 then .tickets[$t].playtest = $pt else . end')
+  done < <(printf '%s' "$out" | jq -r '.tickets | to_entries[] | select((.value.human_check_for // null) == null) | .key')
   if [ -n "$unchecked" ]; then
     printf 'plan.sh: could not read the issue for %s: those tickets'"'"' criteria were not checked for Human check or merge-gate flags\n' "$unchecked" >&2
   fi
