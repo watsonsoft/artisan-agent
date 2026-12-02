@@ -52,7 +52,7 @@
 #                         starts a workflow_dispatch run (run-<id>.json, ids from 9001) on the
 #                         branch's tip in the git repo FAKE_GH_REMOTE (a path; the branch must exist
 #                         there). How it goes, from files the test writes in $FAKE_GH_DIR:
-#                           ci-outcome      success (default) | any other conclusion (failure, cancelled, ...) | never (stays in_progress) | queued (no runner ever takes it: stays queued) | waiting-started (run status waiting, its jobs in_progress: an environment gate)
+#                           ci-outcome      success (default) | any other conclusion (failure, cancelled, ...) | never (stays in_progress) | queued (no runner ever takes it: stays queued) | waiting-started (run status waiting, its jobs in_progress: an environment gate) | queued-job-started (run status queued, a job in_progress)
 #                           ci-list-blank-after  N: from the (N+1)th gh run list on, the list is empty (a failed poll)
 #                           ci-red-if-file  a path: a commit whose tree has it concludes failure (wins over ci-outcome)
 #                           ci-red-outcome  the conclusion ci-red-if-file gives instead of failure (timed_out, ...)
@@ -487,8 +487,8 @@ case "${1:-} ${2:-}" in
     jq -n --argjson id "$id" --arg wf "$wf" --arg b "$ref" --arg sha "$sha" --arg o "$outcome" --argjson jobs "$jobs" --argjson details "$details" \
       --arg now "$now" --arg repo "${FAKE_GH_REPO:-local/sample}" --argjson in "$inputs" --arg title "$title" \
       --argjson nr "$(no_runner_jobs "$id" 1)" '
-      (if $o == "never" then {status: "in_progress", conclusion: null} elif $o == "queued" then {status: "queued", conclusion: null} elif $o == "waiting-started" then {status: "waiting", conclusion: null} else {status: "completed", conclusion: $o} end) as $s
-      | (if $o == "waiting-started" then {status: "in_progress", conclusion: null} else $s end) as $js
+      (if $o == "never" then {status: "in_progress", conclusion: null} elif $o == "queued" then {status: "queued", conclusion: null} elif $o == "waiting-started" then {status: "waiting", conclusion: null} elif $o == "queued-job-started" then {status: "queued", conclusion: null} else {status: "completed", conclusion: $o} end) as $s
+      | (if $o == "waiting-started" or $o == "queued-job-started" then {status: "in_progress", conclusion: null} else $s end) as $js
       | [$jobs | to_entries[] | {databaseId: ($id * 100 + .key + 1), name: .value}
           + (if (.value | IN($nr[])) then {status: "completed", conclusion: "cancelled", no_runner: true}
              else {status: $js.status, conclusion: $js.conclusion} end)
