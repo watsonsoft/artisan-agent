@@ -56,11 +56,34 @@ write_worker_script() {
   export FAKE_CLAUDE_SCRIPT_WORKER="$TEST_TMPDIR/worker.sh"
   cat >"$FAKE_CLAUDE_SCRIPT_WORKER" <<'EOF'
 set -e
+# WORKER_SIBLING=1: a sibling ticket lands on the integration branch while
+# this worker builds, and its change makes the suite require every top-level
+# .txt file to be listed in registry.txt (#269).
+if [ -n "${WORKER_SIBLING:-}" ]; then
+  iwt=$(jq -r .integration.worktree "$ARTISAN_RUN_DIR/state.json")
+  printf '#!/bin/sh\n[ ! -e BROKEN ] || exit 1\nfor f in *.txt; do [ "$f" = registry.txt ] || [ ! -e "$f" ] || grep -qx "$f" registry.txt 2>/dev/null || exit 1; done\necho "suite ok"\n' >"$iwt/check.sh"
+  git -C "$iwt" commit -q -am "sibling: the suite wants a registry"
+fi
 # WORKER_SEES names a file for what the state says of #1 as the worker starts.
 [ -z "${WORKER_SEES:-}" ] || jq -c '.tickets["1"] | {wave, worktree}' "$ARTISAN_RUN_DIR/state.json" >"$WORKER_SEES"
 sleep "${WORKER_SLEEP:-0}"
 echo "${WORKER_TEXT:-hi}" >"${WORKER_FILE:-hello.txt}"
 git add -A && git commit -q --allow-empty -m "worker"
+# WORKER_MERGE=1 merges the current integration branch before hand-in when it
+# moved, reruns the suite and fixes what the merge broke, as
+# /artisan-agent:implement does (#269).
+merged=null
+if [ -n "${WORKER_MERGE:-}" ]; then
+  ib=$(jq -r .integration.branch "$ARTISAN_RUN_DIR/state.json")
+  if ! git merge-base --is-ancestor "$ib" HEAD; then
+    git merge -q --no-edit "$ib"
+    merged=$(jq -n --arg b "$ib" --arg c "$(git rev-parse "$ib")" '{branch: $b, commit: $c}')
+    if ! sh check.sh >/dev/null; then
+      echo "${WORKER_FILE:-hello.txt}" >>registry.txt
+      git add -A && git commit -q -m "worker: list hello.txt in the registry"
+    fi
+  fi
+fi
 jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit: $c,
   acceptance: [{criterion: "hello.txt exists", met: true, evidence: {tests: ["check.sh"]}},
                {criterion: "It says hi", met: true, evidence: {diff: "hello.txt +1 -0"}}],
@@ -68,7 +91,8 @@ jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit:
   unsure: ["Whether hi needs a newline"],
   decisions: [{job: 3, question: "Which file?", choice: "hello.txt", alternative: "HELLO", by: "worker 1",
                kind: "engineering taste", criterion: "4", confidence: "provisional"}],
-  review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+  review: {ran: true, remarks: []}, findings: []}
+  + (if $m == null then {} else {integration_merge: $m} end)' --argjson m "$merged" >"$ARTISAN_RESULT_FILE"
 # WORKER_CI=1 runs the CI-only checks on CI on its branch (worker-ci.sh, #194)
 # and puts the run in its ci_runs, as /artisan-agent:implement does.
 if [ -n "${WORKER_CI:-}" ]; then
@@ -560,6 +584,33 @@ test_a_red_suite_after_merging_blocks_the_ticket_and_undoes_the_merge() {
   assert_contains "$out" "next: parked"
   assert_contains "$out" "check won't go green"
   assert_contains "$out" "| Decision | Ticket | Question |"
+}
+
+# #269: a sibling's change lands on the integration branch mid-ticket. A
+# worker that hands in without merging it goes red at the merge gate; one
+# that merges it, reruns the suite and fixes the break passes.
+test_a_worker_that_did_not_merge_a_siblings_change_goes_red_at_the_merge_gate() {
+  setup_wave
+  export WORKER_SIBLING=1
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].blocked_reason')" "suite failed"
+  assert_eq null "$(jq -c '.integration_merge // null' "$RUN_DIR/results/1.1.result.json")"
+}
+
+test_a_worker_that_merged_a_siblings_change_passes_the_merge_gate() {
+  setup_wave
+  export WORKER_SIBLING=1 WORKER_MERGE=1
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_eq merged "$(state_get '.tickets["1"].status')"
+  assert_eq true "$(state_get '.tickets["1"].suite.passed')"
+  local sibling=
+  sibling=$(git -C "$PROJECT" rev-parse "run/r1^1")
+  assert_eq "run/r1 $sibling" "$(jq -r '.integration_merge | "\(.branch) \(.commit)"' "$RUN_DIR/results/1.1.result.json")"
+  assert_eq "$sibling" "$(state_get '.tickets["1"].evidence.integration.merged')"
+  assert_eq true "$(state_get '.tickets["1"].evidence.integration.current')"
 }
 
 test_a_second_orchestrator_is_refused_while_one_runs() {

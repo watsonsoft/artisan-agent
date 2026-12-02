@@ -393,19 +393,23 @@ cmd_start() {
   } >"$prompt"
 
   estimate=$(clamp_estimate "$estimate")
-  local vname=""
+  local vname="" itip=""
   vname=$(verifier_name "$t")   # its session name (#189), recorded with it
+  # The integration tip as the verifier starts: judge compares the commit the
+  # worker last merged with it (#269).
+  itip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$ib^{commit}" 2>/dev/null) || itip=""
   # Recorded before it launches, so no verifier ever runs unrecorded.
   apply '
     .tickets[$t].verifications = ((.tickets[$t].verifications // [])
       + [{attempt: $v, worker_attempt: $n, commit: $c, base: $b, model: $m, worktree: $wt, name: $vname, started_at: $now, verdict: null,
+          integration_tip: (if $itip == "" then null else $itip end),
           checks: ($ck | {recorded, file, reason, commands: [.checks[].command | select(. as $c | $c != $leave and ($ci | index($c) | not))], results: $co}
                    + (if $leave != "" and ([.checks[].command] | index($leave)) != null
                       then {left_to_merge_gate: [$leave]} else {} end)
                    + (if $ci == [] then {} else {ci_only: $ci} end))}])
     | event({event: "verify", ticket: $t, attempt: $n, verifier: $v}; $now)' \
     --arg t "$t" --argjson v "$v" --argjson n "$n" --arg c "$tip" --arg b "$base" --arg m "$model" --arg wt "$wt" \
-    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname"
+    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip"
   trap - EXIT   # recorded: the claim stays, and the state file speaks for it
   local pid=
   # The project's worktree_setup (#173) runs before the verifier starts. A
@@ -473,6 +477,31 @@ ci_only_results() {
     | .ci_cost = $cost'
 }
 
+# integration_seen ticket record-json base: the integration commit the worker
+# last had (its record's integration_merge.commit, or its base when it merged
+# none) beside the integration tip the verifier saw as it started (#269):
+# {branch, tip, merged, current, behind}, and a note when the worker's commit
+# is behind the tip, so a sibling's change it never ran against shows before
+# the merge gate. It never changes the verdict. null when no tip was recorded.
+integration_seen() {
+  local t="$1" rec="$2" base="$3" tip="" merged="" ib="" behind=0 current=true note=""
+  fields tip ib -- '[(.tickets[$t].verifications[-1].integration_tip // ""), .integration.branch]' --arg t "$t"
+  [ -n "$tip" ] || { echo null; return 0; }
+  merged=$(printf '%s' "$rec" | jq -r '.integration_merge | objects | .commit // empty | strings')
+  [ -n "$merged" ] || merged=$base
+  if [ "$merged" != "$tip" ]; then
+    current=false
+    behind=$(git -C "$MAIN" rev-list --count "$merged..$tip" 2>/dev/null) || behind=null
+    if git -C "$MAIN" merge-base --is-ancestor "$merged" "$tip" 2>/dev/null; then
+      note="The worker last merged $ib at ${merged:0:7}, $behind commit(s) behind the tip ${tip:0:7} the verifier saw: it never ran its checks against what landed since, so the merge gate may go red on a sibling's change"
+    else
+      note="The integration commit the worker recorded, ${merged:0:7}, is not on $ib (tip ${tip:0:7}): it never ran its checks against the integration branch it merges into"
+    fi
+  fi
+  jq -n --arg b "$ib" --arg tip "$tip" --arg m "$merged" --argjson c "$current" --argjson n "$behind" --arg note "$note" \
+    '{branch: $b, tip: $tip, merged: $m, current: $c, behind: $n} + (if $note == "" then {} else {note: $note} end)'
+}
+
 # Moves the criteria (a JSON array) off ticket $1 into its Human check, one
 # split-human-check call each; prints the Human check's number.
 split_human_check() { # ticket criteria-json
@@ -520,6 +549,7 @@ CONTRACT_FILTER='
       criteria_total: ($acc | length),
       acceptance: $acc,
       tests: ($record.tests // null),
+      integration: $integ,
       diff: {summary: $shortstat, files: $files},
       unsure: ($record.unsure // []),
       decisions: ($record.decisions // []),
@@ -704,13 +734,15 @@ cmd_judge() {
   shortstat=$(git -C "$MAIN" diff --shortstat "$base...$commit" | sed 's/^ *//')
   files=$(git -C "$MAIN" diff --numstat "$base...$commit" \
     | awk -F '\t' '{ printf "%s%s +%s -%s", (NR > 1 ? ", " : ""), $3, $1, $2 }')
+  local integ=
+  integ=$(integration_seen "$t" "$record_json" "$base")
   mkdir -p "$RUN_DIR/verify"
   contract="$RUN_DIR/verify/$t.$n.evidence.json"
   jq -n --arg t "$t" --argjson n "$n" --argjson v "$v" --arg commit "$commit" --arg base "$base" \
     --arg shortstat "$shortstat" --arg files "$files" --argjson now "$(state_now)" \
     --arg model "$vmodel" \
     --slurpfile st "$FILE" --slurpfile verdict "$verdict" \
-    --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" \
+    --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" --argjson integ "$integ" \
     '$st[0] | ($verdict[0]) as $verdict | '"$CONTRACT_FILTER" >"$contract" \
     || die "could not build the evidence contract for #$t"
 

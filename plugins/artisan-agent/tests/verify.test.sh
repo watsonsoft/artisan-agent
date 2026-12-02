@@ -807,3 +807,30 @@ test_v_checks_run_records_how_long_each_check_took() {
   out=$("$SCRIPTS/checks.sh" run --file "$s" --in "$TEST_TMPDIR")
   [ "$(jq -r '.results[0].seconds' <<<"$out")" -ge 1 ] || fail "no seconds recorded: $out"
 }
+
+# #269: the verifier compares the integration commit the worker last merged
+# with the integration tip it saw, and notes a stale one.
+test_v_the_verifier_notes_a_worker_whose_integration_commit_is_behind_the_tip() {
+  setup_wave
+  returned_ticket
+  local iwt= tip= base=
+  base=$(git -C "$PROJECT" rev-parse run/r1)
+  iwt=$(state_get '.integration.worktree')
+  echo sibling >"$iwt/sibling.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -m "a sibling lands"
+  tip=$(git -C "$PROJECT" rev-parse run/r1)
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT" "a stale commit is noted, not failed"
+  assert_eq "$tip $base false 1" "$(state_get '.tickets["1"].evidence.integration | "\(.tip) \(.merged) \(.current) \(.behind)"')"
+  assert_contains "$(state_get '.tickets["1"].evidence.integration.note')" "1 commit(s) behind the tip ${tip:0:7}"
+}
+
+test_v_a_worker_that_merged_the_integration_tip_is_current() {
+  setup_wave
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "true 0 null" "$(state_get '.tickets["1"].evidence.integration | "\(.current) \(.behind) \(.note)"')"
+}
