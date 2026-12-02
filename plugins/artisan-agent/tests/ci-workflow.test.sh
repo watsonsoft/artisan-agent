@@ -1,3 +1,4 @@
+# whole-tree rule: the CI workflow's shards, picker and merge-gate conclusion
 # The CI workflow (#166): macOS is the longest job, so it is split across three
 # runners with run.sh --shard, and the merge gate still judges the run by its
 # overall conclusion alone. Static checks on the workflow file and merge-gate.sh.

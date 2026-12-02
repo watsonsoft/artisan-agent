@@ -26,7 +26,8 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - Every `local` gets a value: `local x=`, never bare `local x` (`bare-local`).
 - Never pass JSON that grows with the run to `jq` as `--arg`/`--argjson`; use `--slurpfile`, `--rawfile` or stdin (`jq-args`).
 - Issues are created only through `tracker.sh`, and an issue body never goes to `gh` as an argument: use `--body-file` (`tracker`).
-- A new test that scans the whole tree goes in `tests/guard.txt`, as `guard` or `exclude` with a reason (`guard-list`).
+- A new test that scans the whole tree, or that checks a rule against a few named files, goes in `tests/guard.txt`, as `guard` or `exclude` with a reason. A test of the second kind says so on a first-lines `# whole-tree rule: <what>` comment (`guard-list`).
+- The guard tests run in under 150s (`run.sh --guard -j 4`); a slower one is sped up or excluded with its reason (`guard-time`).
 - Every `claude -p` launch passes `headless_args` (`headless-args`).
 - A script finds its sibling scripts from its own location, never through the main checkout (`script-lookup`).
 - Code runs on macOS bash 3.2, which CI tests: no `mapfile`, associative arrays, `${x,,}` or `&>>`.

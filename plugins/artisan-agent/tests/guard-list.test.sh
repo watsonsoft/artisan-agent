@@ -1,3 +1,4 @@
+# whole-tree rule: every whole-tree rule test is a guard test or excluded with a reason
 # The guard tests: tests that check the whole plugin tree rather than one seam.
 # tests/guard.txt lists them ("guard <file>") and the whole-tree scanners left
 # out on purpose ("exclude <file> <why>"); tests/run.sh --guard runs just those.
@@ -7,19 +8,24 @@ GUARD_LIST="$TESTS_DIR/guard.txt"
 # listed kind: the test names (no .test.sh) the list gives that kind.
 listed() { awk -v k="$1" '$1 == k { print $2 }' "$GUARD_LIST"; }
 
-# scanning_tests: every test file that walks the plugin tree: a find or
-# recursive grep from $PLUGIN_ROOT, a scan or shell_files helper handed it, or
-# a glob over its scripts or skills.
+# scanning_tests: every test file that checks the tree against a rule: one that
+# walks it (a find or recursive grep from $PLUGIN_ROOT, a scan or shell_files
+# helper handed it, or a glob over its scripts or skills), or one that says so
+# on a "# whole-tree rule: <what>" line, for the rules that read a few named
+# files (version, doc layout, state fields, the CI workflow, hooks wiring).
 scanning_tests() {
-  grep -lE 'find "\$PLUGIN_ROOT|grep -[a-zA-Z]*r[a-zA-Z]* .*PLUGIN_ROOT|(scan|shell_files) "\$PLUGIN_ROOT|"\$PLUGIN_ROOT"/(scripts|skills)/\*' \
-    "$TESTS_DIR"/*.test.sh | while IFS= read -r f; do
+  {
+    grep -lE 'find "\$PLUGIN_ROOT|grep -[a-zA-Z]*r[a-zA-Z]* .*PLUGIN_ROOT|(scan|shell_files) "\$PLUGIN_ROOT|"\$PLUGIN_ROOT"/(scripts|skills)/\*' \
+      "$TESTS_DIR"/*.test.sh || true
+    grep -l '^# whole-tree rule: ' "$TESTS_DIR"/*.test.sh || true
+  } | while IFS= read -r f; do
     basename "$f" .test.sh
-  done | grep -vxF guard-list
+  done | sort -u
 }
 
-test_the_list_names_the_guards_the_ticket_names() {
+test_the_list_names_the_whole_tree_rule_tests() {
   local n=
-  for n in tracker bare-local jq-args; do
+  for n in version state state-compat bare-local jq-args doc-layout guard-list tracker ci-workflow main-checkout; do
     listed guard | grep -qxF "$n" || fail "$n is not in tests/guard.txt as a guard test"
   done
 }

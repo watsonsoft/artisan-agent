@@ -1,3 +1,4 @@
+# whole-tree rule: the plugin version, its changelog entry and no Unreleased section
 # Every release bumps plugin.json's version (semver) with a changelog entry.
 
 manifest_version() {
