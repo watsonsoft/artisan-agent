@@ -187,6 +187,46 @@ test_bc_only_failures_new_against_the_base_go_to_the_retry() {
   wait_for "$RUN_DIR/results/1.2.exit.json" 30
 }
 
+test_bc_a_merge_failing_a_test_the_base_does_not_charges_the_ticket_when_the_base_fails_another() {
+  setup_ci
+  verified_ticket
+  red_base
+  # The base fails other named tests (a flake): none of the merge's tests are on it.
+  sed 's/Save v3/Other/g; s/Comic/Flake/g' "$TESTS_DIR/fixtures/ci-logs/failed.log" >"$FAKE_GH_DIR/ci-log-failed-9002"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq new "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_eq "1 ci" "$(state_get '.tickets["1"] | "\(.failures | length) \(.failures[0].kind)"')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "save.spec.ts"
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "base-red")] | length')"
+}
+
+test_bc_a_red_merge_whose_tests_cannot_be_named_is_unchecked_never_base_red() {
+  setup_ci
+  verified_ticket
+  red_base
+  # No test named in either log (an empty log, as gh run view --log-failed gave in p432-1126).
+  printf '' >"$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_eq "1 ci" "$(state_get '.tickets["1"] | "\(.failures | length) \(.failures[0].kind)"')"
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "base-red")] | length')"
+}
+
+test_bc_a_base_whose_tests_cannot_be_named_is_unchecked_never_base_red() {
+  setup_ci
+  verified_ticket
+  red_base
+  printf '' >"$FAKE_GH_DIR/ci-log-failed-9002"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_eq null "$(state_get '.base_park')"
+}
+
 test_bc_a_merge_batch_on_a_red_base_parks_with_every_ticket_left_verified() {
   setup_batch
   ready 1 a.txt

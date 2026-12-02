@@ -329,13 +329,15 @@ case "${1:-} ${2:-}" in
         n=${path%/jobs}; n=${n##*/}
         [ -f "$FAKE_GH_DIR/run-$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
         # The failed jobs, from the log file the test wrote: one job per distinct name, numbered from 1.
-        lf="$FAKE_GH_DIR/ci-log-failed-$n"; [ -f "$lf" ] || lf="$FAKE_GH_DIR/ci-log-failed"
-        if [ -f "$lf" ]; then cut -f1 "$lf" | awk '!s[$0]++' | jq -Rc --slurp 'split("\n")[:-1] | {jobs: (to_entries | map({id: (.key + 1), name: .value, conclusion: "failure"}))}'
+        # A run with its own log file numbers its jobs <run id>000 + n, so the logs call below finds that file.
+        lf="$FAKE_GH_DIR/ci-log-failed-$n"; base=0; [ -f "$lf" ] && base=$((n * 1000)); [ -f "$lf" ] || lf="$FAKE_GH_DIR/ci-log-failed"
+        if [ -f "$lf" ]; then cut -f1 "$lf" | awk '!s[$0]++' | jq -Rc --slurp --argjson b "$base" 'split("\n")[:-1] | {jobs: (to_entries | map({id: ($b + .key + 1), name: .value, conclusion: "failure"}))}'
         else echo '{"jobs": []}'; fi ;;
       repos/*/actions/jobs/*/logs)
         n=${path%/logs}; n=${n##*/}
         # The run's log file is the one the test wrote; run ids are not in this path.
         lf=$(ls "$FAKE_GH_DIR"/ci-log-failed* 2>/dev/null | head -1)
+        if [ "$n" -ge 1000 ] 2>/dev/null; then lf="$FAKE_GH_DIR/ci-log-failed-$((n / 1000))"; n=$((n % 1000)); fi
         [ -n "$lf" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
         name=$(cut -f1 "$lf" | awk '!s[$0]++' | sed -n "${n}p")
         awk -F'\t' -v j="$name" '$1 == j { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$lf" ;;
