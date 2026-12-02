@@ -344,8 +344,6 @@ delete_branch() { # [branch], default the gate's
     || echo "merge-gate.sh: could not delete $b on $CI_REMOTE; the next gate's sweep will" >&2
 }
 
-# The dispatched run for exactly this commit: the newest workflow_dispatch run
-# on the branch whose head SHA is ours. Empty while none is listed yet.
 # run_attempt run-id: the run's attempt, from the REST API. `gh run view
 # --json attempt` is not a field before gh 2.47, so on the home PC's gh 2.46
 # it failed and the gate waited out its deadline on every red run (#437).
@@ -374,10 +372,12 @@ run_failed_log() {
   while IFS=$'\t' read -r jid name; do
     [ -n "$jid" ] || continue
     raw=$(gh api "repos/$CI_REPO/actions/jobs/$jid/logs" 2>/dev/null) || continue
-    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed "s/^\xef\xbb\xbf//" | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
   done <<<"$jobs"
 }
 
+# The dispatched run for exactly this commit: the newest workflow_dispatch run
+# on the branch whose head SHA is ours. Empty while none is listed yet.
 find_run() { find_run_on "$CI_BRANCH" "$CI_SHA"; }
 find_run_on() { # branch sha
   gh run list -R "$CI_REPO" --workflow "$CI_WF" --branch "$1" --event workflow_dispatch \
