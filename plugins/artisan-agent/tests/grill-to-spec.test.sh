@@ -143,6 +143,31 @@ test_to_spec_tells_tickets_to_cite_journey_steps_by_name() {
   grep -q '`Steps: <journey>: <step>, …`' "$TOSPEC" || fail "no step citation line for tickets"
 }
 
+# #451: a UI ticket sliced from a spec with a chosen prototype variant carries it.
+test_to_spec_tells_ui_tickets_to_carry_the_chosen_variant() {
+  grep -q 'Each UI ticket written from a spec with a chosen variant has a `## Chosen design` section' "$TOSPEC" || fail "UI tickets are not told to carry a Chosen design section"
+  grep -qi 'decision-rich markup' "$TOSPEC" || fail "no decision-rich markup or pointer rule"
+  grep -qi 'pointer' "$TOSPEC" || fail "no pointer alternative"
+}
+
+# A sliced UI ticket in the shape to-spec asks for carries the section, the variant's name and its markup.
+test_sliced_ui_ticket_fixture_carries_the_chosen_design() {
+  local t="$PLUGIN_ROOT/tests/fixtures/chosen-design/sliced-ui-ticket.md"
+  grep -q '^## Chosen design$' "$t" || fail "fixture ticket has no Chosen design section"
+  local section=""
+  section="$(awk '/^## Chosen design$/{f=1;next} /^## /{f=0} f' "$t")"
+  grep -q 'Variant B' <<<"$section" || fail "section does not name the chosen variant"
+  grep -q '<ul class="inbox">' <<<"$section" || fail "section carries no markup"
+  grep -q '^Steps: ' "$t" || fail "fixture ticket has no Steps line"
+}
+
+test_implement_builds_to_the_chosen_design() {
+  local impl="$PLUGIN_ROOT/skills/implement/SKILL.md"
+  grep -q '`## Chosen design`' "$impl" || fail "implement does not read the Chosen design section"
+  grep -qi 'build the layout it shows' "$impl" || fail "implement is not told to build the chosen layout"
+  grep -qi 'decision card' <<<"$(grep -i 'chosen design' "$impl")" || fail "a departure from the chosen design is not a decision card"
+}
+
 test_jobs_list_has_design_the_experience_and_job_8_covers_the_package() {
   local jobs="$PLUGIN_ROOT/references/jobs.md"
   grep -q '^| 25 | Design the experience: direct the prototype and any high-fidelity design | Human-led | Product (design) | Solution |$' "$jobs" || fail "no design-the-experience job"

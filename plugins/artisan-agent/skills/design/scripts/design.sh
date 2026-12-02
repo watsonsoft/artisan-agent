@@ -6,6 +6,7 @@
 #   design.sh start --name NAME --step STEP [--step STEP]... [--designer WHO] [--no-fetch]
 #   design.sh status
 #   design.sh resume [#]N
+#   design.sh screenshot --design SLUG --step STEP --image FILE [--tool-link URL]
 #   design.sh journey --design SLUG --name NAME --persona WHO --goal G --action A --next N [--goal G --action A --next N]...
 #   design.sh prototype --design SLUG --change WHAT [--model MODEL]
 #   design.sh approve --design SLUG --ticket [#]N [--tool-link URL] [--no-fetch]
@@ -28,6 +29,18 @@
 #   already exists, stops it before anything is created; so does a gh failure,
 #   which deletes the branches it cut and the screenshots' folder if it made it. Prints the ticket, the
 #   branches and each screenshot's path.
+# Pre-code (#450): when the base records no capture command (a product still in
+#   planning has no app), start captures nothing: it records "no before:
+#   pre-code" on the design ticket in place of the screenshots' folder, prints
+#   that, and carries on with the branches and the ticket. journey and approve
+#   never read the "before" screenshots, so they work as usual.
+# screenshot: puts a changed step's screenshot on the feature branch, from an
+#   image file (FILE, e.g. exported from a canvas or Figma file) as
+#   docs/journeys/screenshots/<STEP>.<FILE's extension>, one commit made in a
+#   temporary checkout (a screenshot of the step with another extension is
+#   replaced). --tool-link URL records the link to the tool for that step, in
+#   <main checkout>/.artisan-agent/designs/<SLUG>/tool-links/<STEP>; approve
+#   lists it beside the step. Prints the screenshot's path in the repo and the commit.
 # status: lists the open design tickets, "#<n> <title>", one per line.
 # resume: prints design ticket N's branches, links, designer, steps and
 #   screenshots' folder, one "<field>: <value>" per line.
@@ -93,8 +106,7 @@
 #
 # Runs in the product repo (any checkout of it). GH_BIN stands in for gh;
 # ARTISAN_CLAUDE_BIN for claude.
-# Exit status: 0 done; 1 failed (why on stderr); 2 bad usage; 16 no
-# capture_command recorded (project setup records one).
+# Exit status: 0 done; 1 failed (why on stderr); 2 bad usage.
 # (journey: exit 1 when the feature branch is missing or checked out elsewhere.)
 
 set -euo pipefail
@@ -136,7 +148,7 @@ main_root() {
 has_branch() { git rev-parse --verify -q "refs/heads/$1" >/dev/null; }
 
 cmd_start() {
-  local name= designer= no_fetch= base= sha= cut= err= steps=() slug= main= feature= proto= root= before= made_before= st=0 s= body= url=
+  local before_text= pre_code= name= designer= no_fetch= base= sha= cut= err= steps=() slug= main= feature= proto= root= before= made_before= st=0 s= body= url=
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
@@ -181,28 +193,39 @@ Retry when origin is reachable, or pass --no-fetch to start from $base as last f
   trap 'git worktree remove --force "$tmp/main" >/dev/null 2>&1 || true; rm -rf "$tmp"; git worktree prune >/dev/null 2>&1 || true' EXIT
   git worktree add -q --detach "$tmp/main" "$sha" || die "could not check out $base to capture from"
   # Into a scratch folder first, so a failed step leaves no half-filled one.
+  # No capture command on the base (capture.sh exit 16): nothing to capture, pre-code.
   for s in "${steps[@]}"; do
     (cd "$tmp/main" && "$PLUGIN_ROOT/scripts/capture.sh" "$s" "$tmp/before" >/dev/null) || {
       st=$?
+      if [ "$st" = 16 ]; then pre_code=1; break; fi
       printf 'design.sh: capturing step %s from %s failed (capture.sh exit %s)\n' "$s" "$base" "$st" >&2
       exit "$st"
     }
   done
-  [ -e "$before" ] || made_before=1
-  mkdir -p "$before"
-  cp -R "$tmp/before/." "$before/"
+  if [ -n "$pre_code" ]; then
+    before="no before: pre-code" before_text=$before
+  else
+    [ -e "$before" ] || made_before=1
+    mkdir -p "$before"
+    cp -R "$tmp/before/." "$before/"
+    before_text="\`$before\`"
+  fi
 
   git branch --no-track "$feature" "$sha"
   git branch --no-track "$proto" "$sha"
 
-  body=$(printf 'A design in progress, started with /artisan-agent:design.\n\n- **Feature branch:** `%s`\n- **Prototype branch:** `%s`\n- **Tool link:** none yet\n- **Designer:** %s\n- **Journey steps:** %s\n- **Before screenshots:** `%s`\n- **Cut from:** %s\n' \
-    "$feature" "$proto" "$designer" "$(IFS=,; printf '%s' "${steps[*]}" | sed 's/,/, /g')" "$before" "$cut")
+  body=$(printf 'A design in progress, started with /artisan-agent:design.\n\n- **Feature branch:** `%s`\n- **Prototype branch:** `%s`\n- **Tool link:** none yet\n- **Designer:** %s\n- **Journey steps:** %s\n- **Before screenshots:** %s\n- **Cut from:** %s\n' \
+    "$feature" "$proto" "$designer" "$(IFS=,; printf '%s' "${steps[*]}" | sed 's/,/, /g')" "$before_text" "$cut")
   url=$(printf '%s' "$body" | "$GH" issue create --title "Design: $name" --body-file - --label "$LABEL") || {
     git branch -D -q "$feature" "$proto" || true
     if [ -n "$made_before" ]; then rm -rf "$before"; rmdir "$(dirname "$before")" 2>/dev/null || true; fi
     die "gh issue create failed; the branches and screenshots are removed, start again"
   }
-  (cd "$before" && find . -type f | sed 's#^\./##' | sort) | while IFS= read -r f; do printf '%s/%s\n' "$before" "$f"; done
+  if [ -n "$pre_code" ]; then
+    printf '%s\n' "$before"
+  else
+    (cd "$before" && find . -type f | sed 's#^\./##' | sort) | while IFS= read -r f; do printf '%s/%s\n' "$before" "$f"; done
+  fi
   printf 'design ticket: #%s\n' "${url##*/}"
   printf 'feature branch: %s\nprototype branch: %s\n' "$feature" "$proto"
 }
@@ -331,9 +354,54 @@ cmd_prototype() {
   printf 'worktree: %s\nprototype branch: %s\nbrief: %s\nworker pid: %s\nlog: %s\n' "$wt" "$branch" "$brief" "$pid" "$log"
 }
 
+# A step's screenshot from an image file, committed on the feature branch.
+cmd_screenshot() {
+  local slug= step= image= tool= ext= dest= wt= sha= root=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --design) [ $# -ge 2 ] || usage; slug=$2; shift 2 ;;
+      --step) [ $# -ge 2 ] || usage; step=$2; shift 2 ;;
+      --image) [ $# -ge 2 ] || usage; image=$2; shift 2 ;;
+      --tool-link) [ $# -ge 2 ] || usage; tool=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$slug" ] && [ -n "$step" ] && [ -n "$image" ] || usage
+  case "$step" in
+    '' | .* | *[!A-Za-z0-9._-]*) printf 'design.sh: a step name must be a file name, got: %s\n' "$step" >&2; exit 2 ;;
+  esac
+  [ -f "$image" ] || die "no image file: $image"
+  ext=${image##*.}
+  case "$image:$ext" in *.*:*[!A-Za-z0-9]* | *:) die "the image file needs an extension (png, jpg, ...): $image" ;; esac
+  [ "${image##*/}" != "$ext" ] || die "the image file needs an extension (png, jpg, ...): $image"
+  has_branch "feature/$slug" || die "no feature branch feature/$slug: start the design first"
+  dest="docs/journeys/screenshots/$step.$ext"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/artisan-design.XXXXXX")
+  trap 'git worktree remove --force "$tmp/feature" >/dev/null 2>&1 || true; rm -rf "$tmp"; git worktree prune >/dev/null 2>&1 || true' EXIT
+  wt="$tmp/feature"
+  git worktree add -q "$wt" "feature/$slug" || die "could not check out feature/$slug (is it checked out elsewhere?)"
+  mkdir -p "$wt/docs/journeys/screenshots"
+  # The step's own files only: "<step>.<ext>" with no further dot (approve's rule), not "<step>.v2.png".
+  git -C "$wt" ls-files -- docs/journeys/screenshots \
+    | awk -v s="docs/journeys/screenshots/$step." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0' \
+    | while IFS= read -r old; do git -C "$wt" rm -q -f -- "$old"; done
+  cp "$image" "$wt/$dest"
+  git -C "$wt" add -- "$dest"
+  if ! git -C "$wt" diff --cached --quiet; then
+    git -C "$wt" commit -q -m "Screenshot: $step (design $slug)" || die "committing $dest on feature/$slug failed"
+  fi
+  sha=$(git -C "$wt" rev-parse --short HEAD)
+  if [ -n "$tool" ]; then
+    root=$(main_root)
+    mkdir -p "$root/.artisan-agent/designs/$slug/tool-links"
+    printf '%s\n' "$tool" >"$root/.artisan-agent/designs/$slug/tool-links/$step"
+  fi
+  printf 'screenshot: %s\nfeature branch: feature/%s\ncommit: %s\n' "$dest" "$slug" "$sha"
+}
+
 # The design package, recorded on the design ticket.
 cmd_approve() {
-  local slug= n= tool= no_fetch= json= base= main= feature= proto= cut= err= steps= s= shots= f= diff= prototype= body= tl= missing=
+  local links= slug= n= tool= no_fetch= json= base= main= feature= proto= cut= err= steps= s= shots= f= diff= prototype= body= tl= missing=
   while [ $# -gt 0 ]; do
     case "$1" in
       --design) [ $# -ge 2 ] || usage; slug=$2; shift 2 ;;
@@ -376,10 +444,13 @@ Retry when origin is reachable, or pass --no-fetch to check against $base as las
   fi
 
   # A screenshot per changed step, on the feature branch beside the journeys.
+  links="$(main_root)/.artisan-agent/designs/$slug/tool-links"
   while IFS= read -r s; do
     f=$(git ls-tree -r --name-only "$feature" -- docs/journeys/screenshots | awk -v s="docs/journeys/screenshots/$s." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0 { print; exit }')
     [ -n "$f" ] || missing="$missing $s"
-    shots+="  - \`$s\`: \`$f\` on \`$feature\`"$'\n'
+    shots+="  - \`$s\`: \`$f\` on \`$feature\`"
+    [ -s "$links/$s" ] && shots+=" (tool: $(cat "$links/$s"))"
+    shots+=$'\n'
   done <<<"$steps"
   [ -z "$missing" ] || die "no screenshot on $feature for step(s):$missing; commit them to docs/journeys/screenshots/<step>.<ext> beside the journey files, then approve again"
 
@@ -474,6 +545,7 @@ cmd=$1; shift
 case "$cmd" in
   start) cmd_start "$@" ;;
   status) cmd_status "$@" ;;
+  screenshot) cmd_screenshot "$@" ;;
   journey) cmd_journey "$@" ;;
   prototype) cmd_prototype "$@" ;;
   approve) cmd_approve "$@" ;;

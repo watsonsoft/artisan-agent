@@ -269,6 +269,23 @@ test_a_ticket_failing_twice_raises_an_exception_gate_that_cannot_be_removed() {
   assert_contains "$out" "| take it myself |"
 }
 
+# #464: the second not-completed attempt, the automatic retry, opens the gate
+# with an attempt left, and its packet says the retry already ran.
+test_an_exception_gate_after_the_automatic_retry_says_so_in_its_packet() {
+  setup_run
+  "$SCRIPTS/state.sh" update "$RUN_DIR" "$STATE_JQ_DEFS"'
+    .plan.attempts_per_ticket = 3
+    | .tickets["3"].attempts = 1 | failed_attempt("3"; "attempt 1 did not complete (not-completed no-completion-line)"; "not-completed"; 100)
+    | .tickets["3"].attempts = 2 | .tickets["3"].auto_retry = 2
+    | failed_attempt("3"; "attempt 2 did not complete (not-completed no-completion-line)"; "not-completed"; 200)'
+  "$A" sync "$RUN_DIR" >/dev/null
+  local num= body=
+  num=$(state_get '.exception_gates[0].issue')
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")
+  assert_contains "$body" "An automatic retry already ran"
+  assert_contains "$body" "attempt 2 was started on its own"
+}
+
 # A run like 1038 (#151): both attempts of #3 finished (exit 0, the
 # completion line, a complete result file), but the runner found no result
 # event in the stream (claude writes "type" after other keys), so output.json
@@ -487,6 +504,7 @@ jq -n --arg c "$(git rev-parse HEAD)" --arg t "$t" '{ticket: $t, status: "comple
   acceptance: [{criterion: "t\($t).txt exists", met: true, evidence: {tests: ["check.sh"]}}],
   tests: {suite_passed: true, command: "sh check.sh", summary: "suite ok"},
   unsure: [], decisions: [], review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 EOF
   export FAKE_CLAUDE_SCRIPT_VERIFIER="$TEST_TMPDIR/verifier.sh"
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF'

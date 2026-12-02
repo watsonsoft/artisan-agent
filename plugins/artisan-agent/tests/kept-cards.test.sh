@@ -90,6 +90,22 @@ test_cards_already_acted_on_are_counted_not_listed() {
   assert_contains "$body" "3 cards are left out: the Artisan already changed them, made them a guardrail or sent them to triage."
 }
 
+# #469: a card's fix added to a queued rework (gate.sh bundle) is recorded as
+# changed, naming the rework, so the end gate does not list it as kept.
+test_a_card_bundled_into_a_rework_is_left_out_not_listed_as_kept() {
+  setup_end
+  kept_gates
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    (.review_gates[] | select(.id == "slice-export") | .decisions) |= map(
+      if .card == 2 then .outcome = "change" | .rework = "60" | .bundled = true else . end)'
+  approve
+  local body=
+  body=$(jq -r .body "$(kept_tickets)")
+  assert_not_contains "$body" "Column order?"
+  assert_contains "$body" "4 cards are left out"
+  assert_eq 2 "$(state_get '.end_gate.kept_cards.cards')"
+}
+
 test_the_ticket_is_recorded_and_a_second_approval_files_no_second_one() {
   setup_end
   kept_gates

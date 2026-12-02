@@ -21,9 +21,7 @@ setup_ci() { # [timeout-minutes] [scope-json]
   git_quiet clone --bare "$PROJECT" "$ORIGIN"
   git_quiet -C "$PROJECT" remote add origin "$ORIGIN"
   export FAKE_GH_REMOTE="$ORIGIN" ARTISAN_CI_POLL_SECONDS=0 ARTISAN_MERGE_GATE=ci
-  # The local fallback (#386) is off here, so no test reaches a real ssh host;
-  # its own tests turn it on.
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate = {workflow: "ci.yml", timeout_minutes: $m, local_fallback: false}
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate = {workflow: "ci.yml", timeout_minutes: $m}
     | .plan.suite_command = ("touch " + $mark + " && sh check.sh")' \
     --argjson m "${1:-30}" --arg mark "$TEST_TMPDIR/suite-ran-here"
 }
@@ -109,6 +107,22 @@ test_mg_failed_tests_reads_the_job_test_place_and_assertion_from_the_failed_log(
   assert_eq "0 true" "$(jq -r '"\(.tests | length) \(.why != null)"' <<<"$out")"
 }
 
+test_mg_failed_tests_reads_playwright_names_from_the_check_run_annotations_when_the_log_names_none() {
+  # A project whose reporter step prints the summary and ignores Playwright's
+  # exit code: the log holds no test, the failed job's annotations do (#457).
+  setup_ci
+  printf 'e2e\tRun\t2026-11-14T10:00:00.0000000Z ##[error]Process completed with exit code 1.\n' >"$FAKE_GH_DIR/ci-log-failed"
+  echo '{"databaseId": 9001, "status": "completed", "conclusion": "failure", "jobs": [{"databaseId": 1, "name": "e2e", "conclusion": "failure", "annotations": [{"annotation_level": "failure", "title": "2 failed", "message": "[chromium] › e2e/smoke.spec.ts:101:3 › Smoke › saves version 3 (Riley A)\n[chromium] › e2e/smoke.spec.ts:101:3 › Smoke › saves version 3 (Riley B)"}]}]}' >"$FAKE_GH_DIR/run-9001.json"
+  local out=
+  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  assert_eq '[{"job":"e2e","name":"Smoke › saves version 3 (Riley A)","where":"e2e/smoke.spec.ts:101","message":null},{"job":"e2e","name":"Smoke › saves version 3 (Riley B)","where":"e2e/smoke.spec.ts:101","message":null}]' \
+    "$(jq -c '.tests' <<<"$out")" "$out"
+  # A log that names a test is read as before: the annotations are not consulted.
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  assert_eq 3 "$(jq '.tests | length' <<<"$out")" "$out"
+}
+
 test_mg_failed_tests_never_names_a_flaky_or_quarantined_test_or_takes_its_output() {
   # run.sh --rerun-failed and the quarantine (#198): FLAKY and QUARANTINED
   # lines, with output indented below, after a FAIL that printed none.
@@ -157,6 +171,19 @@ test_mg_infra_failure_takes_a_job_that_failed_with_no_failed_step_as_a_lost_runn
   assert_eq true "$(jq -r .infrastructure <<<"$out")" "$out"
   assert_eq '[{"job":"unit","step":"Run tests","error":"The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]' \
     "$(jq -c .failed_steps <<<"$out")"
+}
+
+test_mg_infra_failure_marks_a_network_or_runner_error_flaky_and_an_artifact_quota_not() {
+  setup_ci
+  local out=
+  saved_jobs runner-lost
+  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  assert_eq true "$(jq -r .flaky <<<"$out")" "a lost runner is flaky: $out"
+  saved_jobs artifact-quota
+  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  assert_eq false "$(jq -r .flaky <<<"$out")" "a full artifact quota stays: $out"
+  saved_jobs test-failed
+  assert_eq false "$("$MG" infra-failure --repo local/sample --run-id 9001 | jq -r .flaky)"
 }
 
 test_mg_infra_failure_is_false_when_a_test_step_failed_beside_an_upload_step() {
@@ -1113,6 +1140,7 @@ test_mg_worker_ci_the_verifier_fails_a_commit_with_no_green_run_for_a_ci_only_ch
   judged_ticket
   assert_eq fail "$(state_get '.tickets["1"].evidence.verdict')"
   assert_contains "$(state_get '.tickets["1"].evidence.acceptance[0].evidence.why')" "no green CI run"
+  assert_contains "$(state_get '[.tickets["1"].evidence.checks.results[] | select(.ci) | .result] | join(" ")')" "worker-ci.sh run"
   assert_eq '["sh e2e.sh:false"]' "$(state_get '[.tickets["1"].evidence.checks.results[] | select(.ci) | "\(.command):\(.passed)"] | tojson')"
 }
 
@@ -1183,124 +1211,199 @@ test_mg_worker_ci_a_later_red_run_for_the_same_commit_fails_the_verifier() {
   assert_eq "2" "$(state_get '.tickets["1"].evidence.checks.ci_cost.runs')"
 }
 
-# ------------------------------------------- the local fallback (#386)
+# ------------------------------------------- no CI verdict parks, never merges (#461)
 
-# A fake ssh in front of PATH: it answers the reachability probe when
-# $FAKE_SSH_UP is set (and logs each call); a remote command runs here, in
-# a shell, as the remote would run it.
-fake_ssh() {
-  mkdir -p "$TEST_TMPDIR/bin"
-  cat >"$TEST_TMPDIR/bin/ssh" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
-[ -n "${FAKE_SSH_UP:-}" ] || exit 255
-case "$*" in *' true') ;; *) [ -z "${FAKE_SSH_DROP:-}" ] || exit 255 ;; esac
-for last; do :; done
-exec sh -c "$last"
-SH
-  chmod +x "$TEST_TMPDIR/bin/ssh"
-  export PATH="$TEST_TMPDIR/bin:$PATH" FAKE_SSH_LOG="$TEST_TMPDIR/ssh.log"
-}
-
-# mg_ci_fallback [extra args]: merge-gate.sh ci on the project's HEAD, with a
-# fallback suite that writes where it ran (its git HEAD) to $TEST_TMPDIR/ran
-# and fails when FAIL_LOCAL is in its tree. Sets MG_OUT and MG_STATUS.
+# mg_ci [extra args]: merge-gate.sh ci on the project's HEAD. Sets MG_OUT and
+# MG_STATUS.
 MG_OUT= MG_STATUS=
-mg_ci_fallback() {
+mg_ci() {
   MG_STATUS=0
-  MG_OUT=$("$MG" ci --repo local/sample --workflow ci.yml --branch ci/fb-1 \
+  MG_OUT=$("$MG" ci --repo local/sample --workflow ci.yml --branch ci/np-1 \
     --sha "$(git -C "$PROJECT" rev-parse HEAD)" --dir "$PROJECT" --timeout-minutes 1 \
-    --fallback-command "git rev-parse HEAD >'$TEST_TMPDIR/ran' && [ ! -e FAIL_LOCAL ]" \
-    --fallback-log "$TEST_TMPDIR/fallback.log" "$@" 2>"$TEST_TMPDIR/mg.err") || MG_STATUS=$?
+    "$@" 2>"$TEST_TMPDIR/mg.err") || MG_STATUS=$?
 }
 
-test_mg_fallback_a_failed_dispatch_gates_on_a_local_run_of_the_suite() {
+test_mg_no_verdict_a_failed_dispatch_is_19_naming_the_commit() {
   setup_ci
-  fake_ssh
   touch "$FAKE_GH_DIR/ci-unavailable"
-  mg_ci_fallback --fallback-host ""
-  assert_eq 0 "$MG_STATUS" "$MG_OUT $(cat "$TEST_TMPDIR/mg.err")"
-  assert_eq "$(git -C "$PROJECT" rev-parse HEAD)" "$(cat "$TEST_TMPDIR/ran")" "the suite ran on the merge commit"
-  assert_eq "local:$(hostname -s) success true" "$(jq -r '"\(.tier) \(.conclusion) \(.fallback.passed)"' <<<"$MG_OUT")"
-  assert_contains "$(jq -r .fallback.why <<<"$MG_OUT")" "could not dispatch ci.yml"
-  assert_eq "" "$(cat "$FAKE_SSH_LOG" 2>/dev/null)" "no host to try"
-  # Red on the local run is red: exit 7, conclusion failure.
-  touch "$PROJECT/FAIL_LOCAL" && git_quiet -C "$PROJECT" add FAIL_LOCAL && git_quiet -C "$PROJECT" commit -qm fail
-  mg_ci_fallback --fallback-host ""
-  assert_eq 7 "$MG_STATUS" "$MG_OUT"
-  assert_eq "failure false" "$(jq -r '"\(.conclusion) \(.fallback.passed)"' <<<"$MG_OUT")"
+  mg_ci --start-minutes 0
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "could not dispatch ci.yml"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "$(git -C "$PROJECT" rev-parse HEAD)"
+  assert_eq "ci" "$(jq -r .tier <<<"$MG_OUT")"
 }
 
-test_mg_fallback_a_run_no_runner_starts_gates_locally_on_the_reachable_host() {
+test_mg_no_verdict_a_run_no_runner_starts_is_19_and_cancelled() {
   setup_ci
-  fake_ssh
-  export FAKE_SSH_UP=1
   echo queued >"$FAKE_GH_DIR/ci-outcome"
-  mg_ci_fallback --fallback-host home-wsl --start-minutes 0
-  assert_eq 0 "$MG_STATUS" "$MG_OUT $(cat "$TEST_TMPDIR/mg.err")"
-  assert_eq "local:home-wsl" "$(jq -r .tier <<<"$MG_OUT")"
-  assert_contains "$(jq -r .fallback.why <<<"$MG_OUT")" "no runner started"
-  assert_eq "$(git -C "$PROJECT" rev-parse HEAD)" "$(cat "$TEST_TMPDIR/ran")" "the remote checkout is the merge commit"
-  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "home-wsl true"
+  mg_ci --start-minutes 0
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no runner started ci.yml"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "$(git -C "$PROJECT" rev-parse HEAD)"
   assert_eq "" "$(ci_branches)" "the ci branch is gone"
-  # The link drops after the probe: no verdict from there, so it runs here.
-  export FAKE_SSH_DROP=1
-  rm -f "$TEST_TMPDIR/ran"
-  mg_ci_fallback --fallback-host home-wsl --start-minutes 0
-  assert_eq 0 "$MG_STATUS" "$MG_OUT"
-  assert_eq "local:$(hostname -s)" "$(jq -r .tier <<<"$MG_OUT")"
-  unset FAKE_SSH_DROP
-  # The host doesn't answer: this machine runs it.
-  unset FAKE_SSH_UP
-  rm -f "$TEST_TMPDIR/ran"
-  mg_ci_fallback --fallback-host home-wsl --start-minutes 0
-  assert_eq 0 "$MG_STATUS" "$MG_OUT"
-  assert_eq "local:$(hostname -s)" "$(jq -r .tier <<<"$MG_OUT")"
-  [ -s "$TEST_TMPDIR/ran" ] || fail "the suite did not run here"
 }
 
-test_mg_fallback_never_for_a_run_that_started_and_went_red_or_when_off() {
+test_mg_started_run_is_never_cancelled_when_a_later_list_comes_back_empty() {
   setup_ci
-  fake_ssh
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  echo 2 >"$FAKE_GH_DIR/ci-list-blank-after"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_run_with_a_started_job_is_never_cancelled_though_its_status_is_waiting() {
+  setup_ci
+  echo waiting-started >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_run_with_a_started_job_is_never_cancelled_though_its_status_is_queued() {
+  setup_ci
+  echo queued-job-started >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_no_verdict_a_run_that_started_and_went_red_is_still_red() {
+  setup_ci
   echo failure >"$FAKE_GH_DIR/ci-outcome"
-  mg_ci_fallback --fallback-host "" --start-minutes 0
+  mg_ci --start-minutes 0
   assert_eq 7 "$MG_STATUS" "$MG_OUT"
   assert_eq "ci failure" "$(jq -r '"\(.tier) \(.conclusion)"' <<<"$MG_OUT")"
-  [ ! -e "$TEST_TMPDIR/ran" ] || fail "a started red run fell back"
-  # Off (no --fallback-command): a dispatch failure is no verdict, as before.
-  rm -f "$FAKE_GH_DIR/ci-outcome"
-  touch "$FAKE_GH_DIR/ci-unavailable"
-  MG_STATUS=0
-  MG_OUT=$("$MG" ci --repo local/sample --workflow ci.yml --branch ci/fb-2 \
-    --sha "$(git -C "$PROJECT" rev-parse HEAD)" --dir "$PROJECT" 2>/dev/null) || MG_STATUS=$?
-  assert_eq 19 "$MG_STATUS" "$MG_OUT"
-  assert_eq "ci null" "$(jq -r '"\(.tier) \(.fallback)"' <<<"$MG_OUT")"
 }
 
-test_mg_fallback_wave_merge_logs_the_tier_and_the_report_names_it() {
+test_mg_no_verdict_wave_merge_on_a_failed_dispatch_parks_and_merges_nothing() {
   setup_ci
-  fake_ssh
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate += {local_fallback: true, fallback_host: ""}'
   verified_ticket
   touch "$FAKE_GH_DIR/ci-unavailable"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "returned" "$(state_get '.tickets["1"].status')"
+  assert_eq "ci" "$(state_get '[.events[] | select(.event == "parked")] | last | .reason')"
+  assert_contains "$(state_get '.ci_park.why')" "could not dispatch ci.yml"
+  assert_contains "$(state_get '.ci_park.why')" "$(state_get '.ci_park.sha')"
+  assert_eq "null" "$(state_get '.tickets["1"].suite')"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with no CI verdict"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "could not dispatch ci.yml"
+}
+
+test_mg_no_verdict_wave_merge_on_a_run_no_runner_starts_parks_and_merges_nothing() {
+  setup_ci
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.start_wait_minutes = 0'
+  verified_ticket
+  echo queued >"$FAKE_GH_DIR/ci-outcome"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "returned" "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.ci_park.why')" "no runner started ci.yml"
+  assert_contains "$(state_get '.ci_park.why')" "$(state_get '.ci_park.sha')"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "no runner started ci.yml"
+  assert_not_contains "$(state_get '.tickets["1"].suite.tier')" "local:"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with no CI verdict"
+}
+
+# ------------------------------------------- stay under the GitHub API limit (#460)
+
+test_mg_rate_limit_low_waits_logs_rate_limited_and_never_dispatches() {
+  setup_ci
+  # 50 calls left, the reset 2 s away on every read: the gate waits for it,
+  # still finds the limit low, and parks before its deadline.
+  echo "50 2" >"$FAKE_GH_DIR/rate-limit"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 5))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "was not dispatched"
+  assert_eq 50 "$(jq -r '.rate_limited[0].remaining' <<<"$MG_OUT")"
+  assert_eq 300 "$(jq -r '.rate_limited[0].threshold' <<<"$MG_OUT")"
+  assert_contains "$(cat "$TEST_TMPDIR/mg.err")" "rate-limited"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
+  assert_eq "" "$(ci_branches)" "the ci branch is gone"
+}
+
+test_mg_rate_limit_that_resets_in_time_is_waited_out_then_the_gate_goes_on() {
+  setup_ci
+  printf '50 1\n5000 3600\n' >"$FAKE_GH_DIR/rate-limit"
+  echo success >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0
+  assert_eq 0 "$MG_STATUS" "$MG_OUT"
+  assert_eq 1 "$(jq -r '.rate_limited | length' <<<"$MG_OUT")"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
+}
+
+test_mg_rate_limit_threshold_comes_from_the_flag() {
+  setup_ci
+  echo "400 1" >"$FAKE_GH_DIR/rate-limit"
+  echo success >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0 --rate-threshold 300
+  assert_eq 0 "$MG_STATUS" "$MG_OUT"
+  assert_eq "null" "$(jq -c '.rate_limited' <<<"$MG_OUT")" "400 left is above 300"
+}
+
+test_mg_dispatch_that_fails_for_rate_limiting_parks_on_ci_with_that_reason() {
+  setup_ci
+  touch "$FAKE_GH_DIR/ci-rate-limited"
+  mg_ci --start-minutes 10
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited: could not dispatch ci.yml"
+  assert_not_contains "$(jq -r .why <<<"$MG_OUT")" "no runner"
+}
+
+test_mg_wave_merge_on_a_rate_limited_dispatch_parks_ci_and_status_shows_it() {
+  setup_ci
+  verified_ticket
+  touch "$FAKE_GH_DIR/ci-rate-limited"
+  printf '50 1\n5000 3600\n' >"$FAKE_GH_DIR/rate-limit"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "returned" "$(state_get '.tickets["1"].status')"
+  assert_eq "ci" "$(state_get '[.events[] | select(.event == "parked")] | last | .reason')"
+  assert_eq "rate-limited" "$(state_get '[.events[] | select(.event == "parked")] | last | .kind')"
+  assert_contains "$(state_get '.ci_park.why')" "rate limited: could not dispatch"
+  assert_eq "50" "$(state_get '[.events[] | select(.event == "rate-limited")] | last | .remaining')"
+  local status_out=
+  status_out=$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)
+  assert_contains "$status_out" "rate limited: could not dispatch"
+  assert_contains "$status_out" "rate-limited: 1 gate wait for the GitHub API limit"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with no CI verdict"
+}
+
+test_mg_default_poll_interval_is_longer_than_20_seconds_and_read_from_config() {
+  local tpl=
+  tpl=$(python3 -I "$SCRIPTS/lib/yaml-subset.py" "$PLUGIN_ROOT/templates/config.yml")
+  [ "$(jq -r '.ci_gate.poll_seconds' <<<"$tpl")" -gt 20 ] || fail "the template's ci_gate.poll_seconds is not over 20"
+  assert_eq 300 "$(jq -r '.ci_gate.rate_limit_threshold' <<<"$tpl")"
+  assert_contains "$(cat "$PLUGIN_ROOT/templates/config.yml")" "poll_seconds (#460)"
+}
+
+test_mg_wave_passes_the_plans_rate_limit_threshold_to_the_gate() {
+  setup_ci
+  # 100 calls left is under the default 300 but over the plan's 60: no wait.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.rate_limit_threshold = 60 | .plan.config.ci_gate.poll_seconds = 7'
+  verified_ticket
+  echo "100 1" >"$FAKE_GH_DIR/rate-limit"
+  echo success >"$FAKE_GH_DIR/ci-outcome"
   merge_1
   assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
-  assert_eq merged "$(state_get '.tickets["1"].status')"
-  assert_eq "local:$(hostname -s)" "$(state_get '[.events[] | select(.event == "ci-wait")] | last | .tier')"
-  assert_eq "local:$(hostname -s)" "$(state_get '.tickets["1"].suite.tier')"
-  assert_eq "$(hostname -s)" "$(state_get '.tickets["1"].suite.fallback.host')"
-  local report=
-  report=$("$SCRIPTS/wave.sh" report "$RUN_DIR" 2>/dev/null)
-  assert_eq "[\"local:$(hostname -s)\"]" "$(jq -c '.ci_wait.merges[0].tiers' <<<"$report")"
+  assert_eq "0" "$(state_get '[.events[] | select(.event == "rate-limited")] | length')"
 }
 
-test_mg_fallback_off_in_the_config_parks_as_before() {
+test_mg_rate_limit_hit_while_polling_waits_then_parks_with_the_rate_limited_kind() {
   setup_ci
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.local_fallback = false'
-  verified_ticket
-  touch "$FAKE_GH_DIR/ci-unavailable"
-  merge_1
-  assert_eq 19 "$MERGE_STATUS"
-  assert_eq "ci" "$(state_get '[.events[] | select(.event == "parked")] | last | .reason')"
-  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with the fallback off"
+  # Plenty left for the dispatch, then 50 with the reset 2 s away on every read.
+  printf '5000 3600\n50 2\n' >"$FAKE_GH_DIR/rate-limit"
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  ARTISAN_CI_RATE_CHECK_SECONDS=0 mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 5))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
 }

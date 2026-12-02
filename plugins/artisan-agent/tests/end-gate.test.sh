@@ -70,6 +70,65 @@ test_the_end_gate_lists_deferred_gates_of_both_kinds_and_carried_cards() {
   assert_contains "$err" "#42"
 }
 
+# A change at the end gate (#471): the end gate lists folded risk-gate cards,
+# and gate.sh change takes them there. It opens a rework in the run that the
+# end gate waits for.
+folded_cards_at_open_end_gate() {
+  setup_end
+  product_boundary slice
+  jq -n '{number: 50, title: "End gate", state: "open", labels: [{name: "review-gate"}], body: "x"}' >"$FAKE_GH_DIR/issue-50.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .review_gates = [
+      {id: "risk-2", kind: "risk", title: "Risk gate: #3", issue: null, tickets: ["3"], dependents: [],
+       cards: [{card: 1, ticket: "3", question: "Which currency?", choice: "EUR", by: "worker 3", job: 3},
+               {card: 2, ticket: "3", question: "Round how?", choice: "half-up", by: "worker 3", job: 3}],
+       status: "folded", folded_into: "end", decisions: [], reworks: []},
+      {id: "risk-3", kind: "risk", title: "Risk gate: #2", issue: null, tickets: ["2"], dependents: [],
+       cards: [{card: 1, ticket: "2", question: "Which unit?", choice: "kg", by: "worker 2", job: 3}],
+       status: "folded", folded_into: "end", decisions: [], reworks: []}]
+    | .end_gate = {status: "open", issue: 50}'
+}
+
+test_change_at_the_end_gate_on_a_folded_card_opens_a_rework_the_end_gate_waits_for() {
+  folded_cards_at_open_end_gate
+  local G="$PLUGIN_ROOT/scripts/gate.sh" rw= err=
+  # Card 1 is on two folded gates: it takes --gate to say which.
+  err=$("$G" change "$RUN_DIR" 50 1 "USD" 2>&1) && fail "changed an ambiguous card"
+  assert_contains "$err" "--gate"
+  rw=$("$G" change "$RUN_DIR" 50 2 "Round half-even" --why "accounting rules")
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-$rw.json")" "Rework #3: Round how?"
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")" "At the end gate the Artisan changed a decision #3 made alone."
+  assert_eq 3 "$(state_get ".plan.tickets[\"$rw\"].rework_of | tonumber")" "the rework is in the run"
+  assert_eq "change $rw" "$(state_get '.review_gates[] | select(.id == "risk-2") | .decisions[0] | "\(.outcome) \(.rework)"')"
+  # The other gate's card 1, with --gate; "end" names the end gate as its number does.
+  "$G" change "$RUN_DIR" end 1 "Litres" --gate risk-3 >/dev/null
+  assert_eq 1 "$(state_get '.review_gates[] | select(.id == "risk-3") | .reworks | length')"
+  # The end gate waits for the open rework.
+  err=$("$E" approve "$RUN_DIR" 2>&1) && fail "approved with a rework open"
+  assert_contains "$err" "#$rw"
+  # Once it merges, the approval goes through and answers the folded gates as changed.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets |= with_entries(if (.key == $a or .key == $b) then .value.status = "merged" else . end)' \
+    --arg a "$rw" --arg b "$(state_get '.review_gates[] | select(.id == "risk-3") | .reworks[0].ticket')"
+  "$E" approve "$RUN_DIR" >/dev/null
+  assert_eq "true" "$(state_get '[.decisions[] | select(.gate == "risk-2" and .kind == "review-gate")][0].changed')"
+}
+
+test_a_rework_opened_at_the_end_gate_dispatches_while_the_end_gate_waits() {
+  folded_cards_at_open_end_gate
+  local rw=
+  rw=$("$PLUGIN_ROOT/scripts/gate.sh" change "$RUN_DIR" 50 2 "Round half-even")
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .decisions += [{id: 1, kind: "end-gate", gate: "end", issue: 50, question: "Approve?", status: "waiting", at: 1}]
+    | .frontier = [$r]' --arg r "$rw"
+  assert_eq "launch" "$(jq -r .next "$RUN_DIR/status.json")" "the rework is built, not left for the Artisan"
+}
+
+test_change_at_an_end_gate_that_is_not_open_is_refused() {
+  folded_cards_at_open_end_gate
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.end_gate.status = "approved"'
+  assert_status 6 "$PLUGIN_ROOT/scripts/gate.sh" change "$RUN_DIR" end 2 "x"
+}
+
 test_the_end_gates_human_checks_name_the_agent_ticket_they_verify() {
   setup_end
   local n=
@@ -163,6 +222,23 @@ test_a_one_ticket_bug_run_has_one_end_gate_leading_with_the_failing_test() {
   assert_contains "$body" "Guard in the view or the model?"
   assert_eq "$num" "$("$E" open "$RUN_DIR")" "opening again opens nothing new"
   assert_eq "end-gate" "$(state_get '.decisions[-1].kind')"
+}
+
+test_open_refuses_a_merged_ticket_whose_merge_commit_is_off_the_integration_tip() {
+  setup_end
+  # Ticket 2's recorded merge commit sits on a branch the integration branch never merged.
+  echo stray >"$TEST_TMPDIR/w2/stray.txt"
+  git_quiet -C "$TEST_TMPDIR/w2" add -A
+  git_quiet -C "$TEST_TMPDIR/w2" commit -m stray
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].merge_commit = $c' --arg c "$(git -C "$TEST_TMPDIR/w2" rev-parse HEAD)"
+  assert_status 6 "$E" open "$RUN_DIR"
+  "$E" open "$RUN_DIR" >/dev/null 2>"$TEST_TMPDIR/open.err" || true
+  assert_contains "$(cat "$TEST_TMPDIR/open.err")" "#2 ($(git -C "$TEST_TMPDIR/w2" rev-parse --short=7 HEAD))"
+  [ "$(state_get '.end_gate.issue // "none"')" = none ] || fail "an end gate was opened"
+  # Once the ticket's merge commit is on the tip again, the gate opens.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].merge_commit = $c' --arg c "$M2"
+  "$E" open "$RUN_DIR" >/dev/null
+  [ -n "$(state_get '.end_gate.issue // empty')" ] || fail "the end gate did not open"
 }
 
 # ------------------------------------------------------------ PR boundaries
@@ -384,6 +460,30 @@ test_finishing_removes_the_in_run_labels_and_offers_the_retro() {
   assert_contains "$out" "min over 1 decision (longest"
   assert_eq ended "$("$E" status "$RUN_DIR")"
   assert_eq "run-ended" "$(state_get '.events[-1].event')"
+}
+
+test_finishing_releases_the_run_lock_the_chat_held() {
+  setup_end
+  product_boundary plan
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  cut_all
+  ln -s "$CHAT" "$RUN_DIR/state.lock"   # the chat took the lock back after the last wave
+  "$E" finish "$RUN_DIR" >/dev/null
+  assert_eq ended "$("$E" status "$RUN_DIR")"
+  assert_eq "" "$(readlink "$RUN_DIR/state.lock" || true)"
+}
+
+test_a_finish_rerun_after_the_run_ended_releases_a_lock_taken_back() {
+  setup_end
+  product_boundary plan
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  cut_all
+  "$E" finish "$RUN_DIR" >/dev/null
+  ln -s "$CHAT" "$RUN_DIR/state.lock"
+  "$E" finish "$RUN_DIR" >/dev/null
+  assert_eq "" "$(readlink "$RUN_DIR/state.lock" || true)"
 }
 
 test_finish_runs_the_tidy_sweep_and_says_why_it_removed_nothing_while_prs_are_open() {

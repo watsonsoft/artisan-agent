@@ -49,7 +49,7 @@
 #                    [--timeout-minutes M | --deadline EPOCH] [--resume] [--remote R]
 #                    [--skip-path PATTERN]... [--base SHA] [--reuse-run ID --reuse-sha W]
 #                    [--runner-waits "M..."] [--start-minutes S]
-#                    [--fallback-command CMD --fallback-log FILE [--fallback-host H]]
+#                    [--poll-seconds P] [--rate-threshold N]
 #       push SHA (a commit in the git checkout D) to branch B on remote R
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
 #       workflow_dispatch run on B whose head SHA is SHA, and delete B, pass
@@ -65,6 +65,17 @@
 #       counts. --deadline stops waiting at that epoch second instead of M
 #       minutes from now. --resume waits on a run already dispatched on B
 #       (a gate whose runner died): no push and no new dispatch.
+#       Stays under the GitHub API limit (#460): polls every P seconds
+#       (--poll-seconds, default 60), the interval growing by half each poll
+#       up to four times P. Before it dispatches, and then at most once a
+#       minute (ARTISAN_CI_RATE_CHECK_SECONDS), it reads gh api rate_limit
+#       (which costs no call); with fewer than N calls left (--rate-threshold,
+#       default 300) it logs a rate-limited line and waits for the reset, and
+#       the record gains rate_limited: [{at, remaining, threshold, reset,
+#       wait_seconds}]. A reset past the deadline, or a dispatch GitHub
+#       refuses for the limit, is 19 with kind "rate-limited" and a why
+#       starting "rate limited:": the run parks on ci, never "no runner
+#       started".
 #       --skip-path (#168, from merge_gate_skip_paths in the config) is the
 #       release allowlist: before pushing, find the newest run of FILE that
 #       concluded success on a commit that is an ancestor of SHA; when every
@@ -97,16 +108,12 @@
 #       (green, red or 19) gains runner_reruns: [{attempt, waited_minutes,
 #       jobs, conclusion}]. A cancel without the annotation, or beside a real
 #       failure, is judged as before.
-#       Every record has tier: "ci", unless the local fallback (#386) gave
-#       the verdict. With --fallback-command, a gate CI gave no verdict
-#       because no runner took the run (the push or dispatch failed, or the
-#       run was still queued after S minutes, default 10, or at the deadline;
-#       a queued run is cancelled) runs CMD itself: on host H when it answers
-#       ssh within 10 seconds, in a fresh clone of SHA sent there as a git
-#       bundle, else (or when that clone fails) in D on this machine. The
-#       record is then tier "local:<machine>", conclusion success or failure,
-#       fallback {why (CI's), host, command, log, passed}, output in FILE;
-#       exit 0 or 7. A run a runner started is never judged this way.
+#       Every record has tier: "ci": a merge on the CI gate needs a CI
+#       verdict (#461). A gate CI gave no verdict because no runner took the
+#       run (the push or dispatch failed, or the run was still queued after
+#       S minutes of --start-minutes; a queued run is cancelled, also at
+#       the deadline) is 19, the why naming the commit. It never runs the suite
+#       itself. A run a runner started is judged as before.
 #       A red record (exit 7) also holds failing_tests: what failed-tests
 #       read from the run's failed jobs (#176).
 #       --base (#195) is the integration tip before the merge (a merge
@@ -115,14 +122,18 @@
 #       while FILE runs on the base (pushed to B-base), both within a fresh
 #       M minutes (the --deadline's span). The record gains base_check:
 #       {verdict, rerun: {attempt, conclusion}, base: {sha, branch, run_id,
-#       url, conclusion, failing_tests}}, and the verdict decides:
+#       url, conclusion, failing_tests, failed_steps, flaky}}, and the verdict
+#       decides (a red base's failed_steps and flaky are infra-failure's, #458;
+#       flaky is also true when the failed log shows a network error):
 #         flaky      the rerun passed: exit 0, conclusion success (the first
 #                    try's failing_tests kept, to name in a finding)
 #         base-red   the base failed too, and every test the merge commit
-#                    failed (or none could be named) failed there: exit 7
+#                    failed failed there, both sides named: exit 7
 #         new        some failures are new against the base: exit 7, with
 #                    failing_tests only the new ones when the base was red
-#         unchecked  neither gave a verdict in time: exit 7, as before
+#         unchecked  neither gave a verdict in time, or the base failed and
+#                    the tests couldn't be named on one side (#436): exit 7,
+#                    never base-red; the ticket is charged as for a red gate
 #       A base run whose only jobs that did not pass were never acquired by a
 #       runner (#261, the same test as above) is rerun once on those jobs; a
 #       rerun that passes or fails for real is judged as any base run, and
@@ -133,8 +144,8 @@
 #       later attempt was cut off mid check: that attempt is the rerun, so
 #       nothing is rerun again (and a green one is flaky).
 #   merge-gate.sh failed-tests --repo O/N --run-id ID [--max N]
-#       the tests a red run failed, read from its failed jobs' log (gh run
-#       view --log-failed), as JSON: {tests: [{job, name, where, message}],
+#       the tests a red run failed, read from its failed jobs' log (the REST
+#       API), as JSON: {tests: [{job, name, where, message}],
 #       total, truncated} with at most N tests (default 20). where is
 #       file:line, or null where the log gives none; message is the first
 #       assertion or error line. Reads Playwright's failure headers, the
@@ -147,7 +158,9 @@
 #       for again, three times in all, ARTISAN_CI_POLL_SECONDS apart.
 #   merge-gate.sh infra-failure --repo O/N --run-id ID
 #       whether a red run failed only in infrastructure steps (#420), as JSON:
-#       {infrastructure, failed_steps: [{job, step, error}]}. step is each
+#       {infrastructure, flaky, failed_steps: [{job, step, error}]}. flaky is
+#       true when a failed job's error is a network drop or a lost runner
+#       (#458), which a rerun may clear. step is each
 #       failed step (the one a lost runner cut off, when none failed); error
 #       is the first failure annotation of its job's check run, else null.
 #       infrastructure is true when every failed step is one no test runs in:
@@ -174,7 +187,7 @@
 # (on|off) and ARTISAN_LOCAL_SUITE_PRIORITY (background|normal) override
 # host.json, for tests and trials; ARTISAN_HOST_OS (macos|linux) stands in for uname;
 # ARTISAN_HOME, CLAUDE_CONFIG_DIR place host.json (as login-check.sh);
-# ARTISAN_CI_POLL_SECONDS, the wait between readings (default 20).
+# ARTISAN_CI_POLL_SECONDS, the wait between readings (default 60, from ci_gate.poll_seconds; it grows by half each poll up to four times that).
 #
 # Exit status: 0 ok, 1 error, 2 usage, 7 CI concluded red (failure or
 # timed_out), 19 no CI verdict (scripts/README.md, "Exit status").
@@ -188,8 +201,6 @@ set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/lib/detach-lib.sh"
 # shellcheck source=lib/priority-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/priority-lib.sh"
-# shellcheck source=lib/remote-suite-lib.sh
-. "$(cd "$(dirname "$0")" && pwd)/lib/remote-suite-lib.sh"
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HOST_FILE=${ARTISAN_HOME:-$CFG/artisan-agent}/host.json
@@ -285,20 +296,104 @@ cmd_mode() { mode_choose; printf '%s\n' "$MODE"; }
 # record why: the gate's record with no conclusion.
 # With runner reruns (#258), it names them.
 CI_REPO= CI_WF= CI_BRANCH= CI_SHA= CI_DIR= CI_REMOTE=origin CI_RUNNER_WAITS="15 30" RUNNER_RERUNS='[]'
+# The poll interval's start, in seconds (#460; ci_gate.poll_seconds), and the
+# remaining API calls below which the gate waits for the reset
+# (ci_gate.rate_limit_threshold). RATE_LIMITED holds each wait, for the record;
+# RATE_KIND is "rate-limited" once a rate limit decided the gate's outcome.
+CI_POLL=60 CI_RATE_MIN=300 RATE_LIMITED='[]' RATE_KIND= RATE_LAST=0
 record() { # run-json why
   jq -nc --argjson r "$1" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
-    --argjson rr "$RUNNER_RERUNS" '
+    --argjson rr "$RUNNER_RERUNS" --argjson rl "$RATE_LIMITED" --arg kind "$RATE_KIND" '
     {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha,
      run_id: ($r.databaseId // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
      jobs: [($r.jobs // [])[] | {name, conclusion}]}
     + (if $rr == [] then {} else {runner_reruns: $rr} end)
+    + (if $rl == [] then {} else {rate_limited: $rl} end)
+    + (if $kind == "" then {} else {kind: $kind} end)
     + (if $why == "" then {} else {why: $why} end)'
+}
+
+# rate_guard deadline [force]: the GitHub API calls left, read from the
+# rate_limit endpoint (which costs none) at most every
+# ARTISAN_CI_RATE_CHECK_SECONDS (default 60) unless forced. Below
+# CI_RATE_MIN the gate logs a rate-limited entry and sleeps until the reset,
+# then reads again. Returns 1, with the park's why in RATE_WHY, when the reset
+# lies past the deadline (epoch second) or the limit is still low then.
+RATE_WHY=
+rate_guard() {
+  local deadline="$1" force="${2:-}" now="" out="" rem="" reset="" wait=""
+  now=$(date +%s)
+  [ -n "$force" ] || [ $((now - RATE_LAST)) -ge "${ARTISAN_CI_RATE_CHECK_SECONDS:-60}" ] || return 0
+  while :; do
+    now=$(date +%s)
+    RATE_LAST=$now
+    out=$(gh api rate_limit 2>/dev/null | jq -r '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null) || out=""
+    case "$out" in [0-9]*" "[0-9]*) ;; *) return 0 ;; esac
+    rem=${out% *} reset=${out#* }
+    [ "$rem" -lt "$CI_RATE_MIN" ] || return 0
+    wait=$((reset - now + 1))
+    [ "$wait" -ge 1 ] || wait=1
+    RATE_LIMITED=$(jq -c --argjson rem "$rem" --argjson min "$CI_RATE_MIN" --argjson reset "$reset" --argjson at "$now" --argjson w "$wait" \
+      '. + [{at: $at, remaining: $rem, threshold: $min, reset: $reset, wait_seconds: $w}]' <<<"$RATE_LIMITED")
+    printf 'merge-gate.sh: rate-limited: %s GitHub API calls left (below %s), waiting %ss for the reset\n' "$rem" "$CI_RATE_MIN" "$wait" >&2
+    if [ "$deadline" -gt 0 ] && [ $((now + wait)) -gt "$deadline" ]; then
+      RATE_WHY="rate limited: $rem GitHub API calls left (below $CI_RATE_MIN) and the limit resets after the gate's deadline"
+      return 1
+    fi
+    sleep "$wait"
+  done
 }
 
 delete_branch() { # [branch], default the gate's
   local b="${1:-$CI_BRANCH}"
   git -C "$CI_DIR" push -q "$CI_REMOTE" --delete "$b" >/dev/null 2>&1 \
     || echo "merge-gate.sh: could not delete $b on $CI_REMOTE; the next gate's sweep will" >&2
+}
+
+# run_attempt run-id: the run's attempt, from the REST API. `gh run view
+# --json attempt` is not a field before gh 2.47, so on the home PC's gh 2.46
+# it failed and the gate waited out its deadline on every red run (#437).
+run_attempt() {
+  local a=""
+  a=$(gh api "repos/$CI_REPO/actions/runs/$1" --jq '.run_attempt' 2>/dev/null) || return 1
+  case "$a" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$a"
+}
+
+# run_view_json run-id fields: gh run view --json for the fields (never
+# `attempt`), as one line of JSON with `attempt` added from the REST API.
+run_view_json() {
+  local v="" a=""
+  v=$(gh run view "$1" -R "$CI_REPO" --json "$2" 2>/dev/null) || return 1
+  a=$(run_attempt "$1") || return 1
+  jq -c --argjson a "$a" '. + {attempt: $a}' <<<"$v"
+}
+
+# run_failed_log run-id: the failed jobs' log, as gh run view --log-failed
+# prints it ("<job>\t<step>\t<ts> <text>", the step left empty), read through
+# the REST API, which every gh version has. A job's log is its raw lines.
+run_failed_log() {
+  local id="$1" jobs="" jid="" name="" raw=""
+  jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 1
+  while IFS=$'\t' read -r jid name; do
+    [ -n "$jid" ] || continue
+    raw=$(gh api "repos/$CI_REPO/actions/jobs/$jid/logs" 2>/dev/null) || continue
+    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+  done <<<"$jobs"
+}
+
+# run_failed_annotations run-id: the failed jobs' check-run annotations, one
+# "<job>\t\t<line>" per line of each annotation's message. A project whose
+# reporter step ignores Playwright's exit code (|| true) prints its summary
+# only there (#457). Annotations it cannot read give no lines.
+run_failed_annotations() {
+  local id="$1" jobs="" jid="" name="" ann=""
+  jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 0
+  while IFS=$'\t' read -r jid name; do
+    [ -n "$jid" ] || continue
+    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --paginate --jq '.[].message // empty' 2>/dev/null) || continue
+    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+  done <<<"$jobs"
 }
 
 # The dispatched run for exactly this commit: the newest workflow_dispatch run
@@ -462,7 +557,7 @@ no_runner_jobs() {
 # and returns 19.
 RUNNER_VIEW=
 runner_retry() {
-  local id="$1" view="$2" window="$3" jobs="" wait="" att=0 end=0 rr="" waited="" why="" poll=${ARTISAN_CI_POLL_SECONDS:-20}
+  local id="$1" view="$2" window="$3" jobs="" wait="" att=0 end=0 rr="" waited="" why="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
   RUNNER_VIEW=$view
   jobs=$(no_runner_jobs "$view") || return 0
   for wait in $CI_RUNNER_WAITS; do
@@ -476,7 +571,7 @@ runner_retry() {
     fi
     end=$(($(date +%s) + window))
     while :; do
-      rr=$(gh run view "$id" -R "$CI_REPO" --json databaseId,attempt,headSha,status,conclusion,url,jobs 2>/dev/null) || rr=""
+      rr=$(run_view_json "$id" "databaseId,headSha,status,conclusion,url,jobs") || rr=""
       if [ -n "$rr" ] && jq -e --argjson a "$att" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then break; fi
       if [ "$(date +%s)" -ge "$end" ]; then rr=""; break; fi
       sleep "$poll"
@@ -499,7 +594,7 @@ runner_retry() {
   return 19
 }
 
-# ------------------------------------------------ the local fallback (#386)
+# ------------------------------------------------ no runner took the run (#461)
 
 # run_started run-json: a runner has taken the run (it is past queued,
 # waiting, requested or pending). An empty run (none listed) has not.
@@ -508,63 +603,47 @@ run_started() {
   case "$(jq -r '.status // ""' <<<"$1")" in '' | queued | waiting | requested | pending) return 1 ;; esac
 }
 
-# When no runner took the gate run (the push or dispatch failed, or the run
-# never started), the gate runs the suite itself: on FB_HOST when it answers
-# ssh, else on this machine. Off when FB_CMD is empty.
-FB_CMD= FB_LOG= FB_HOST=
-fb_on() { [ -n "$FB_CMD" ]; }
+# run_taken run-json: a runner has taken the run, by the run's status or by
+# any of its jobs being past queued (a run held at an environment reads
+# "waiting" while its jobs run, #455). A run whose jobs cannot be read counts
+# as taken: the gate never cancels on a failed poll. An empty run (none ever
+# listed) has not been taken.
+run_taken() {
+  run_started "$1" && return 0
+  [ -n "$1" ] || return 1
+  local view=""
+  view=$(gh run view "$(jq -r .databaseId <<<"$1")" -R "$CI_REPO" --json jobs 2>/dev/null) || return 0
+  ! jq -e 'all(.jobs[]?; .status | IN("queued", "waiting", "requested", "pending"))' <<<"$view" >/dev/null 2>&1
+}
 
 # cancel_queued run-json: cancel a run no runner took, so none starts it
-# after the gate has judged the commit itself.
+# after the gate has given up on it.
 cancel_queued() {
   [ "$1" = '{}' ] || [ -z "$1" ] || gh run cancel "$(jq -r .databaseId <<<"$1")" -R "$CI_REPO" >/dev/null 2>&1 || true
 }
 
-# fb_host_up / fb_remote: the suite on FB_HOST (lib/remote-suite-lib.sh):
-# its exit status, FB_NO_CHECKOUT when the clone could not be made there, or
-# ssh's 255 when the link failed: then it runs here.
-FB_NO_CHECKOUT=$REMOTE_NO_CHECKOUT
-fb_host_up() { remote_host_up "$FB_HOST"; }
-fb_remote() { remote_suite "$FB_HOST" "$CI_DIR" "$CI_SHA" "$FB_CMD" "$FB_LOG"; }
-
-# fallback why: the gate's verdict from a local run, CI having given none
-# (why). Prints the record (tier local:<machine>, conclusion success or
-# failure, fallback {why, host, command, log, passed}); 0 green, 7 red.
-fallback() {
-  local why="$1" machine="" rc=0 passed=true
-  mkdir -p "$(dirname "$FB_LOG")"
-  if fb_host_up; then
-    machine=$FB_HOST
-    fb_remote || rc=$?
-  fi
-  if [ -z "$machine" ] || [ "$rc" -eq "$FB_NO_CHECKOUT" ] || [ "$rc" -eq 255 ]; then
-    [ -z "$machine" ] || echo "merge-gate.sh: no verdict from $machine (could not check out $CI_SHA there, or ssh failed: $rc); running the suite here" >&2
-    rc=0
-    machine=$(hostname -s 2>/dev/null || hostname)
-    priority_init || exit 1
-    (cd "$CI_DIR" && priority_run sh -c "$FB_CMD") >"$FB_LOG" 2>&1 || rc=$?
-  fi
-  [ "$rc" -eq 0 ] || passed=false
-  echo "merge-gate.sh: CI gave no verdict ($why); ran the suite on $machine: $([ "$passed" = true ] && echo passed || echo failed)" >&2
-  record '{}' "" | jq -c --arg m "local:$machine" --arg why "$why" --arg c "$FB_CMD" --arg l "$FB_LOG" --argjson p "$passed" \
-    '.tier = $m | .conclusion = (if $p then "success" else "failure" end)
-     | .fallback = {why: $why, host: ($m | ltrimstr("local:")), command: $c, log: $l, passed: $p}'
-  [ "$passed" = true ] || return 7
-}
-
 # no_runner why: CI gave no verdict because no runner took the run: the
-# fallback's verdict when it is on, else the no-verdict record and 19.
+# no-verdict record and 19. The suite is never run here instead (#461).
 no_runner() {
-  if fb_on; then fallback "$1"; return $?; fi
   record '{}' "$1"
   return 19
 }
 
+# rate_limited_out why: no verdict because of GitHub's API limit (#460): the
+# record's kind says so, and the gate parks on ci like any other no-verdict.
+rate_limited_out() {
+  RATE_KIND=rate-limited
+  no_runner "$1"
+}
+
+# is_rate_limit_error text: gh's error for the API limit (HTTP 403 or 429).
+is_rate_limit_error() { printf '%s' "$1" | grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests'; }
+
 CI_BASE=
 cmd_ci() {
-  local timeout=30 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-20} conclusion="" resume=0 allowed=""
+  local derr="" timeout=30 run="" id="" view="" deadline=0 poll=0 poll_start=0 conclusion="" resume=0 allowed=""
   local reuse_run="" reuse_sha=""
-  local window=0 red="" infra="" attempt="" w="" start_minutes=10 start_by=0
+  local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -582,10 +661,9 @@ cmd_ci() {
       --reuse-run) [ $# -ge 2 ] || usage; reuse_run=$2; shift 2 ;;
       --reuse-sha) [ $# -ge 2 ] || usage; reuse_sha=$2; shift 2 ;;
       --runner-waits) [ $# -ge 2 ] || usage; CI_RUNNER_WAITS=$2; shift 2 ;;
-      --fallback-command) [ $# -ge 2 ] || usage; FB_CMD=$2; shift 2 ;;
-      --fallback-log) [ $# -ge 2 ] || usage; FB_LOG=$2; shift 2 ;;
-      --fallback-host) [ $# -ge 2 ] || usage; FB_HOST=$2; shift 2 ;;
       --start-minutes) [ $# -ge 2 ] || usage; start_minutes=$2; shift 2 ;;
+      --poll-seconds) [ $# -ge 2 ] || usage; CI_POLL=$2; shift 2 ;;
+      --rate-threshold) [ $# -ge 2 ] || usage; CI_RATE_MIN=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -593,58 +671,89 @@ cmd_ci() {
   case "$CI_BRANCH" in ci/*) ;; *) die "the gate branch must be under ci/, not $CI_BRANCH" ;; esac
   case "$timeout" in '' | *[!0-9]*) die "--timeout-minutes must be a whole number" ;; esac
   case "$deadline" in '' | *[!0-9]*) die "--deadline must be an epoch second" ;; esac
-  case "$start_minutes" in '' | *[!0-9]*) die "--start-minutes must be a whole number" ;; esac
-  [ -z "$FB_CMD" ] || [ -n "$FB_LOG" ] || die "--fallback-command needs --fallback-log"
+  case "$start_minutes" in *[!0-9]*) die "--start-minutes must be a whole number" ;; esac
   for w in $CI_RUNNER_WAITS; do
     case "$w" in *[!0-9]*) die "--runner-waits must be whole numbers of minutes, not \"$CI_RUNNER_WAITS\"" ;; esac
   done
+  case "$CI_POLL" in '' | *[!0-9]*) die "--poll-seconds must be a whole number" ;; esac
+  case "$CI_RATE_MIN" in '' | *[!0-9]*) die "--rate-threshold must be a whole number" ;; esac
+  # The poll interval grows from this start while the run is in progress.
+  poll_start=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
+  poll=$poll_start
+  allowed="$timeout minutes"
+  if [ "$deadline" -gt 0 ]; then allowed="the gate's deadline"; else deadline=$(($(date +%s) + timeout * 60)); fi
 
   if [ "$resume" -eq 0 ]; then
     if try_reuse "$reuse_run" "$reuse_sha"; then return 0; fi
     if try_skip ${skip[@]+"${skip[@]}"}; then return 0; fi
     if ! git -C "$CI_DIR" push -q "$CI_REMOTE" "$CI_SHA:refs/heads/$CI_BRANCH" >/dev/null 2>&1; then
-      no_runner "could not push $CI_BRANCH to $CI_REMOTE"
+      no_runner "could not push $CI_BRANCH to $CI_REMOTE for $CI_SHA"
       return $?
     fi
-    if ! gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$CI_BRANCH" >/dev/null 2>&1; then
+    # Near the API limit the gate waits for the reset before it dispatches,
+    # or parks when the reset is past its deadline (#460).
+    if ! rate_guard "$deadline" force; then
       delete_branch
-      no_runner "could not dispatch $CI_WF on $CI_BRANCH (gh workflow run failed)"
+      rate_limited_out "$RATE_WHY; $CI_WF was not dispatched on $CI_BRANCH for $CI_SHA"
+      return $?
+    fi
+    if ! derr=$(gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$CI_BRANCH" 2>&1 >/dev/null); then
+      delete_branch
+      # A dispatch GitHub refused for the API limit is no verdict because of
+      # the limit, never "no runner started" (#460).
+      if is_rate_limit_error "$derr"; then
+        rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded)"
+      else
+        no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
+      fi
       return $?
     fi
   fi
-  allowed="$timeout minutes"
-  if [ "$deadline" -gt 0 ]; then allowed="the gate's deadline"; else deadline=$(($(date +%s) + timeout * 60)); fi
   # The base check's own span: as long as the gate itself was given.
   window=$((deadline - $(date +%s)))
   [ "$window" -ge 60 ] || window=60
-  # A run no runner has started by then never will (#386): with the fallback
-  # on, the gate stops waiting for it.
-  start_by=$(($(date +%s) + start_minutes * 60))
+  # A run no runner has started by then never will (#386): the gate stops
+  # waiting for it and parks (#461). Off without --start-minutes.
+  start_by=$(($(date +%s) + ${start_minutes:-0} * 60))
   while :; do
+    # Near the API limit, wait for the reset before reading the run; one that
+    # cannot be waited out before the deadline ends the wait as no verdict.
+    if ! rate_guard "$deadline"; then
+      delete_branch
+      [ -n "$seen_run" ] || seen_run='{}'
+      run_taken "$seen_run" || cancel_queued "$seen_run"
+      RATE_KIND=rate-limited
+      record "$seen_run" "$RATE_WHY; no conclusion from $CI_WF for $CI_SHA"
+      return 19
+    fi
     run=$(find_run)
+    # A run listed before and missing now is a failed or short poll, not a
+    # run that vanished: keep the last listing (#455).
+    if [ -n "$run" ]; then seen_run=$run; else run=$seen_run; fi
     if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then break; fi
-    if fb_on && [ "$(date +%s)" -ge "$start_by" ] && ! run_started "$run"; then
+    if [ -n "$start_minutes" ] && [ "$(date +%s)" -ge "$start_by" ] && ! run_taken "$run"; then
       cancel_queued "$run"
       delete_branch
-      fallback "no runner started $CI_WF for $CI_SHA within $start_minutes minutes"
+      no_runner "no runner started $CI_WF for $CI_SHA within $start_minutes minutes"
       return $?
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       delete_branch
       [ -n "$run" ] || run='{}'
-      if fb_on && ! run_started "$run"; then
-        cancel_queued "$run"
-        fallback "no runner started $CI_WF for $CI_SHA within $allowed"
-        return $?
-      fi
+      # A run still queued at the deadline is cancelled, so none starts it later.
+      run_taken "$run" || cancel_queued "$run"
       record "$run" "no conclusion from $CI_WF for $CI_SHA within $allowed"
       return 19
     fi
     sleep "$poll"
+    # The interval grows by half each poll up to four times its start, so a
+    # long run costs few API calls (#460).
+    poll=$((poll + poll / 2))
+    [ "$poll" -le $((poll_start * 4)) ] || poll=$((poll_start * 4))
   done
   id=$(jq -r .databaseId <<<"$run")
   # The jobs, and the head SHA once more, from the run itself.
-  view=$(gh run view "$id" -R "$CI_REPO" --json databaseId,attempt,headSha,status,conclusion,url,jobs 2>/dev/null) || view=$run
+  view=$(run_view_json "$id" "databaseId,headSha,status,conclusion,url,jobs") || view=$run
   jq -e --arg sha "$CI_SHA" '.headSha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
   conclusion=$(jq -r '.conclusion // ""' <<<"$view")
   # Only a failed or hung suite is red; any other conclusion means CI never
@@ -709,6 +818,8 @@ cmd_ci() {
 # shutdown); one with no step to show is not, so a run read without its steps
 # is judged as before. Never fails the
 # gate: annotations it cannot read leave the error null.
+# A network drop or a lost runner: the run may pass when run again (#458).
+FLAKY_ERR='ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|getaddrinfo|could not resolve host|connection (was )?(reset|refused|timed out)|network (is )?(error|unreachable|connection)|healthy network connection|runner.{0,40}(lost communication|shutdown|received a shutdown)|lost communication with the server'
 INFRA_STEP='^(set up job|complete job|post )|^(run )?actions/(checkout|cache|upload-artifact|download-artifact|setup-[a-z0-9-]+)|^(set ?up|upload|download|checkout|restore|save|cache)\b'
 infra_failure() {
   local view="$1" jid="" ann="" line="" lines=""
@@ -719,14 +830,16 @@ infra_failure() {
     [ -z "$line" ] || lines="$lines$line"$'\n'
   done
   # The view and each job's error go in on stdin: they grow with the run.
-  { printf '%s\n' "$view"; printf '%s' "$lines"; } | jq -cs --arg re "$INFRA_STEP" '
+  { printf '%s\n' "$view"; printf '%s' "$lines"; } | jq -cs --arg re "$INFRA_STEP" --arg fre "$FLAKY_ERR" '
     .[0] as $v | ((.[1:] | map({(.j): .m}) | add) // {}) as $e
     | [$v.jobs[]? | select(.conclusion == "failure") | . as $j
       | ([($j.steps // [])[] | select(.conclusion == "failure")]) as $f
       | (if $f == [] then [{name: (([($j.steps // [])[] | select(.conclusion != "success" and .conclusion != "skipped")] | first | .name) // null), none: true}] else $f end)[]
       | {job: $j.name, step: .name, error: ($e[($j.databaseId | tostring)] // null),
+         flaky: (($e[($j.databaseId | tostring)] // "") | test($fre; "i")),
          infra: (if .none then (($e[($j.databaseId | tostring)] // "") | test("runner"; "i")) else ((.name // "") | test($re; "i")) end)}] as $s
-    | {infrastructure: ($s != [] and all($s[]; .infra)), failed_steps: [$s[] | {job, step, error}]}'
+    | {infrastructure: ($s != [] and all($s[]; .infra)), flaky: any($s[]; .flaky),
+       failed_steps: [$s[] | {job, step, error}]}'
 }
 
 # cmd_infra_failure: merge-gate.sh infra-failure --repo O/N --run-id ID
@@ -743,6 +856,22 @@ cmd_infra_failure() {
   infra_failure "$(gh run view "$id" -R "$CI_REPO" --json jobs)" || die "could not read run $id's jobs (gh run view)"
 }
 
+# failed_step_summary run-id: {failed_steps: [{job, step, error}], flaky} for
+# a red run whose log names no test, so its park can say which step failed
+# and whether a network or runner error caused it (#458). Flaky also when
+# the failed jobs' log shows a network error. {} when the run cannot be read.
+failed_step_summary() {
+  local view="" inf="" log=""
+  view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null) || { echo '{}'; return 0; }
+  inf=$(infra_failure "$view") || { echo '{}'; return 0; }
+  log=$(run_failed_log "$1" 2>/dev/null) || log=""
+  if printf '%s' "$log" | grep -Eiq "$FLAKY_ERR"; then
+    jq -c '.flaky = true | {failed_steps, flaky}' <<<"$inf"
+  else
+    jq -c '{failed_steps, flaky}' <<<"$inf"
+  fi
+}
+
 # base_runner_retry base-run window: a base run that concluded with only
 # runner-less jobs (#261, no_runner_jobs) is rerun once, its cancelled jobs
 # only, after the first of CI_RUNNER_WAITS minutes, and waited on up to
@@ -752,11 +881,11 @@ cmd_infra_failure() {
 # time), so the base is no verdict.
 BASE_RUNNER= BASE_RUNNER_VIEW=
 base_runner_retry() {
-  local brun="$1" window="$2" bid="" view="" rr="" att=1 end=0 wait="" poll=${ARTISAN_CI_POLL_SECONDS:-20}
+  local brun="$1" window="$2" bid="" view="" rr="" att=1 end=0 wait="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
   BASE_RUNNER= BASE_RUNNER_VIEW=
   bid=$(jq -r '.databaseId // empty' <<<"$brun")
   [ -n "$bid" ] || return 0
-  view=$(gh run view "$bid" -R "$CI_REPO" --json databaseId,attempt,status,conclusion,url,jobs 2>/dev/null) || return 0
+  view=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || return 0
   jq -e '(.conclusion // "") | IN("failure", "timed_out", "cancelled")' <<<"$view" >/dev/null 2>&1 || return 0
   no_runner_jobs "$view" >/dev/null || return 0
   BASE_RUNNER=unjudged
@@ -766,7 +895,7 @@ base_runner_retry() {
   gh run rerun "$bid" -R "$CI_REPO" --failed >/dev/null 2>&1 || return 0
   end=$(($(date +%s) + window))
   while :; do
-    rr=$(gh run view "$bid" -R "$CI_REPO" --json databaseId,attempt,status,conclusion,url,jobs 2>/dev/null) || rr=""
+    rr=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || rr=""
     if [ -n "$rr" ] && jq -e --argjson a "$att" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then break; fi
     if [ "$(date +%s)" -ge "$end" ]; then return 0; fi
     sleep "$poll"
@@ -785,13 +914,13 @@ base_runner_retry() {
 # passed.
 base_check() {
   local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" btests='null' bbranch="$CI_BRANCH-base"
-  local rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-20} bunjudged=false
+  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
     [ "$rconc" != success ] || bdone=1
   else
-    att0=$(gh run view "$id" -R "$CI_REPO" --json attempt -q '.attempt // 1' 2>/dev/null) || att0=1
+    att0=$(run_attempt "$id") || att0=1
     case "$att0" in '' | *[!0-9]*) att0=1 ;; esac
     gh run rerun "$id" -R "$CI_REPO" --failed >/dev/null 2>&1 || rdone=1
   fi
@@ -802,7 +931,7 @@ base_check() {
   end=$(($(date +%s) + window))
   while :; do
     if [ "$rdone" -eq 0 ]; then
-      rr=$(gh run view "$id" -R "$CI_REPO" --json databaseId,attempt,status,conclusion,url,jobs 2>/dev/null) || rr=""
+      rr=$(run_view_json "$id" "databaseId,status,conclusion,url,jobs") || rr=""
       if [ -n "$rr" ] && jq -e --argjson a "$att0" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then
         rdone=2 rconc=$(jq -r '.conclusion // ""' <<<"$rr")
       fi
@@ -833,22 +962,27 @@ base_check() {
   delete_branch "$bbranch"
   [ -n "$brun" ] || brun='{}'
   case "$bconc" in
-    failure | timed_out) btests=$(failed_tests "$(jq -r .databaseId <<<"$brun")" 50) ;;
+    failure | timed_out)
+      btests=$(failed_tests "$(jq -r .databaseId <<<"$brun")" 50)
+      # A test named in the log is a real failure, never marked flaky (#458).
+      bsteps=$(failed_step_summary "$(jq -r .databaseId <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
-      --argjson b "$brun" --argjson bt "$btests" --argjson bu "$bunjudged" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
+      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --argjson bu "$bunjudged" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
     (.failing_tests.tests // []) as $mine | ($bt.tests // []) as $theirs
     | ($bc == "failure" or $bc == "timed_out") as $bred
     | [$mine[] | . as $x | select(any($theirs[]; .job == $x.job and .name == $x.name) | not)] as $new
     | (if $rc == "success" then "flaky"
-       elif $bred and ($new == [] or $theirs == []) then "base-red"
+       elif $bred and ($mine == [] or $theirs == []) then "unchecked"
+       elif $bred and $new == [] then "base-red"
        elif $bred or $bc == "success" then "new"
        else "unchecked" end) as $v
     | . + {base_check: {verdict: $v,
             rerun: {attempt: (if $rc == "" then null else $ra end), conclusion: (if $rc == "" then null else $rc end)},
             base: ({sha: $bsha, branch: $bb, run_id: ($b.databaseId // null), url: ($b.url // null),
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
+                   + $bs
                    + (if $bu then {unjudged: "no runner: its jobs were not acquired by Runner, even on a rerun"} else {} end))}}
     | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
       elif $v == "new" and $bred and $theirs != [] then
@@ -900,8 +1034,10 @@ function noline(w) { sub(/:[0-9]+$/, "", w); return w }
   t = trim(line)
   if (cur && J[cur] != job) cur = 0
   # Playwright: "  1) [project] › file:line:col › title ───"
-  if (t ~ /^[0-9]+\) /) {
-    r = substr(t, index(t, ") ") + 2)
+  # In a check-run annotation (-v ann=1) the same line has no number: "[project] › file:line:col › title".
+  isann = (ann == 1 && t ~ /^\[[^]]+\] › /)
+  if (t ~ /^[0-9]+\) / || isann) {
+    r = isann ? t : substr(t, index(t, ") ") + 2)
     if (substr(r, 1, 1) == "[" && (i = index(r, "] ")) > 0) r = substr(r, i + 2)
     if (index(r, "› ") == 1) r = substr(r, length("› ") + 1)
     if ((i = index(r, " › ")) > 0) {
@@ -939,22 +1075,29 @@ END { for (i = 1; i <= n; i++) printf "%s\t%s\t%s\t%s\n", J[i], W[i], cut(N[i], 
 
 # failed_tests run-id max: the failing tests of a red run, as JSON (above).
 failed_tests() {
-  local id="$1" max="$2" log="" esc="" parsed="" excerpt='[]' try=0
+  local id="$1" max="$2" log="" esc="" parsed="" ann="" excerpt='[]' try=0
   esc=$(printf '\033')
   # GitHub can be slow to serve a run's log just after it concludes.
   while [ "$try" -lt 3 ]; do
     try=$((try + 1))
-    log=$(gh run view "$id" -R "$CI_REPO" --log-failed 2>/dev/null) || log=""
+    log=$(run_failed_log "$id") || log=""
     [ -z "$log" ] || break
-    [ "$try" -ge 3 ] || sleep "${ARTISAN_CI_POLL_SECONDS:-20}"
+    [ "$try" -ge 3 ] || sleep "${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}"
   done
-  if [ -z "$log" ]; then
-    jq -nc --arg id "$id" '{tests: [], total: 0, truncated: false, why: "could not read the failed jobs'"'"' log of run \($id) (gh run view --log-failed)"}'
+  if [ -n "$log" ]; then
+    # In the C locale: a log cut mid-character never stops BSD sed or awk.
+    log=$(printf '%s\n' "$log" | LC_ALL=C sed "s/${esc}\[[0-9;]*[A-Za-z]//g")
+    parsed=$(printf '%s\n' "$log" | LC_ALL=C awk "$FAILED_TESTS_AWK")
+  fi
+  # A log that names no test: the failed jobs' annotations may (#457).
+  if [ -z "$parsed" ]; then
+    ann=$(run_failed_annotations "$id") || ann=""
+    [ -z "$ann" ] || parsed=$(printf '%s\n' "$ann" | LC_ALL=C awk -v ann=1 "$FAILED_TESTS_AWK")
+  fi
+  if [ -z "$log" ] && [ -z "$parsed" ]; then
+    jq -nc --arg id "$id" '{tests: [], total: 0, truncated: false, why: "could not read the failed jobs'"'"' log of run \($id) (its jobs and their logs, through the REST API)"}'
     return 0
   fi
-  # In the C locale: a log cut mid-character never stops BSD sed or awk.
-  log=$(printf '%s\n' "$log" | LC_ALL=C sed "s/${esc}\[[0-9;]*[A-Za-z]//g")
-  parsed=$(printf '%s\n' "$log" | LC_ALL=C awk "$FAILED_TESTS_AWK")
   if [ -z "$parsed" ]; then
     excerpt=$(printf '%s\n' "$log" | LC_ALL=C awk -F '\t' '{
         l = $0; j = ""

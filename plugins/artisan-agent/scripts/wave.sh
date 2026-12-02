@@ -55,7 +55,11 @@
 #       seconds, then 3: wait again), then print "orchestrator: <state>". The
 #       chat runs it as a background task so the orchestrator's exit wakes it.
 #       While it waits it keeps "<pid> <orchestrator-id> <attempt>" in the
-#       run folder's waiter.pid (#237), removed when it exits.
+#       run folder's waiter.pid (#237), removed when it exits. It also
+#       returns, with the orchestrator still running, at each red merge gate
+#       (#447): "red merge gate: #<t>: failing: <tests>; <what happens next>",
+#       or "unreadable merge gate: #<t>: ..." when the gate named no test.
+#       Wait again to keep watching; status lists unreadable gates.
 #   wave.sh status <run-dir>
 #       how the run stands, from files only: the orchestrator's exit record
 #       and classification, then (once it has ended) the reconciler (git, the
@@ -192,6 +196,8 @@
 #       the Artisan has fixed the base: clears a park on a red base and
 #       decides its base-red decision; the parked tickets, still verified,
 #       are merged afresh by the next merge. 6: not parked on a red base.
+#       To send the parked tickets back to workers instead (the merge's
+#       failure is theirs): state.sh decide <run-dir> <id> retry --note TEXT (#457).
 #   wave.sh unpark-ci <run-dir> [--by NAME]
 #       the Artisan clears a park on CI: the parked ticket's next merge
 #       retries the gate on the same merge commit. 6: not parked on CI.
@@ -252,6 +258,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
 # shellcheck source=lib/criteria-lib.sh
 . "$SCRIPT_DIR/lib/criteria-lib.sh"   # criteria_read/criteria_write: criteria where they live (#215)
+# shellcheck source=lib/remote-suite-lib.sh
+. "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -526,7 +534,7 @@ wait_step() { # id attempt
 cmd_wait() {
   open_run "${1:-}"
   shift
-  local timeout=6600 last="" cls="" waited=0 interval="${ARTISAN_WAIT_INTERVAL:-5}"
+  local timeout=6600 last="" cls="" waited=0 interval="${ARTISAN_WAIT_INTERVAL:-5}" seen_seq=0 red="" gate_seen=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout) [ $# -ge 2 ] && state_is_uint "$2" || usage; timeout=$2; shift 2 ;;
@@ -536,6 +544,11 @@ cmd_wait() {
   last=$(last_orchestrator)
   [ -n "$last" ] || { echo "orchestrator: none"; return 0; }
   set -- $last
+  # Red merge gates since the last report wake the waiter (#447); what it has
+  # reported is kept in the run folder, so none falls between two waiters.
+  gate_seen="$RUN_DIR/gate-events.seen"
+  [ -f "$gate_seen" ] || get '(.events // []) | map(.seq) | max // 0' >"$gate_seen"
+  seen_seq=$(cat "$gate_seen")
   # Record this waiter (#237), so status and the digest can tell the chat
   # when nothing is waiting; removed on exit while it is still this one's.
   WAITER_FILE=$(state_waiter_path "$RUN_DIR")
@@ -545,6 +558,14 @@ cmd_wait() {
   trap 'exit 130' INT
   trap 'exit 129' HUP
   while :; do
+    # A red merge gate while the orchestrator runs: say which, now (#447).
+    red=$(get -r --argjson s "$seen_seq" "$GATE_LINE_JQ"'[.events[]? | select(.seq > $s and gate_event)] | .[] | gate_line')
+    if [ -n "$red" ]; then
+      get '(.events // []) | map(.seq) | max // 0' >"$gate_seen"
+      printf '%s\n' "$red"
+      echo "orchestrator: still running (wave $3, attempt $2); run wave.sh status, wait again to keep watching"
+      return 0
+    fi
     cls=$(orchestrator_state "$1" "$2")
     case "$cls" in
       running*) ;;
@@ -757,7 +778,11 @@ cmd_launch() {
   # refuses the launch (24). A host that doesn't answer is no refusal: the
   # workers fall back to their guard and covering tests.
   if [ "$handoff" -eq 0 ]; then
-    local pre="" prc=0
+    local pre="" prc=0 ghv=""
+    # The gh the merge gate will use (#437): old versions lack JSON fields,
+    # so a slow gate is traceable to it.
+    ghv=$(gh --version 2>/dev/null | head -n 1) || ghv=""
+    echo "wave.sh: preflight: ${ghv:-gh not found}" >&2
     pre=$("$SCRIPT_DIR/worker-suite.sh" preflight --dir "$wt" 2>/dev/null) || prc=$?
     if [ "$prc" -eq 7 ]; then
       apply 'event({event: "preflight-failed", wave: $w} + ($p | {host: .where, commit, why, log}); $now)' \
@@ -885,6 +910,8 @@ ticket_table() {
                 + (if $k.tracker_closed then ", closed" else ", not closed yet" end)
              elif $k.status == "blocked" then ": \($k.blocked_reason // ($k.failures | last | .reason) // "see decisions")"
              elif $k.status == "in_flight" then " (attempt \($k.attempts))"
+             elif $k.status == "queued" and ($k.blockers_waiting // []) != [] then
+               ": waiting on " + ($k.blockers_waiting | map("#\(.number) (from the \(if .from == "state" then "run state" elif .from == "tracker" then "tracker" else "tracker and run state" end))") | join(", "))
              elif $k.status == "queued" and ($k.gate_waits // []) != [] then
                ": waiting on " + ($k.gate_waits | map("\(.kind) gate \(.slice)") | join(", "))
              else "" end) + " |" )' "$FILE"
@@ -1037,6 +1064,12 @@ $reviews"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
   human_checks_line
+  # The merge gate's waits for the GitHub API limit's reset (#460).
+  get -r '[.events[]? | select(.event == "rate-limited")] | select(length > 0)
+    | "rate-limited: \(length) gate wait\(if length == 1 then "" else "s" end) for the GitHub API limit (last: \(last.remaining) calls left, waited \(last.wait_seconds)s)"'
+  # Red merge gates that named no failing test (#447): the last three.
+  get -r "$GATE_LINE_JQ"'[.events[]? | select(.event == "gate-unnamed")] | select(length > 0)
+    | (if length > 3 then ["\(length - 3) earlier unreadable merge gates"] else [] end) + (.[-3:] | map(gate_line)) | .[]'
   [ "$next" != stranded ] || echo "$stranded"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
   [ "$next" != halted ] || get '"halted: \(.halted.reason) (\(.halted.tickets | map("#" + .) | join(", "))); nothing more launches until the Artisan decides"'
@@ -1055,16 +1088,30 @@ $reviews"
 # ---------------------------------------------------------------- dispatch
 
 # Every blocker of the ticket must be merged into the integration branch (a
-# blocker in the run) or closed (one outside it). The tracker says what blocks
-# what; git says what is merged. Refuses with 5, or 1 if either can't be read.
+# blocker in the run) or closed (one outside it). The tracker and the run
+# state's blocked_by (#470) say what blocks what; git says what is merged. Refuses with 5, or 1 if either can't be read.
 check_blockers() { # ticket
-  local t="$1" repo= ib= tip= blockers= b= state= status= sha=
+  local t="$1" repo= ib= tip= blockers= b= state= status= sha= from= sb= extra=
   repo=$(run_repo)
   ib=$(integration_branch)
   tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$ib") || die "no integration branch $ib"
   blockers=$(gh api "repos/$repo/issues/$t/dependencies/blocked_by") \
     || die "could not read the blockers of #$t from the tracker; not dispatching blind"
-  for b in $(printf '%s' "$blockers" | jq -r '.[] | "\(.number)=\(.state | ascii_downcase)"'); do
+  # Blockers set in the run state (tickets.<t>.blocked_by, #470) count too; one
+  # outside the run is read from the tracker.
+  extra=$(printf '%s' "$blockers" | jq -r '[.[] | .number | tostring]')
+  for sb in $(get --arg t "$t" '(.tickets[$t].blocked_by // [])[] | tostring'); do
+    if [ -n "$(get --arg b "$sb" '.tickets[$b].status // empty')" ]; then state=open
+    else
+      state=$(gh api "repos/$repo/issues/$sb" | jq -r '.state | ascii_downcase') \
+        || die "could not read #$sb, a blocker of #$t named in the run state, from the tracker; not dispatching blind"
+    fi
+    blockers=$(printf '%s' "$blockers" | jq -c --argjson n "$sb" --arg s "$state" --argjson e "$extra" \
+      'if ($e | index($n | tostring)) != null then . else . + [{number: $n, state: $s, from_state: true}] end')
+  done
+  for b in $(printf '%s' "$blockers" | jq -r '.[] | "\(.number)=\(.state | ascii_downcase)=\(.from_state // false)"'); do
+    from=; [ "${b##*=}" != true ] || from=" (from the run state)"
+    b=${b%=*}
     state=${b#*=} b=${b%%=*}
     # A Human check in the run never holds anything up (references/human-checks.md).
     [ "$(get --arg b "$b" "$STATE_JQ_DEFS"' is_human_check($b)')" = false ] || continue
@@ -1072,14 +1119,14 @@ check_blockers() { # ticket
     if [ -n "$status" ]; then
       sha=$(get --arg b "$b" '.tickets[$b].merge_commit // ""')
       if [ "$status" != merged ] || [ -z "$sha" ] || ! git -C "$MAIN" merge-base --is-ancestor "$sha" "$tip" 2>/dev/null; then
-        state_die 5 "wave.sh: refusing #$t: its blocker #$b is not merged into $ib (status $status); dispatch only on merged work"
+        state_die 5 "wave.sh: refusing #$t: its blocker #$b$from is not merged into $ib (status $status); dispatch only on merged work"
       fi
       [ "$(get --arg b "$b" '.tickets[$b].risk_gate.status? // ""')" != waiting ] \
-        || state_die 5 "wave.sh: refusing #$t: its blocker #$b merged under a risk gate the Artisan hasn't cleared (drain.sh gate)"
+        || state_die 5 "wave.sh: refusing #$t: its blocker #$b$from merged under a risk gate the Artisan hasn't cleared (drain.sh gate)"
       [ "$("$SCRIPT_DIR/gate.sh" holds "$RUN_DIR" "$b" "$t" 2>/dev/null)" = free ] \
-        || state_die 5 "wave.sh: refusing #$t: its blocker #$b is in a slice whose review gate the Artisan hasn't answered (gate.sh)"
+        || state_die 5 "wave.sh: refusing #$t: its blocker #$b$from is in a slice whose review gate the Artisan hasn't answered (gate.sh)"
     elif [ "$state" != closed ]; then
-      state_die 5 "wave.sh: refusing #$t: its blocker #$b, outside this run, is still open"
+      state_die 5 "wave.sh: refusing #$t: its blocker #$b$from, outside this run, is still open"
     fi
   done
 }
@@ -1191,8 +1238,26 @@ cmd_dispatch() {
       running*) state_die 8 "wave.sh: #$t's attempt $((n - 1)) is still ending; dispatch the retry once it has" ;;
     esac
   fi
+  # The attempt before this one ended without a completion line (#464): its
+  # uncommitted work is committed as WIP so a fresh worker can take the branch,
+  # whoever asked for the retry. It is the ticket's one automatic retry when
+  # none ran yet (recorded below, once the worktree is made).
+  local not_completed=false auto_retry=false
+  if [ "$n" -gt 1 ]; then
+    not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
+    [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
+  fi
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
+    if [ "$not_completed" = true ] && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+      if git -C "$prev" add -A >/dev/null 2>&1 \
+        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t ended without a completion line (automatic)" >/dev/null 2>&1; then
+        apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
+                      commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
+      else
+        echo "wave.sh: #$t: the automatic WIP commit in $prev failed" >&2
+      fi
+    fi
     if ! git -C "$MAIN" worktree remove "$prev" 2>/dev/null; then
       block "$t" "attempt $((n - 1))'s worktree $prev has uncommitted work, so no fresh worker can take the branch"
       state_die 6 "wave.sh: #$t blocked: the previous attempt's worktree $prev has uncommitted work"
@@ -1216,6 +1281,12 @@ cmd_dispatch() {
     git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
     apply '.tickets[$t].attempts += 1 | failed_attempt($t; $r; $now)' --arg t "$t" --arg r "$SETUP_ERR"
     state_die 6 "wave.sh: #$t attempt $n: $SETUP_ERR; it is now $(get --arg t "$t" '.tickets[$t].status')"
+  fi
+
+  if [ "$auto_retry" = true ]; then
+    apply '.tickets[$t].auto_retry = $n
+      | event({event: "auto-retry", ticket: $t, attempt: $n, automatic: true,
+               why: "attempt \($n - 1) ended without a completion line"}; $now)' --arg t "$t" --argjson n "$n"
   fi
 
   # Everything the prompt and the launch need, in one read (#185). Each list
@@ -1256,9 +1327,27 @@ You are the worker for ticket $t, attempt $n, in run $RUN_ID.
 - Expected output: $expected
 - Plugin version this wave: $plugin_version. Guardrails in force for this wave, with their versions: run $SCRIPT_DIR/guardrails.sh resolve --run-dir $RUN_DIR --ticket $t (an area-scoped guardrail is listed only if this ticket touches its area; plugin version and source commits are in the state file's latest wave). Follow them; product beats team beats individual.
 - Write the evidence record to the result file named below, as in $PLUGIN_DIR/references/evidence-record.md.
-- Do not close the ticket, edit the tracker, merge or push. Do not use git stash; commit instead.
+- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when the recorded checks include one with runs_locally: never (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/$t branch and waits for the gate workflow. Make no other push.
+- The one merge you make: before hand-in, merge the current integration branch ($([ "$urgent" = true ] && main_branch || echo "$ib")) into your branch if it moved since your base, then rerun your covering tests, guard tests and checks on the result; name the integration commit you merged in the record's integration_merge (null when it had not moved).
 - Dependencies (such as node_modules) are installed by the project's worktree_setup before you start. If a tool is "not found" or a module is missing, that is a setup failure, not a code failure: say so in your notes and don't change the code to work around it.
 EOF
+  # The checks this machine leaves to CI on the branch (runs_locally: never, or mac off macOS):
+  # the brief names each and requires worker-ci.sh for them (#476).
+  local ci_checks=
+  ci_checks=$( (cd "$MAIN" && "$SCRIPT_DIR/checks.sh" ci-only) 2>/dev/null | sed 's/^/  - /') || ci_checks=
+  if [ -n "$ci_checks" ]; then
+    printf -- '- These recorded checks never run on your machine, so you must run worker-ci.sh run for them once everything is committed (the only push you may make), and hand in a green run in ci_runs:\n%s\n' "$ci_checks" >>"$prompt"
+  fi
+  # The machine the worker is on, and how its full suite reaches the suite host (#438).
+  local me= suite_host=
+  me=$(hostname -s 2>/dev/null || hostname)
+  suite_host=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.fallback_host) 2>/dev/null | jq -r '. // ""') || suite_host=home-wsl
+  if [ -z "$suite_host" ]; then :
+  elif suite_host_is_local "$suite_host"; then
+    printf -- '- Machine: you are on %s, which is the suite host (%s). There is no ssh hop: worker-suite.sh runs the full suite here, in a fresh clone of your commit. Never ssh to %s.\n' "$me" "$suite_host" "$suite_host" >>"$prompt"
+  else
+    printf -- '- Machine: you are on %s; the suite host is %s, reached over ssh by worker-suite.sh.\n' "$me" "$suite_host" >>"$prompt"
+  fi
   [ -z "$brief" ] || printf -- '- Brief: %s\n' "$brief" >>"$prompt"
   # The Artisan's answers to the questions an earlier worker filed (questions.sh).
   if [ "$n_answers" -gt 0 ]; then
@@ -1280,6 +1369,9 @@ EOF
   if [ "$n_steering" -gt 0 ]; then
     printf -- '- The Artisan stopped an earlier attempt to steer you. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
     printf '%s' "${steering%x}" >>"$prompt"
+  fi
+  if [ "$auto_retry" = true ]; then
+    printf -- '- This is the automatic retry (#464): the last attempt ended without a completion line. A WIP commit holds its work, if it left any uncommitted; build on it and finish the ticket.\n' >>"$prompt"
   fi
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
@@ -1410,6 +1502,15 @@ join_paths() { # JSON array -> "a b c" for messages
 # own branch (#143). Its failures queue a decision instead of blocking it.
 is_urgent_sync() { [ "$(get --arg t "$1" '.tickets[$t].urgent // false')" = true ]; }
 
+# unrecord_merge ticket: a red gate overrides a merge the reconciler recorded
+# while the gate ran (#443): the merge was undone, so the ticket is returned
+# again, with no merge commit, for the red handling that follows. A ticket
+# not recorded merged is left as it is.
+unrecord_merge() {
+  apply '.tickets[$t] |= (if .status == "merged" then .status = "returned" | .merge_commit = null else . end)
+    | .integration.merges |= map(select(.ticket != $t))' --arg t "$1"
+}
+
 # ci_red ticket why gate-record: a red CI merge gate (failure or timed_out,
 # #176) is a failed attempt of kind ci, the merge already undone: the ticket
 # is queued for a fresh worker, whose notes list the failing tests the
@@ -1419,13 +1520,31 @@ is_urgent_sync() { [ "$(get --arg t "$1" '.tickets[$t].urgent // false')" = true
 ci_red() {
   local t="$1" why="$2" g="$3" names=""
   names=$(jq -r '(.failing_tests.tests // []) as $ts | (.failing_tests.total // ($ts | length)) as $n
-    | if $ts == [] then ""
-      else "; failing: " + ([$ts[:3][] | [.where, .name] | map(select(. != null)) | join(" ")] | join(", "))
+    | (if .base_check.verdict == "unchecked" and $ts != [] then "; the gate couldn'"'"'t name the base'"'"'s failing tests, so it did not judge the base" else "" end) as $unj
+    | if $ts == [] then "; the gate couldn'"'"'t name the failing tests" + (if .base_check.verdict == "unchecked" then ", so it did not judge the base" else "" end)
+      else $unj + "; failing: " + ([$ts[:3][] | [.where, .name] | map(select(. != null)) | join(" ")] | join(", "))
         + (if $n > 3 then ", and \($n - 3) more" else "" end) end' <<<"$g")
   apply 'failed_attempt($t; $r; $now)
     | .tickets[$t].failures[-1] += {kind: "ci", ci: ($g | {run_id, url, conclusion, failing_tests})}
-    | .events[-1] += {kind: "ci"}' --arg t "$t" --arg r "$why$names" --argjson g "$g"
+    | .events[-1] += {kind: "ci"}
+    | (.tickets[$t] | if .status == "queued"
+          then "queued for attempt \(.attempts + 1) with the failing tests in its notes"
+          else "blocked, with an exception decision" end) as $next
+    | if (($g.failing_tests.tests // []) | length) > 0
+      then event({event: "gate-red", ticket: $t, tests: $n, url: ($g.url // null), next: $next}; $now)
+      else event({event: "gate-unnamed", ticket: $t, run_id: ($g.run_id // null), url: ($g.url // null), next: $next}; $now) end' \
+    --arg t "$t" --arg r "$why$names" --argjson g "$g" --arg n "$(test_names "$(jq -c '.failing_tests // {}' <<<"$g")")"
 }
+
+# The words a red or parked merge gate is told in, for wave.sh wait and status (#447).
+GATE_LINE_JQ='def gate_line:
+  if .event == "gate-red"
+  then "red merge gate: #\(.ticket): failing: \(.tests); \(.next)\(if .url then " (\(.url))" else "" end)"
+  elif .event == "gate-unnamed"
+  then "unreadable merge gate: #\(.ticket): no failing test named (\(.why // (if .url then "run \(.run_id // "unknown"), \(.url)" else "run \(.run_id // "unknown")" end))); \(.next)"
+  else "parked merge gate (\(.reason)): #\(.ticket): \(.detail // "no detail"); see wave.sh status" end;
+def gate_event: .event == "gate-red" or .event == "gate-unnamed" or (.event == "parked" and (.reason == "ci" or .reason == "base"));
+'
 
 # ci_red_next ticket: what became of a ticket after ci_red, for a message.
 ci_red_next() {
@@ -1437,6 +1556,9 @@ ci_red_next() {
 # gate_failed ticket reason: the merge was undone. A ticket is blocked; an
 # urgent ticket's main sync queues a decision (its PR is merged already).
 gate_failed() {
+  # A gate with no test names to give (the local suite's log, an urgent merge): its own event (#447).
+  apply 'event({event: "gate-unnamed", ticket: $t, why: $w, next: (if $u then "its main sync waits on a decision" else "blocked" end)}; $now)' \
+    --arg t "$1" --arg w "$2" --argjson u "$(is_urgent_sync "$1" && echo true || echo false)"
   if is_urgent_sync "$1"; then
     # Its resolve try is spent on a merge that was undone: the next urgent-finish starts afresh.
     apply '.tickets[$t].resolve = null' --arg t "$1"
@@ -1663,14 +1785,11 @@ launch_gate() {
       args+=(--reuse-run "$reuse_run" --reuse-sha "$reuse_sha")
     fi
     [ "${1:-}" != --resume ] || args+=(--resume)
-    # The third tier (#386): no runner took the run, so the suite runs on the
-    # fallback host or here, unless the project turned it off.
-    local fb=
-    fb=$(ci_fallback)
-    if [ "$(jq -r .on <<<"$fb")" = true ]; then
-      args+=(--fallback-command "$suite" --fallback-log "$RUN_DIR/$suite_log"
-             --fallback-host "$(jq -r .host <<<"$fb")" --start-minutes "$(jq -r .start_minutes <<<"$fb")")
-    fi
+    # A run no runner takes in the start window parks the gate (#461): the
+    # suite is never run here in its place.
+    args+=(--start-minutes "$(ci_start_minutes)")
+    # Stay under the GitHub API limit (#460).
+    args+=(--poll-seconds "$(ci_gate_number poll_seconds 60)" --rate-threshold "$(ci_gate_number rate_limit_threshold 300)")
   else
     args=(local --dir "$(integration_worktree)" --command "$suite"
           --log "$RUN_DIR/$suite_log")
@@ -1778,13 +1897,16 @@ finish_gate() {
        (.tickets[$t] | .status == "merged" and (.merge_commit == $g.sha or .shipped.sync_commit? == $g.sha)),
        ($g | {mode: "ci", workflow, branch, sha, run_id: null, url: null, conclusion: null, jobs: [], why: "merge-gate.sh gave no record"}),
        (.tickets[$t].worktree // "")]' --arg t "$t"
+  rc=$(jq -r '.exit_code // 1' "$result")
   # Finished before (a crash after recording it): only the record is left.
-  if [ "$finished" = true ]; then
+  # A red outcome never counts: the reconciler may have recorded the merge
+  # while the gate ran, and red overrides it (#443).
+  if [ "$finished" = true ] && { [ "$rc" -eq 0 ] || is_urgent_sync "$t"; }; then
     apply '.merge_gate = null'
     printf '%s\n' "$sha"
     return 0
   fi
-  rc=$(jq -r '.exit_code // 1' "$result")
+  [ "$finished" != true ] || unrecord_merge "$t"
   # Not green, and already undone by a call cut off before it cleared the record.
   [ "$rc" -eq 0 ] || [ "$(git -C "$wt" rev-parse HEAD)" != "$pre" ] || git -C "$wt" reset -q --hard "$sha"
   [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] \
@@ -1816,15 +1938,11 @@ finish_gate() {
       if [ "$rc" -eq 7 ]; then
         apply '.tickets[$t].suite = ({command: $c, passed: false}
             + ($g | {mode, workflow, branch, sha, run_id, url, conclusion, jobs})
-            + {tier: ($g.tier // "ci")} + (if $g.fallback then {fallback: $g.fallback} else {} end)
+            + {tier: ($g.tier // "ci")}
             + (if $g.runner_reruns then {runner_reruns: $g.runner_reruns} else {} end)
             + (if $g.base_check then {base_check: $g.base_check} else {} end))' \
           --arg t "$t" --arg c "$suite" --argjson g "$GATE_JSON"
         why="CI went red after merging ($(jq -r '.conclusion' <<<"$GATE_JSON") on $url); the merge was undone"
-        if [ "$(jq -r '.fallback != null' <<<"$GATE_JSON")" = true ]; then
-          url=$(jq -r '"the local fallback on \(.fallback.host), \(.fallback.log)"' <<<"$GATE_JSON")
-          why="the suite failed after merging, run on $(jq -r '.fallback.host' <<<"$GATE_JSON") because CI gave no verdict ($(jq -r '.fallback.why' <<<"$GATE_JSON"); $(jq -r '.fallback.log' <<<"$GATE_JSON")); the merge was undone"
-        fi
         if is_urgent_sync "$t"; then
           gate_failed "$t" "$why"
           state_die 7 "wave.sh: #$t not merged: CI concluded $(jq -r '.conclusion' <<<"$GATE_JSON") for the merge ($url)"
@@ -1851,7 +1969,7 @@ finish_gate() {
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .reused then {reused, relied_on, why} else {} end)
       + (if .runner_reruns then {runner_reruns} else {} end)
-      + {tier: (.tier // "ci")} + (if .fallback then {fallback} else {} end)
+      + {tier: (.tier // "ci")}
       + (if .base_check then {base_check, failing_tests} else {} end)' <<<"$GATE_JSON")
   fi
   if is_urgent_sync "$t"; then
@@ -2068,7 +2186,7 @@ batch_outcome() {
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .failing_tests then {failing_tests} else {} end)
       + (if .runner_reruns then {runner_reruns} else {} end)
-      + {tier: (.tier // "ci")} + (if .fallback then {fallback} else {} end)
+      + {tier: (.tier // "ci")}
       + (if .base_check then {base_check} else {} end)' <<<"$GATE_JSON")
     note_ci_wait "$rc" "$(get -c '{batch: .merge_batch.id, tickets: .merge_gate.tickets}')"
   fi
@@ -2105,7 +2223,9 @@ batch_merge_prefix() {
     i=$((i + 1))
     # Merged already by a call cut off before it moved the merge batch on: the
     # rest (cost, suite record, worktree) is done again, harmlessly.
-    [ "$(get --arg t "$t" '.tickets[$t].status')" = merged ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
+    # (One the reconciler recorded at a commit of an earlier build, before a
+    # red ticket was undone, is recorded again at this one: #443.)
+    [ "$(get -r --arg t "$t" '.tickets[$t] | "\(.status) \(.merge_commit)"')" = "merged $c" ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
     record_session_cost "$t" "$(get --arg t "$t" '.merge_batch.attempts[$t]')"
     apply '.tickets[$t].suite = $r' --arg t "$t" --argjson r "$record"
     :
@@ -2128,7 +2248,10 @@ batch_red_ticket() {
   local t= record= url=
   t=$(get '.merge_batch.order[0]')
   record=$(get -c '.merge_batch.red_record')
-  # Handled first, once: a call cut off after it only moves the merge batch on.
+  # Handled first: a call cut off after it only moves the merge batch on (the un-record below is idempotent).
+  # A ticket the reconciler recorded merged while the gate ran is returned
+  # again first (#443): red overrides that merge.
+  unrecord_merge "$t"
   if [ "$(get --arg t "$t" '.tickets[$t].status')" = returned ]; then
     apply '.tickets[$t].suite = ($r | del(.failing_tests))' --arg t "$t" --argjson r "$record"
     if [ "$(jq -r .mode <<<"$record")" = local ]; then
@@ -2237,12 +2360,20 @@ test_names() {
 # base-red decision waits for the Artisan, who fixes the base and clears it
 # with unpark-base.
 base_park() {
-  local who="$1" label="$2" pre="$3" sha="$4" names=
+  local who="$1" label="$2" pre="$3" sha="$4" names= steps= flaky=
   names=$(test_names "$(jq -c '.base_check.base.failing_tests // {}' <<<"$GATE_JSON")")
   [ -n "$names" ] || names=$(test_names "$(jq -c '.failing_tests // {}' <<<"$GATE_JSON")")
-  [ -n "$names" ] || names="no test named in its log"
+  # The failed job and step, and a network or runner error as flaky (#458).
+  steps=$(jq -r '(.base_check.base.failed_steps // []) | map("\(.job): \(.step // "the job")" + (if .error then " (\(.error | gsub("[\\r\\n]+"; " ") | .[0:160]))" else "" end)) | join("; ")' <<<"$GATE_JSON")
+  flaky=$(jq -r '.base_check.base.flaky // false' <<<"$GATE_JSON")
+  if [ -z "$names" ]; then
+    names="no test named in its log"
+    [ -z "$steps" ] || names="$names; failed step: $steps"
+  elif [ -n "$steps" ]; then names="$names; failed step: $steps"; fi
+  [ "$flaky" != true ] || names="$names; looks flaky: a network or runner error, so rerunning may pass"
   apply '($g.base_check.base) as $b
     | .base_park = ($who + {pre: $pre, sha: $sha, at: $now, label: $l, tests: $names,
+          failed_steps: ($b.failed_steps // []), flaky: ($b.flaky // false),
           workflow: $g.workflow, run_id: $b.run_id, url: $b.url, conclusion: $b.conclusion,
           base_sha: $b.sha, merge_run: {run_id: $g.run_id, url: $g.url, conclusion: $g.conclusion}})
     | .decisions += [{id: ((.decisions | length) + 1), kind: "base-red", ticket: $who.ticket,
@@ -2281,7 +2412,11 @@ note_ci_wait() {
     | ((if $fin == "" then $now else ($fin | fromdateiso8601) end) - ($g.at // $now)) as $s
     | event({event: "ci-wait", gate: $g.gate, sha: $g.sha, tier: ($r.tier // "ci"),
              minutes: (if $s < 0 then 0 else ($s / 6 | round) / 10 end),
-             outcome: (if $rc == 0 then "success" elif $rc == 7 then "red" elif ($r.kind // "") == "infrastructure" then "infrastructure" else "no-verdict" end)} + $who; $now)' \
+             outcome: (if $rc == 0 then "success" elif $rc == 7 then "red" elif ($r.kind // "") == "infrastructure" then "infrastructure" else "no-verdict" end)} + $who; $now)
+    # Each wait for the API limit to reset (#460), shown by wave.sh status.
+    | reduce (($r.rate_limited // [])[]) as $x (.;
+        event({event: "rate-limited", gate: $g.gate, remaining: $x.remaining, threshold: $x.threshold,
+               wait_seconds: $x.wait_seconds, reset: $x.reset} + $who; $x.at))' \
     --arg fin "$fin" --argjson rc "$1" --argjson who "$2" --argjson r "$(jq -c 'if type == "object" then . else {} end' <<<"${GATE_JSON:-null}")"
 }
 
@@ -2336,19 +2471,22 @@ ci_setting() { # key
   printf '%s\n' "$v"
 }
 
-# The local fallback (#386), as {on, host, start_minutes}: ci_gate's
-# local_fallback (default true), fallback_host (default home-wsl; empty for
-# this machine only) and start_wait_minutes (default 10), each the plan's,
-# else the project's.
-ci_fallback() {
-  local p= c=
-  p=$(get -c '.plan.config.ci_gate // {}')
-  c=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -c '.ci_gate // {}') || c='{}'
-  [ -n "$c" ] || c='{}'
-  jq -nc --argjson p "$p" --argjson c "$c" '
-    def pick($k; $d): if ($p | has($k)) and $p[$k] != null then $p[$k] elif ($c | has($k)) and $c[$k] != null then $c[$k] else $d end;
-    {on: (pick("local_fallback"; true) != false), host: (pick("fallback_host"; "home-wsl") | tostring),
-     start_minutes: pick("start_wait_minutes"; 10)}'
+# The minutes a gate run may wait for a runner to start it (#461):
+# ci_gate.start_wait_minutes, the plan's, else the project's, default 10.
+ci_start_minutes() {
+  local v=""
+  v=$(get -c '.plan.config.ci_gate.start_wait_minutes // empty')
+  [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -r '.ci_gate.start_wait_minutes // empty')
+  printf '%s\n' "${v:-10}"
+}
+
+# A whole-number ci_gate setting (#460), the plan's else the project's, else
+# the default: ci_gate_number poll_seconds 60.
+ci_gate_number() { # key default
+  local v=""
+  v=$(ci_setting "$1" 2>/dev/null) || v=""
+  case "$v" in '' | *[!0-9]*) v=$2 ;; esac
+  printf '%s\n' "$v"
 }
 
 # The merge gate's waits before rerunning jobs no runner picked up (#258):

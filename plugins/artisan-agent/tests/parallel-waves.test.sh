@@ -96,6 +96,7 @@ jq -n --arg t "$t" --arg c "$(git rev-parse HEAD)" '{ticket: $t, status: "comple
   acceptance: [{criterion: "it works", met: true, evidence: {tests: ["check.sh"]}}],
   tests: {suite_passed: true, command: "sh check.sh", summary: "suite ok"},
   unsure: [], decisions: [], review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 echo "$t.$n done" >>"$WAVES/worker.log"
 EOF
 }
@@ -484,6 +485,98 @@ test_an_attempt_that_did_not_complete_is_a_failed_attempt_at_merge() {
   assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "did not complete (not-completed"
 }
 
+# #474: a worker that ran out of turns after writing a complete result is
+# merged like a finished one, and the exit is recorded as an event.
+test_a_max_turns_exit_with_a_complete_result_goes_to_the_verifier_with_a_signal() {
+  setup_waves 3 1
+  export FAKE_CLAUDE_MODE=turns-done
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
+  # It stops at the verdict, the next check, not at the attempt's failure.
+  out=$("$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2>&1) || true
+  assert_contains "$out" "no passing verdict"
+  assert_eq returned "$(status_of 1)"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "max-turns-exit" and .ticket == "1")] | length')"
+}
+
+# #474: a max-turns exit whose complete result names a commit that is not in
+# the repository is a failed attempt, as before.
+test_a_max_turns_exit_whose_result_commit_is_missing_is_a_failed_attempt() {
+  setup_waves 3 1
+  export FAKE_CLAUDE_MODE=turns-nocommit
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
+  assert_status 6 "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1
+  assert_eq queued "$(status_of 1)"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "did not complete (failed turns"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "max-turns-exit")] | length')"
+}
+
+# #464: an attempt that ended without a completion line gets its worktree
+# committed as WIP and one automatic retry before any exception gate.
+# not_completed_attempt ticket: dispatch with a worker that writes no
+# completion line, leave uncommitted work in its worktree, and have the merge
+# record the failed attempt.
+not_completed_attempt() {
+  local t="$1" n= wt=
+  n=$(( $(state_get ".tickets[\"$t\"].attempts") + 1 ))
+  FAKE_CLAUDE_MODE=no-marker "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$t" >/dev/null
+  wait_for "$RUN_DIR/results/$t.$n.exit.json"
+  wt=$(state_get ".tickets[\"$t\"].worktree")
+  printf 'unfinished\n' >"$wt/unfinished-$n.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" ".tickets[\"$t\"].status = \"returned\""
+  assert_status 6 "$SCRIPTS/wave.sh" merge "$RUN_DIR" "$t"
+}
+
+test_a_not_completed_attempt_is_committed_as_wip_and_the_next_worker_starts_on_that_branch() {
+  setup_waves 3 1
+  not_completed_attempt 1
+  assert_eq queued "$(status_of 1)" "no exception gate after the first not-completed attempt"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.2.exit.json"
+  local branch= subjects=
+  branch=$(state_get '.tickets["1"].branch')
+  subjects=$(git -C "$PROJECT" log --format=%s "refs/heads/$branch")
+  assert_contains "$subjects" "WIP: attempt 1 of ticket 1 ended without a completion line (automatic)"
+  assert_eq "unfinished" "$(git -C "$PROJECT" show "refs/heads/$branch:unfinished-1.txt" | tr -d '\n')"
+  assert_contains "$(cat "$RUN_DIR/workers/1.2/prompt.md")" "ended without a completion line"
+  assert_contains "$(cat "$RUN_DIR/workers/1.2/prompt.md")" "A WIP commit holds its work"
+  assert_eq "wip-commit auto-retry" "$(state_get '[.events[] | select(.event == "wip-commit" or .event == "auto-retry") | .event] | join(" ")')"
+  assert_eq true "$(state_get '[.events[] | select(.event == "auto-retry")][0].automatic')"
+}
+
+test_the_automatic_retry_respects_the_attempt_limit() {
+  setup_waves 3 1
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 1'
+  not_completed_attempt 1
+  assert_eq blocked "$(status_of 1)"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')"
+}
+
+test_a_second_not_completed_attempt_opens_the_gate_naming_the_automatic_retry() {
+  setup_waves 3 1
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 3'
+  not_completed_attempt 1
+  assert_eq queued "$(status_of 1)"
+  not_completed_attempt 1
+  assert_eq blocked "$(status_of 1)" "the automatic retry ended not-completed: gate, with an attempt left"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "exception")] | length')"
+  assert_contains "$(state_get '.decisions[] | select(.kind == "exception") | .question')" "automatic retry"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')"
+  # The Artisan answers "retry": the dirty worktree of the gated attempt is
+  # committed as WIP too, so the dispatch isn't blocked on it.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "queued"'
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(git -C "$PROJECT" log --format=%s "refs/heads/$(state_get '.tickets["1"].branch')")" \
+    "WIP: attempt 2 of ticket 1 ended without a completion line (automatic)"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')" "only one automatic retry"
+}
+
 # ------------------------------------------------------------- slice gates
 
 # #170: slice "greeting" is {1, 2}; 2 depends on 1, and 3 (outside the slice)
@@ -498,6 +591,15 @@ setup_slice() {
 }
 
 review_gate_issue() { state_get '(.review_gates // [])[] | select(.id == "slice-1") | .issue'; }
+
+test_a_slice_gate_holds_a_dependent_set_in_the_run_state_too() {
+  setup_slice
+  echo '[]' >"$FAKE_GH_DIR/blocked_by-3.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["3"].blocked_by = ["1"]'
+  run_wave 1
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "| #3 (Ticket 3) | 1 | claude-sonnet-5-5 | queued: waiting on slice gate greeting |"
+  assert_eq 2 "$(state_get '.frontier | join(" ")')" "3 is held by the gate"
+}
 
 test_a_slice_gate_holds_its_outside_dependent_until_it_is_answered() {
   setup_slice

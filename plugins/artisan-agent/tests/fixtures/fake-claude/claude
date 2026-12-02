@@ -6,6 +6,8 @@
 #   no-marker   writes $ARTISAN_RESULT_FILE, but no completion line, exit 0
 #   blocked     a run stopped by a UserPromptExpansion hook: 0 turns, exit 0,
 #               is_error false (the shape research ticket #38 observed)
+#   turns-done  like turns, but writes a complete $ARTISAN_RESULT_FILE first
+#   turns-nocommit  like turns-done, but the result names a commit that does not exist
 #   budget      hit --max-budget-usd: subtype error_max_budget_usd, exit 1
 #   turns       hit --max-turns: subtype error_max_turns, exit 1
 #   api-error   is_error true with subtype success (seen live when not logged in)
@@ -139,6 +141,21 @@ ARTISAN-WORKER: complete"
     ;;
   turns)
     result error_max_turns true 40 ""
+    exit 1
+    ;;
+  turns-done)
+    printf '{"status":"complete","commit":"%s"}\n' "$(git rev-parse HEAD 2>/dev/null || echo abc123)" >"$ARTISAN_RESULT_FILE"
+    result error_max_turns true 50 ""
+    exit 1
+    ;;
+  turns-nocommit)
+    printf '{"status":"complete","commit":"0123456789abcdef0123456789abcdef01234567"}\n' >"$ARTISAN_RESULT_FILE"
+    result error_max_turns true 50 ""
+    exit 1
+    ;;
+  turns-failed)
+    printf '{"status":"failed","commit":"abc123"}\n' >"$ARTISAN_RESULT_FILE"
+    result error_max_turns true 50 ""
     exit 1
     ;;
   api-error)

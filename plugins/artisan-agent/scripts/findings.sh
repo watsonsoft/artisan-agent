@@ -13,8 +13,10 @@
 #                  (blocked): it reads the finding on its ticket
 #         triage   the target has finished (returned, merged, closed) or is not
 #                  in the run: `mark` files a needs-triage ticket
-#       A finding that names no ticket in "blocks" is not listed, nor one whose
-#       "blocks" is missing, null or not a list.
+#       A finding whose "blocks" is empty, missing or null concerns no ticket:
+#       it is listed once with target "" and action triage (#467). A "blocks"
+#       that is not a list is skipped, as is an open-decision question line
+#       (kind "question"), which questions.sh has already filed.
 #   findings.sh mark <run-dir> <from> <seq> <target> <relay|comment|triage>
 #       does the tracker half and records it, once: a comment on both tickets
 #       (relay, comment) or a needs-triage ticket plus a comment on the finding's
@@ -45,12 +47,14 @@ cmd_pending() {
     . as $s
     | (.relays // []) as $done
     | .findings[]
-    | select(.from != null and (.blocks | type) == "array")
+    | select(.from != null)
+    | select(.kind != "question")
+    | select((.blocks | type) as $bt | $bt == "array" or $bt == "null")
     | . as $f
-    | ($f.blocks[] | tostring) as $t
+    | (if (($f.blocks // []) | length) == 0 then [""] else $f.blocks | map(tostring) end)[] as $t
     | select($t != $f.from)
     | select(any($done[]; .from == $f.from and .seq == $f.seq and .target == $t) | not)
-    | ($s.tickets[$t].status // "outside") as $st
+    | (if $t == "" then "outside" else ($s.tickets[$t].status // "outside") end) as $st
     | (if $st == "in_flight" then "relay"
        elif ($st == "queued" or $st == "blocked") then "comment"
        else "triage" end) as $action
@@ -82,11 +86,19 @@ cmd_mark() {
       gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     triage)
-      body="Found by the worker on #$from while building, and about #$target, which has already finished, so it was not relayed.
+      if [ -z "$target" ]; then
+        body="Found by the worker on #$from while building. It blocks no ticket, so it was not relayed.
 
 $why
 
 Needs triage before it can join any run."
+      else
+        body="Found by the worker on #$from while building, and about #$target, which has already finished, so it was not relayed.
+
+$why
+
+Needs triage before it can join any run."
+      fi
       # A worker may name the finding's own board fields ("fields" in its line).
       fargs=()
       while IFS= read -r kv; do
@@ -96,7 +108,7 @@ Needs triage before it can join any run."
       issue=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind finding --from "$from" --run-dir "$RUN_DIR" \
         ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from #$from: $title" --body-file - <<<"$body" --label needs-triage) \
         || state_die 1 "could not file the finding for triage"
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why About finished #$target; filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
+      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
       ;;
   esac
   state_with_lock "$RUN_DIR" state_apply "$RUN_DIR" "$STATE_JQ_DEFS"'

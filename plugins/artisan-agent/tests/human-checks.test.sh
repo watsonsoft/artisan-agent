@@ -68,12 +68,14 @@ setup_checks() {
   trap cleanup EXIT
 }
 
-merged() { # ticket: merged, closed on the tracker, with a verdict
+merged() { # ticket: merged, closed on the tracker, with a verdict; its merge commit is the integration tip (#443)
+  local c=
+  c=$(git -C "$WT" rev-parse HEAD)
   "$SCRIPTS/state.sh" update "$RUN_DIR" '
-    .tickets[$t] |= (.status = "merged" | .merge_commit = "abcdef1234567" | .tracker_closed = true
+    .tickets[$t] |= (.status = "merged" | .merge_commit = $c | .tracker_closed = true
       | .suite = {command: "sh check.sh", passed: true, log: "x"}
       | .evidence = {ticket: $t, verdict: "pass", acceptance: [], unsure: [], decisions: []})
-    | .integration.merges += [{ticket: $t, commit: "abcdef1234567"}]' --arg t "$1"
+    | .integration.merges += [{ticket: $t, commit: $c}]' --arg t "$1" --arg c "$c"
   jq '.state = "closed"' "$FAKE_GH_DIR/issue-$1.json" >"$FAKE_GH_DIR/x" && mv "$FAKE_GH_DIR/x" "$FAKE_GH_DIR/issue-$1.json"
 }
 

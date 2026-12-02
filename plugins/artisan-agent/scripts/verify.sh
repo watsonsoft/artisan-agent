@@ -29,7 +29,10 @@
 #       8: the worker (or a verifier left from an earlier attempt) is
 #       still running, or another call's verifier did not come up: call again. 6: the attempt did not complete (a failed attempt, as
 #       wave.sh merge counts it) or the result does not describe the branch
-#       tip (blocked).
+#       tip (blocked). 6 also: the ticket has no acceptance criteria
+#       (#480): it is blocked with an exception decision, reason
+#       "no-criteria", naming the ticket and what to add; the orchestrator
+#       carries on with the rest.
 #   verify.sh judge <run-dir> <ticket>
 #       once the verifier has ended: read its verdict, build the ticket's
 #       evidence contract, write it to the state file (one event,
@@ -285,8 +288,19 @@ cmd_start() {
   else
     ccount=$(printf '%s' "$criteria" | jq length) || ccount=""
   fi
-  [ "$ccount" -gt 0 ] \
-    || die "#$t has no acceptance criteria (checkbox lines) to verify against"
+  case "$ccount" in ''|*[!0-9]*) die "could not count #$t's criteria" ;; esac
+  if [ "$ccount" -eq 0 ]; then
+    # #480: not an error the orchestrator can only exit on. The ticket is
+    # blocked with a decision that names the cause, so the wave carries on.
+    local why="no acceptance criteria on #$t: add checkbox criteria to the ticket, then retry"
+    apply '
+      .tickets[$t] |= (.status = "blocked" | .pid = null | .blocked_reason = $r)
+        | .decisions += [{id: ((.decisions | length) + 1), kind: "exception", reason: "no-criteria", ticket: $t,
+            question: "Ticket \($t) is blocked: \($r). Its work is committed and unverified. Add `- [ ]` criteria to the ticket (or a triage Agent Brief comment), then retry; or take it myself, or drop; or bypass or defer its exception gate?",
+            status: "waiting", at: $now}]
+        | event({event: "blocked", ticket: $t, reason: $r}; $now)' --arg t "$t" --arg r "$why"
+    state_die 6 "verify.sh: #$t blocked: $why"
+  fi
   # Everything the prompt and the launch read of the state, in one read
   # (#185): nothing below writes it before the launch is recorded.
   local result_file=
@@ -393,19 +407,27 @@ cmd_start() {
   } >"$prompt"
 
   estimate=$(clamp_estimate "$estimate")
-  local vname=""
+  local vname="" itip="" ibranch="$ib"
   vname=$(verifier_name "$t")   # its session name (#189), recorded with it
+  # The tip of the branch the worker merges before hand-in, as the verifier
+  # starts: judge compares the commit the worker last merged with it (#269).
+  # An urgent ticket branches from main and merges main.
+  if [ "$(get --arg t "$t" '.tickets[$t].urgent == true')" = true ]; then
+    ibranch=${ARTISAN_MAIN_BRANCH:-$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null || echo main)}
+  fi
+  itip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$ibranch^{commit}" 2>/dev/null) || itip=""
   # Recorded before it launches, so no verifier ever runs unrecorded.
   apply '
     .tickets[$t].verifications = ((.tickets[$t].verifications // [])
       + [{attempt: $v, worker_attempt: $n, commit: $c, base: $b, model: $m, worktree: $wt, name: $vname, started_at: $now, verdict: null,
+          integration_tip: (if $itip == "" then null else $itip end), integration_branch: $ibranch,
           checks: ($ck | {recorded, file, reason, commands: [.checks[].command | select(. as $c | $c != $leave and ($ci | index($c) | not))], results: $co}
                    + (if $leave != "" and ([.checks[].command] | index($leave)) != null
                       then {left_to_merge_gate: [$leave]} else {} end)
                    + (if $ci == [] then {} else {ci_only: $ci} end))}])
     | event({event: "verify", ticket: $t, attempt: $n, verifier: $v}; $now)' \
     --arg t "$t" --argjson v "$v" --argjson n "$n" --arg c "$tip" --arg b "$base" --arg m "$model" --arg wt "$wt" \
-    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname"
+    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip" --arg ibranch "$ibranch"
   trap - EXIT   # recorded: the claim stays, and the state file speaks for it
   local pid=
   # The project's worktree_setup (#173) runs before the verifier starts. A
@@ -448,12 +470,12 @@ ci_only_results() {
   run=$(jq -c --arg c "$commit" '[(.ci_runs // [])[] | objects | select(.sha == $c)] | last // null' "$rec" 2>/dev/null) || run=null
   [ -n "$run" ] || run=null
   if [ "$run" = null ]; then
-    why="no green CI run for $commit in the worker's evidence (ci_runs)"
+    why="no green CI run for $commit in the worker's evidence (ci_runs); the worker runs worker-ci.sh run on its branch for a check that can't run locally"
   elif [ "$(printf '%s' "$run" | jq -r '.conclusion')" != success ]; then
-    why="no green CI run for $commit: the worker's last run for it, $(printf '%s' "$run" | jq -r '.run_id'), concluded $(printf '%s' "$run" | jq -r '.conclusion // "nothing"')"
+    why="no green CI run for $commit: the worker's last run for it, $(printf '%s' "$run" | jq -r '.run_id'), concluded $(printf '%s' "$run" | jq -r '.conclusion // "nothing"'); fix it and run worker-ci.sh run again"
     run=null
   elif [ "$(printf '%s' "$run" | jq -c --argjson ck "$ck" '$ck.ci_only - (.checks // [])')" != '[]' ]; then
-    why="no green CI run for $commit covering $(printf '%s' "$run" | jq -r --argjson ck "$ck" '$ck.ci_only - (.checks // []) | join(", ")')"
+    why="no green CI run for $commit covering $(printf '%s' "$run" | jq -r --argjson ck "$ck" '$ck.ci_only - (.checks // []) | join(", ")'); run worker-ci.sh run again"
     run=null
   else
     id=$(printf '%s' "$run" | jq -r .run_id)
@@ -471,6 +493,32 @@ ci_only_results() {
     .results += [$ck.ci_only[] | {command: ., passed: $ok, exit_code: (if $ok then 0 else 1 end), result: $why, ci: true}]
     | if $run == null then . else .ci_run = ($run | {run_id, url, sha, tree, workflow, branch, full, inputs, minutes}) end
     | .ci_cost = $cost'
+}
+
+# integration_seen ticket record-json base: the integration commit the worker
+# last had (its record's integration_merge.commit, or its base when it merged
+# none) beside the integration tip the verifier saw as it started (#269):
+# {branch, tip, merged, current, behind}, and a note when the worker's commit
+# is behind the tip, so a sibling's change it never ran against shows before
+# the merge gate. It never changes the verdict. null when no tip was recorded.
+integration_seen() {
+  local t="$1" rec="$2" base="$3" tip="" merged="" ib="" behind=0 current=true note=""
+  fields tip ib -- '[(.tickets[$t].verifications[-1].integration_tip // ""),
+    (.tickets[$t].verifications[-1].integration_branch // .integration.branch)]' --arg t "$t"
+  [ -n "$tip" ] || { echo null; return 0; }
+  merged=$(printf '%s' "$rec" | jq -r '.integration_merge | objects | .commit // empty | strings')
+  [ -n "$merged" ] || merged=$base
+  if [ "$merged" != "$tip" ]; then
+    current=false
+    behind=$(git -C "$MAIN" rev-list --count "$merged..$tip" 2>/dev/null) || behind=null
+    if git -C "$MAIN" merge-base --is-ancestor "$merged" "$tip" 2>/dev/null; then
+      note="The worker last merged $ib at ${merged:0:7}, $behind commit(s) behind the tip ${tip:0:7} the verifier saw: it never ran its checks against what landed since, so the merge gate may go red on a sibling's change"
+    else
+      note="The integration commit the worker recorded, ${merged:0:7}, is not on $ib (tip ${tip:0:7}): it never ran its checks against the integration branch it merges into"
+    fi
+  fi
+  jq -n --arg b "$ib" --arg tip "$tip" --arg m "$merged" --argjson c "$current" --argjson n "$behind" --arg note "$note" \
+    '{branch: $b, tip: $tip, merged: $m, current: $c, behind: $n} + (if $note == "" then {} else {note: $note} end)'
 }
 
 # Moves the criteria (a JSON array) off ticket $1 into its Human check, one
@@ -502,7 +550,24 @@ CONTRACT_FILTER='
     and (.harm | test("\\S")) and (.recommendation | test("\\S"));
   def nums: [to_entries[] | select(.key | test("^[0-9]+$")) | .value] | add // 0;
   def vers: [to_entries[] | select(.key | startswith("verify.")) | .value] | add // 0;
+  # The process claims in the worker record (#453): its plugin version is that of
+  # the run, and it invoked the tdd and code-review skills. Red-first order is not
+  # checked. A failure fails the attempt, as an unmet criterion does.
+  # A hands-on ticket is the Artisan work, with a record human.sh writes: no checks.
+  def process_failures($s; $k; $record):
+    if $k.human != null then [] else
+    ([$s.waves[]? | objects | select(.wave == $k.wave) | .plugin_version // empty] | last
+      // ([$s.waves[]? | objects | .plugin_version // empty] | last)) as $run
+    | ($record.plugin_version // "" | tostring) as $rec
+    | ($record.skills // [] | if type == "array" then [.[] | strings] else [] end) as $sk
+    | [ (if $run == null then empty
+         elif $rec == "" then "the record names no plugin version (the run'"'"'s is \($run))"
+         elif $rec != $run then "the record names plugin version \($rec), the run'"'"'s is \($run)"
+         else empty end),
+        (["mattpocock-skills:tdd", "mattpocock-skills:code-review"][] | select(. as $n | $sk | index($n) | not)
+          | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ] end;
   . as $s | $s.tickets[$t] as $k
+  | process_failures($s; $k; $record) as $process
   | ([$acc[] | select(.met)] | length) as $met
   | ([$acc[] | select(.human == true)] | length) as $human
   | ([$acc[] | select(.gate == true)] | length) as $gate
@@ -511,7 +576,8 @@ CONTRACT_FILTER='
       attempt: $n,
       commit: $commit,
       base: $base,
-      verdict: (if $met + $human + $gate == ($acc | length) then "pass" else "fail" end),
+      verdict: (if $met + $human + $gate == ($acc | length) and ($process | length) == 0 then "pass" else "fail" end),
+      process_failures: $process,
       checks: $checks,
       criteria_met: $met,
       criteria_human: $human,
@@ -520,6 +586,7 @@ CONTRACT_FILTER='
       criteria_total: ($acc | length),
       acceptance: $acc,
       tests: ($record.tests // null),
+      integration: $integ,
       diff: {summary: $shortstat, files: $files},
       unsure: ($record.unsure // []),
       decisions: ($record.decisions // []),
@@ -548,7 +615,7 @@ say_again() { # ticket
       else $k.evidence as $e
         | "\($e.verdict) \($e.criteria_met)/\($e.criteria_total)"
           + (if $e.verdict != "pass" then " \($x.next // "blocked"): \([$e.acceptance[] | select((.met | not) and .human != true and .gate != true)
-                 | select($x.next != "unmeetable" or .unmeetable.verifier_agrees == true) | .criterion] | first)"
+                 | select($x.next != "unmeetable" or .unmeetable.verifier_agrees == true) | .criterion] | first // ($e.process_failures // [])[0])"
              else (if ($e.criteria_human // 0) == 0 then ""
                elif $e.human_check then ", \($e.criteria_human) to Human check #\($e.human_check)"
                else ", \($e.criteria_human) need a human check (no tracker ticket to split them into)" end)
@@ -704,13 +771,15 @@ cmd_judge() {
   shortstat=$(git -C "$MAIN" diff --shortstat "$base...$commit" | sed 's/^ *//')
   files=$(git -C "$MAIN" diff --numstat "$base...$commit" \
     | awk -F '\t' '{ printf "%s%s +%s -%s", (NR > 1 ? ", " : ""), $3, $1, $2 }')
+  local integ=
+  integ=$(integration_seen "$t" "$record_json" "$base")
   mkdir -p "$RUN_DIR/verify"
   contract="$RUN_DIR/verify/$t.$n.evidence.json"
   jq -n --arg t "$t" --argjson n "$n" --argjson v "$v" --arg commit "$commit" --arg base "$base" \
     --arg shortstat "$shortstat" --arg files "$files" --argjson now "$(state_now)" \
     --arg model "$vmodel" \
     --slurpfile st "$FILE" --slurpfile verdict "$verdict" \
-    --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" \
+    --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" --argjson integ "$integ" \
     '$st[0] | ($verdict[0]) as $verdict | '"$CONTRACT_FILTER" >"$contract" \
     || die "could not build the evidence contract for #$t"
 
@@ -725,7 +794,10 @@ cmd_judge() {
   state_fields "$contract" cverdict hcrit cagrees creason -- '[.verdict,
       ([.acceptance[] | select(.human == true) | .criterion] | tojson),
       ([.acceptance[] | select(.unmeetable.verifier_agrees == true)] | length),
-      "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \([.acceptance[] | select((.met | not) and .human != true and .gate != true) | .criterion] | first)"]' \
+      (([.acceptance[] | select((.met | not) and .human != true and .gate != true) | .criterion] | first) as $u
+        | (if $u == null then "" else "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \($u)" end) as $unmet
+        | (if (.process_failures | length) == 0 then "" else "the record fails the process checks, first: \(.process_failures[0])" end) as $proc
+        | [$unmet, $proc | select(. != "")] | join("; "))]' \
     || die "could not read the evidence contract for #$t"
   if [ "$cverdict" = pass ] && [ "$hcrit" != "[]" ]; then
     if [ -n "$tpath" ]; then

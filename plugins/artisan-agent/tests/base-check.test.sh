@@ -62,6 +62,39 @@ test_bc_a_red_gate_whose_tests_also_fail_on_the_base_parks_the_run_with_a_base_r
   assert_status 6 "$SCRIPTS/wave.sh" unpark-base "$RUN_DIR"
 }
 
+test_bc_state_decide_retry_sends_a_ticket_held_behind_a_base_red_park_back_to_a_worker_with_a_note() {
+  setup_ci
+  verified_ticket
+  red_base
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  local id=
+  id=$(state_get '[.decisions[] | select(.kind == "base-red")][0].id')
+  # A retry needs its note, and only a base-red decision takes one.
+  assert_status 2 "$SCRIPTS/state.sh" decide "$RUN_DIR" "$id" retry
+  # The ticket goes back to queued with the note kept; no attempt is used, the park is cleared.
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" "$id" retry --note "save version is 4 now: update e2e/smoke.spec.ts:101"
+  assert_eq "queued 1 0" "$(state_get '.tickets["1"] | "\(.status) \(.attempts) \(.failures // [] | length)"')"
+  assert_eq "save version is 4 now: update e2e/smoke.spec.ts:101" "$(state_get '.tickets["1"].steering[-1].note')"
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq "decided retry" "$(state_get '.decisions[] | select(.id == '"$id"') | "\(.status) \(.choice)"')"
+  assert_eq "retry 1" "$(state_get '[.events[] | select(.event == "steered")] | last | "retry \(.ticket)"')"
+  assert_status 6 "$SCRIPTS/state.sh" decide "$RUN_DIR" "$id" retry --note again
+}
+
+test_bc_state_decide_retry_sends_every_ticket_of_a_parked_merge_batch_back() {
+  setup_batch
+  ready 1 a.txt
+  ready 2 b.txt
+  red_base
+  merge_batch 1 2
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" "$(state_get '[.decisions[] | select(.kind == "base-red")][0].id')" retry --note "fix the tests"
+  assert_eq "queued queued" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq "fix the tests fix the tests" "$(state_get '[.tickets["1","2"].steering[-1].note] | join(" ")')"
+  assert_eq null "$(state_get '.base_park')"
+}
+
 test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_attempt() {
   setup_ci
   verified_ticket
@@ -84,6 +117,39 @@ test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_a
   assert_contains "$(jq -r .why <<<"$f")" "https://github.com/local/sample/actions/runs/9001"
   assert_contains "$(jq -r .why <<<"$f")" "#1"
   assert_eq "" "$(state_get '.base_park // empty')"
+}
+
+# #458: a base-red park names the failed job and step beside the tests, and
+# marks a network or runner error as flaky.
+test_bc_a_base_red_park_names_the_failed_step_and_marks_flaky_only_when_no_test_is_named() {
+  setup_ci
+  verified_ticket
+  red_base
+  jq -c '[.jobs[].name]' "$TESTS_DIR/fixtures/ci-jobs/runner-lost.json" >"$FAKE_GH_DIR/ci-jobs"
+  jq -c '[.jobs[] | {key: .name, value: {steps, annotations}}] | from_entries' "$TESTS_DIR/fixtures/ci-jobs/runner-lost.json" >"$FAKE_GH_DIR/ci-job-details"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "unit Run tests true" "$(state_get '.base_park.failed_steps[0] | "\(.job) \(.step) \(.error | test("lost communication"))"')"
+  assert_eq false "$(state_get '.base_park.flaky')" "a named test is a real failure, not flaky"
+  local q=
+  q=$(state_get '[.decisions[] | select(.kind == "base-red")][0].question')
+  assert_contains "$q" "failed step: unit: Run tests"
+  assert_not_contains "$q" "looks flaky"
+}
+
+# #437: gh 2.46 has no `attempt` JSON field. The gate reads the attempt and
+# the failed log through the REST API, so a red run still gets its rerun
+# seen, its failing tests named and the base judged, with no wait for the deadline.
+test_bc_on_gh_2_46_a_red_gate_sees_its_rerun_names_the_tests_and_judges_the_base() {
+  setup_ci
+  verified_ticket
+  touch "$FAKE_GH_DIR/gh-old"
+  red_base
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "the base is red"
+  assert_contains "$(state_get '[.decisions[] | select(.kind == "base-red")][0].question')" "tests/save.spec.ts:48 Save v3 › loads a v2 save"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "run rerun 9001 -R local/sample --failed"
 }
 
 # A base run that lost a job to a runner shortage (#261): the merge commit
@@ -170,6 +236,49 @@ test_bc_only_failures_new_against_the_base_go_to_the_retry() {
   assert_contains "$(cat "$RUN_DIR/prompts/1.2.md")" "test_mg_a_red_ci_run_requeues_the_ticket"
   assert_not_contains "$(cat "$RUN_DIR/prompts/1.2.md")" "Save v3"
   wait_for "$RUN_DIR/results/1.2.exit.json" 30
+}
+
+test_bc_a_merge_failing_a_test_the_base_does_not_charges_the_ticket_when_the_base_fails_another() {
+  setup_ci
+  verified_ticket
+  red_base
+  # The base fails other named tests (a flake): none of the merge's tests are on it.
+  sed 's/Save v3/Other/g; s/Comic/Flake/g' "$TESTS_DIR/fixtures/ci-logs/failed.log" >"$FAKE_GH_DIR/ci-log-failed-9002"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq new "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_eq "1 ci" "$(state_get '.tickets["1"] | "\(.failures | length) \(.failures[0].kind)"')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "save.spec.ts"
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "base-red")] | length')"
+}
+
+test_bc_a_red_merge_whose_tests_cannot_be_named_is_unchecked_never_base_red() {
+  setup_ci
+  verified_ticket
+  red_base
+  # No test named in either log (an empty log, as gh run view --log-failed gave in p432-1126).
+  printf '' >"$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_eq "1 ci" "$(state_get '.tickets["1"] | "\(.failures | length) \(.failures[0].kind)"')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "couldn't name the failing tests"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "actions/runs/9001"
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "base-red")] | length')"
+}
+
+test_bc_a_base_whose_tests_cannot_be_named_is_unchecked_never_base_red() {
+  setup_ci
+  verified_ticket
+  red_base
+  printf '' >"$FAKE_GH_DIR/ci-log-failed-9002"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "couldn't name the base's failing tests"
+  assert_eq null "$(state_get '.base_park')"
 }
 
 test_bc_a_merge_batch_on_a_red_base_parks_with_every_ticket_left_verified() {
@@ -265,4 +374,30 @@ test_bc_a_resumed_gate_whose_rerun_failed_checks_the_base_without_a_second_rerun
   assert_eq 7 "$RESUMED_STATUS" "$RESUMED"
   assert_eq "new success" "$(jq -r '"\(.base_check.verdict) \(.base_check.base.conclusion)"' <<<"$RESUMED")"
   assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run rerun"
+}
+
+test_bc_a_red_gate_records_a_gate_red_event_naming_ticket_and_tests() {
+  setup_ci
+  verified_ticket
+  red_base
+  grep '^e2e' "$TESTS_DIR/fixtures/ci-logs/failed.log" >"$FAKE_GH_DIR/ci-log-failed-9002"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "gate-red")] | length')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "gate-red")][0].ticket')"
+  assert_contains "$(state_get '[.events[] | select(.event == "gate-red")][0].tests')" "test_mg_a_red_ci_run_requeues_the_ticket"
+  assert_contains "$(state_get '[.events[] | select(.event == "gate-red")][0].next')" "queued for attempt 2"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "gate-unnamed")] | length')"
+}
+
+test_bc_a_red_gate_that_cannot_name_tests_records_its_own_event_shown_in_status() {
+  setup_ci
+  verified_ticket
+  red_base
+  printf '' >"$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "gate-unnamed")] | length')"
+  assert_contains "$(state_get '[.events[] | select(.event == "gate-unnamed")][0].url')" "actions/runs/9001"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "unreadable merge gate: #1"
 }
