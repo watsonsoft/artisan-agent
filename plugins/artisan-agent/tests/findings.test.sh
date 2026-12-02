@@ -157,6 +157,12 @@ test_a_finding_with_blocks_is_listed_and_marked_beside_one_with_no_blocks() {
   assert_eq finding "$(state_get '.events[-1].event')"
 }
 
+test_an_open_decision_question_line_with_no_blocks_is_not_listed_again() {
+  setup
+  finding 10 '{"kind":"question","criterion":8,"ticket":50,"title":"Q","blocks":[]}'
+  assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
+}
+
 test_a_finding_whose_blocks_is_not_a_list_is_skipped() {
   setup
   finding 10 '{"title":"String blocks","why":"x","blocks":"12"}'
