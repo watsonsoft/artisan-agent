@@ -512,7 +512,9 @@ def add_overrides(plans, tickets, new):
             raise Refusal("an override of #%s needs --why: the reason the criterion stays" % n)
         if n not in tickets:
             raise Refusal("#%s is not in the graph" % n)
-        c = match_criterion((tickets[n].get("acceptance") or []) + [x for x in tickets[n].get("playtest") or [] if x not in (tickets[n].get("acceptance") or [])], c, n)
+        have_ac = tickets[n].get("acceptance") or []
+        have_pt = [x for x in tickets[n].get("playtest") or [] if x not in have_ac]
+        c = match_criterion(have_ac + have_pt, c, n)
         have = plans.setdefault(OVERRIDE_KEYS[kind], [])
         have[:] = [h for h in have if not (str(h.get("ticket")) == n and h.get("criterion") == c)]
         have.append({"ticket": n, "criterion": c, "why": why})

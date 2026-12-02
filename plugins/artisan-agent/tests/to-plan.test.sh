@@ -756,6 +756,7 @@ test_split_moves_a_playtest_checklist_item_into_a_human_check() {
   assert_not_contains "$body" "the bar fills in game"
   assert_contains "$body" "- [ ] the bar resets"
   assert_eq '["the bar resets"]' "$(jq -c '.tickets["2"].playtest' "$GRAPH")"
+  assert_eq '[]' "$(jq -c --arg h "$hc" '[.tickets[$h].acceptance[]]|map(select(.=="the bar resets"))' "$GRAPH")"
 }
 
 test_a_second_split_adds_to_the_existing_human_check() {
