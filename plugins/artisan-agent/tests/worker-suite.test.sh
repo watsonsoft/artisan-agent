@@ -262,3 +262,95 @@ test_ws_preflight_on_the_suite_host_runs_locally() {
   assert_eq 7 "$RC" "$OUT"
   assert_contains "$(jq -r .tail <<<"$OUT")" "dotnet: command not found"
 }
+
+# #479: the clone runs the project's worktree_setup before the suite, so a
+# project whose suite needs installed dependencies has them there. A failing
+# setup is reported as setup, not as a red suite; a command-not-found refusal
+# names the missing tool.
+set_setup() {
+  mkdir -p "$P/.artisan-agent"
+  printf "worktree_setup: '%s'\n" "$1" >"$P/.artisan-agent/config.yml"
+  [ -z "${2:-}" ] || printf 'worktree_setup_timeout: %s\n' "$2" >>"$P/.artisan-agent/config.yml"
+}
+
+test_ws_the_clone_runs_worktree_setup_before_the_suite() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  set_setup 'echo ready >setup-ran'
+  # the suite passes only when setup ran first, in the same clone
+  printf '#!/bin/sh\n[ -e setup-ran ] || { echo "vitest: not found"; exit 127; }\necho "3 passed, 0 failed"\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "suite needs setup"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 3 "$(jq -r .counts.passed <<<"$OUT")"
+}
+
+test_ws_on_the_suite_host_the_clone_runs_worktree_setup_too() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup 'echo ready >setup-ran'
+  printf '#!/bin/sh\n[ -e setup-ran ] || exit 127\necho "3 passed, 0 failed"\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "suite needs setup"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
+test_ws_a_failing_setup_is_a_setup_failure_not_a_red_suite() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  set_setup 'echo "npm ERR! network" >&2; exit 3'
+  ws_run
+  assert_eq 17 "$RC" "$OUT"
+  assert_eq "false setup" "$(jq -r '"\(.ran) \(.reason)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "setup"
+  assert_contains "$(jq -r .why <<<"$OUT")" "exited 3"
+  assert_contains "$(cat "$TEST_TMPDIR/suite.log")" "npm ERR! network"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran after a failed setup"
+}
+
+test_ws_a_setup_past_its_time_limit_is_a_setup_failure() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  set_setup 'sleep 30' 1
+  local t0=$SECONDS
+  ws_run
+  assert_eq 17 "$RC" "$OUT"
+  assert_eq setup "$(jq -r .reason <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "timeout after 1s"
+  [ $((SECONDS - t0)) -lt 10 ] || fail "setup was not stopped at its limit"
+}
+
+test_ws_preflight_a_failing_setup_is_reported_as_setup() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup 'echo "npm ERR! network" >&2; exit 3'
+  ws_preflight
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "false setup" "$(jq -r '"\(.ok) \(.reason)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "worktree_setup failed"
+  assert_contains "$(jq -r .tail <<<"$OUT")" "npm ERR! network"
+}
+
+test_ws_preflight_a_command_not_found_names_the_missing_tool() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  ws_preflight --command "echo 'sh: 1: vitest: not found' >&2; exit 127"
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "missing-tool" "$(jq -r .reason <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "vitest"
+  assert_contains "$(jq -r .why <<<"$OUT")" "PATH"
+  ws_preflight --command "echo 'bash: dotnet: command not found' >&2; exit 127"
+  assert_contains "$(jq -r .why <<<"$OUT")" "dotnet"
+}
+
+test_ws_preflight_a_setup_that_cannot_find_its_tool_names_it() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup 'npm ci'
+  mkdir -p "$TEST_TMPDIR/nobin"; printf '#!/bin/sh\necho "sh: 1: npm: not found" >&2; exit 127\n' >"$TEST_TMPDIR/nobin/npm"; chmod +x "$TEST_TMPDIR/nobin/npm"
+  PATH="$TEST_TMPDIR/nobin:$PATH" ws_preflight
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq setup "$(jq -r .reason <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "npm"
+  assert_contains "$(jq -r .why <<<"$OUT")" "PATH"
+}
+
+test_ws_preflight_not_found_text_in_a_suite_that_did_not_exit_127_is_no_missing_tool() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  ws_preflight --command "echo 'Error: not found' >&2; exit 1"
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "" "$(jq -r '.reason // ""' <<<"$OUT")"
+}

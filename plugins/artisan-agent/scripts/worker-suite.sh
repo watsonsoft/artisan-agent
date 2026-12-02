@@ -23,6 +23,12 @@
 #                     counts: {passed, failed}, summary, log, seconds}
 #         not run:   {where: "local", ran: false, commit, command, why,
 #                     instead: "the guard tests and the covering tests, here"}
+#         setup failed: not run, with reason: "setup" and the log, and why
+#                     "setup: `<command>` exited N: ..." (#479)
+#       The clone runs the project's worktree_setup (and its
+#       worktree_setup_timeout) before the suite, so a project whose suite
+#       needs installed dependencies has them there; a failing setup is
+#       reported as setup, never as a red suite.
 #       counts are read from the log's last "N passed" and "N failed" (null
 #       when it has none); summary is the log's last line naming either.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
@@ -41,8 +47,11 @@
 #       A suite red at once on HEAD itself (a failing first test) fails it
 #       too: every worker would hand in red there as well.
 #       Uncommitted work in D is not refused: HEAD is what is checked.
-#       Prints {where: H, ok, commit, command, seconds, why?, tail?, log}
-#       (tail: the log's last 10 lines, on a failure). Exit 0 working, 7
+#       Prints {where: H, ok, commit, command, seconds, why?, reason?, tail?, log}
+#       (tail: the log's last 10 lines, on a failure; reason: "setup" when the
+#       clone's worktree_setup failed, "missing-tool" when the log's tail has
+#       a command-not-found line, and why then names the tool and says it is
+#       not on PATH for a non-interactive ssh shell, #479). Exit 0 working, 7
 #       failed within N seconds, 17 nothing run (as run), 16 no recorded
 #       checks and no --command, 2 bad usage.
 #
@@ -66,13 +75,30 @@ fallback_host() {
   jq -r '. // ""' <<<"$h"
 }
 
+# setup_settings: the project's worktree_setup and its time limit (#479), two
+# lines (the command, empty when unset; the seconds, 900 when unset), for the
+# clone to run before the suite. Read from DIR's project config.
+setup_settings() {
+  local conf="" c="" t=""
+  conf=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" show 2>/dev/null) || conf='{}'
+  c=$(jq -r '.worktree_setup // "" | if test("^\\s*$") then "" else . end' <<<"$conf" 2>/dev/null) || c=
+  t=$(jq -r '.worktree_setup_timeout // 900' <<<"$conf" 2>/dev/null) || t=900
+  printf '%s\n%s\n' "$c" "$t"
+}
+
+# missing_tool log: the tool a command-not-found line in log's tail names
+# ("sh: 1: vitest: not found", "bash: dotnet: command not found"), or nothing.
+missing_tool() {
+  tail -10 "$1" | sed -nE 's/^.*[: ]([A-Za-z0-9._+@\/-]+): (command )?not found.*$/\1/p' | tail -1
+}
+
 # last_count word log: the number before the last "<n> <word>" in log.
 last_count() {
   grep -oE "[0-9]+ $1" "$2" 2>/dev/null | tail -1 | grep -oE '^[0-9]+' || true
 }
 
 cmd_run() {
-  local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf=""
+  local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -103,8 +129,10 @@ cmd_run() {
     why="$host did not answer ssh within 10 seconds"
   else
     started=$(date +%s)
-    remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" || rc=$?
+    { read -r setup; read -r setup_secs; } < <(setup_settings)
+    remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" || rc=$?
     case "$rc" in
+      "$REMOTE_SETUP_FAILED") why=$(grep '^setup: ' "$log" | tail -1); reason=setup ;;
       255) why="the ssh link to $host failed during the run" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;
       "$REMOTE_NO_BUNDLE") why="could not bundle $sha here" ;;
@@ -112,9 +140,10 @@ cmd_run() {
   fi
   if [ -n "$why" ]; then
     echo "worker-suite.sh: full suite not run ($why); run the guard tests and the covering tests here" >&2
-    jq -nc --arg s "$sha" --arg c "$cmd" --arg w "$why" \
+    jq -nc --arg s "$sha" --arg c "$cmd" --arg w "$why" --arg r "$reason" --arg l "$log" \
       '{where: "local", ran: false, commit: $s, command: $c, why: $w,
-        instead: "the guard tests and the covering tests, here"}'
+        instead: "the guard tests and the covering tests, here"}
+        + (if $r == "" then {} else {reason: $r, log: $l} end)'
     return 17
   fi
 
@@ -133,23 +162,11 @@ cmd_run() {
 }
 
 # preflight_command cmd seconds: cmd given seconds on the host, exiting 124
-# when it is stopped there. Under `timeout` where one works; a host without
-# (macOS has none) is timed by PREFLIGHT_TIMER in perl: cmd in a process
-# group of its own, the whole group stopped after the seconds.
-PREFLIGHT_TIMER='$n = shift; setpgrp(0, 0); $p = fork; exit 125 unless defined $p;
-if (!$p) { exec @ARGV; exit 127 }
-$SIG{ALRM} = sub { $SIG{TERM} = "IGNORE"; kill "TERM", -$$; exit 124 };
-alarm $n; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)'
-
-preflight_command() {
-  local q=""
-  q=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
-  printf "if timeout 1 true >/dev/null 2>&1; then exec timeout %s sh -c '%s'; fi\nexec perl -e '%s' %s sh -c '%s'" \
-    "$2" "$q" "$PREFLIGHT_TIMER" "$2" "$q"
-}
+# when it is stopped there (suite_timed_command, lib/remote-suite-lib.sh).
+preflight_command() { suite_timed_command "$1" "$2"; }
 
 cmd_preflight() {
-  local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" secs=10
+  local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" secs=10 setup="" setup_secs="" reason="" tool=""
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -179,7 +196,8 @@ cmd_preflight() {
   elif ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
   else
-    remote_suite "$host" "$DIR" "$sha" "$(preflight_command "$cmd" "$secs")" "$log" || rc=$?
+    { read -r setup; read -r setup_secs; } < <(setup_settings)
+    remote_suite "$host" "$DIR" "$sha" "$(preflight_command "$cmd" "$secs")" "$log" "$setup" "$setup_secs" || rc=$?
     case "$rc" in
       255) why="the ssh link to $host failed during the preflight" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;
@@ -195,10 +213,21 @@ cmd_preflight() {
       jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson n "$secs" --arg l "$log" \
         '{where: $h, ok: true, commit: $s, command: $c, seconds: $n, log: $l}' ;;
     *)
+      why="the suite failed within $secs seconds on $host (exit $rc): its build or setup is broken there, or the checkout is red at once"
+      if [ "$rc" -eq "$REMOTE_SETUP_FAILED" ]; then
+        reason=setup
+        why="the project's worktree_setup failed on $host, so no suite could run there: $(grep '^setup: ' "$log" | tail -1)"
+        tool=$(missing_tool "$log") || tool=
+        [ -z "$tool" ] || why="$why ($tool is not on PATH there for a non-interactive ssh shell)"
+      elif [ "$rc" -eq 127 ] && tool=$(missing_tool "$log") && [ -n "$tool" ]; then
+        reason=missing-tool
+        why="$tool is not on PATH on $host for a non-interactive ssh shell (exit $rc): install it there, or put it on the PATH before the interactive guard in the host's .bashrc"
+      fi
       jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson n "$secs" --arg l "$log" \
-        --arg w "the suite failed within $secs seconds on $host (exit $rc): its build or setup is broken there, or the checkout is red at once" \
+        --arg w "$why" --arg r "$reason" \
         --rawfile t <(tail -10 "$log") \
-        '{where: $h, ok: false, commit: $s, command: $c, seconds: $n, why: $w, tail: $t, log: $l}'
+        '{where: $h, ok: false, commit: $s, command: $c, seconds: $n, why: $w, tail: $t, log: $l}
+          + (if $r == "" then {} else {reason: $r} end)'
       return 7 ;;
   esac
 }

@@ -12,17 +12,56 @@
 #   remote_host_up HOST
 #       HOST answers ssh within 10 seconds, or is this machine (no ssh then).
 #       Fails for an empty HOST.
-#   remote_suite HOST DIR SHA CMD LOG
+#   remote_suite HOST DIR SHA CMD LOG [SETUP [SECS]]
 #       runs CMD (sh -c) on HOST in a clone of SHA from the repo at DIR,
-#       output to LOG. On this machine (suite_host_is_local) the clone is made
-#       here, with no ssh and no bundle. Returns CMD's exit status, REMOTE_NO_CHECKOUT when the
-#       clone could not be made there, 255 when the ssh link failed, or
+#       output to LOG. SETUP, when given, is the project's worktree_setup
+#       (#479): it runs first in the clone for at most SECS seconds (default
+#       900), its output into LOG; a failure stops there with
+#       REMOTE_SETUP_FAILED and a line "setup: `SETUP` exited N" (or
+#       "setup: timeout after Ns: ...") ending LOG. The
+#       clone has no main checkout, so ARTISAN_MAIN is DIR on this machine
+#       and unset on another one. On this machine (suite_host_is_local) the
+#       clone is made here, with no ssh and no bundle. Returns CMD's exit
+#       status, REMOTE_SETUP_FAILED when SETUP failed, REMOTE_NO_CHECKOUT when
+#       the clone could not be made there, 255 when the ssh link failed, or
 #       REMOTE_NO_BUNDLE when the bundle could not be made here (before ssh).
 #
 # Portable to bash 3.2 (macOS) and Linux.
 
 REMOTE_NO_CHECKOUT=86
 REMOTE_NO_BUNDLE=87
+REMOTE_SETUP_FAILED=88
+
+# SUITE_TIMER: perl that runs its command (after the seconds) in a process
+# group of its own and stops the whole group when the seconds are up (exit
+# 124). For a host without `timeout` (macOS has none).
+SUITE_TIMER='$n = shift; setpgrp(0, 0); $p = fork; exit 125 unless defined $p;
+if (!$p) { exec @ARGV; exit 127 }
+$SIG{ALRM} = sub { $SIG{TERM} = "IGNORE"; kill "TERM", -$$; exit 124 };
+alarm $n; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)'
+
+# suite_timed_command CMD SECONDS: shell text that runs CMD (sh -c) for at
+# most SECONDS, exiting 124 when it is stopped.
+suite_timed_command() {
+  local q=""
+  q=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+  printf "if timeout 1 true >/dev/null 2>&1; then timeout %s sh -c '%s'; else perl -e '%s' %s sh -c '%s'; fi" \
+    "$2" "$q" "$SUITE_TIMER" "$2" "$q"
+}
+
+# suite_clone_script CMD SETUP SECS: the shell text run inside the clone:
+# SETUP (if any) under its limit, then CMD.
+suite_clone_script() {
+  local cmd="$1" setup="$2" secs="${3:-900}" q=""
+  case "$secs" in ''|*[!0-9]*|0) secs=900 ;; esac
+  if [ -n "$setup" ]; then
+    q=$(printf '%s' "$setup" | sed "s/'/'\\\\''/g")
+    printf "S='%s'\n" "$q"
+    printf '%s || { rc=$?; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
+      "$(suite_timed_command "$setup" "$secs")" "$secs" "$REMOTE_SETUP_FAILED"
+  fi
+  printf '%s\n' "$cmd"
+}
 
 suite_host_is_local() {
   local host="$1" n=""
@@ -33,9 +72,10 @@ suite_host_is_local() {
   return 1
 }
 
-# local_suite DIR SHA CMD LOG: remote_suite's clone-run-remove, on this machine.
+# local_suite DIR SHA CMD LOG [SETUP [SECS]]: remote_suite's clone-run-remove,
+# on this machine.
 local_suite() {
-  local dir="$1" sha="$2" cmd="$3" log="$4" rc=0 d="" ref=
+  local dir="$1" sha="$2" cmd="$3" log="$4" setup="${5:-}" secs="${6:-}" rc=0 d="" ref=
   ref="refs/artisan-gate/$sha"
   d=$(mktemp -d "${TMPDIR:-/tmp}/artisan-gate.XXXXXX") || return "$REMOTE_NO_CHECKOUT"
   git -C "$dir" update-ref "$ref" "$sha"
@@ -43,7 +83,7 @@ local_suite() {
     git -C "$dir" update-ref -d "$ref"; rm -rf "$d"; return "$REMOTE_NO_CHECKOUT"
   fi
   git -C "$dir" update-ref -d "$ref"
-  (cd "$d/w" && sh -c "$cmd") >"$log" 2>&1 || rc=$?
+  (cd "$d/w" && ARTISAN_MAIN="$dir" sh -c "$(suite_clone_script "$cmd" "$setup" "$secs")") >"$log" 2>&1 || rc=$?
   rm -rf "$d"
   return "$rc"
 }
@@ -55,15 +95,15 @@ remote_host_up() {
 }
 
 remote_suite() {
-  local host="$1" dir="$2" sha="$3" cmd="$4" log="$5"
-  if suite_host_is_local "$host"; then local_suite "$dir" "$sha" "$cmd" "$log"; return; fi
+  local host="$1" dir="$2" sha="$3" cmd="$4" log="$5" setup="${6:-}" secs="${7:-}"
+  if suite_host_is_local "$host"; then local_suite "$dir" "$sha" "$cmd" "$log" "$setup" "$secs"; return; fi
   local ref="refs/artisan-gate/$sha" bundle="" rc=0 q=""
   bundle=$(mktemp "${TMPDIR:-/tmp}/artisan-gate.XXXXXX")
   git -C "$dir" update-ref "$ref" "$sha"
   git -C "$dir" bundle create -q "$bundle" "$ref" >/dev/null 2>&1 || rc=$REMOTE_NO_BUNDLE
   git -C "$dir" update-ref -d "$ref"
   if [ "$rc" -ne 0 ]; then rm -f "$bundle"; return "$rc"; fi
-  q=$(printf '%s' "$cmd" | sed "s/'/'\\\\''/g")
+  q=$(printf '%s' "$(suite_clone_script "$cmd" "$setup" "$secs")" | sed "s/'/'\\\\''/g")
   ssh -o ConnectTimeout=10 -o BatchMode=yes "$host" "d=\$(mktemp -d) && cat >\"\$d/gate.bundle\" && git init -q \"\$d/w\" && cd \"\$d/w\" \
     && git fetch -q \"\$d/gate.bundle\" $ref && git checkout -q --detach $sha || { rm -rf \"\$d\"; exit $REMOTE_NO_CHECKOUT; }
     sh -c '$q'; rc=\$?; cd /; rm -rf \"\$d\"; exit \$rc" \
