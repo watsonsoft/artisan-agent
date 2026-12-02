@@ -122,6 +122,11 @@
 #                  minutes_per_merge, from_runs, note?}, the expected CI
 #                  minutes per merge from the gate workflow's recent runs
 #                  (merge-gate.sh minutes). Absent on a local machine.
+#   local_gate_skipped_checks  [{command, runs_locally}]: on a local merge gate,
+#                  the recorded checks marked runs_locally: never, which no
+#                  step of the run executes (#462); shown under "Needs your
+#                  attention" with the mode's source; never blocks approval.
+#                  [] on a CI gate or with no recorded checks.
 #
 # Estimates, in estimated dollars:
 #   history   when past merged tickets on the same model have logged costs
@@ -317,6 +322,11 @@ cmd_build() {
   gate=$(jq -r .mode <<<"$how")
   # Which mode and who chose it (#343): the project's config or the machine.
   out=$(printf '%s' "$out" | jq --argjson h "$how" '.merge_gate_mode = {mode: $h.mode, setting: $h.setting, source: $h.source}')
+  # A local gate runs no check marked runs_locally: never, so nothing in the
+  # run proves those (#462). A warning, never a refusal; [] on a CI gate.
+  out=$(printf '%s' "$out" | jq --argjson c "$checks" '.local_gate_skipped_checks =
+    (if .merge_gate_mode.mode == "local" and $c.recorded
+     then [$c.checks[] | select(.runs_locally == "never") | {command, runs_locally}] else [] end)')
   if [ "$gate" = ci ]; then
     wf=$(printf '%s' "$out" | jq -r '.config.ci_gate.workflow // empty')
     mins='{"runs": 0, "minutes": null}'
@@ -578,7 +588,7 @@ cmd_render() {
         (if .delay_minutes > 0 then "Building this by hand delays the run\(if .on_critical_path then " (it is on the critical path)" else " (its hands-on time exceeds its slack)" end): the run finishes about \(.delay_minutes) minutes later, and \(.dependents | map(ticket(.)) | join(", ") | if . == "" then "nothing" else . end) waits for it. Confirm the delay, or choose a ticket off the critical path." else "\(if .on_critical_path then "On the critical path, but no delay is expected" else "Off the critical path" end): the run is not delayed. It is held without dispatch, built in its own worktree, and goes through the same verifier, suite and merge as a worker'"'"'s ticket." end),
         "" end),
       ( if (($p.human_check_flags // []) + ($p.open_decision_flags // [])) == [] and $p.worktree_setup_warning == null
-              and ($p.shared_folder_warnings // []) == [] then empty
+              and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] then empty
         else "### Needs your attention" end ),
       ( ($p.open_decision_flags // []) | if length == 0 then empty else
         "| Ticket | Open decision | Harm | Recommendation |",
@@ -678,6 +688,13 @@ cmd_render() {
           elif (.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \(.setting)`)"
           else "the default (`auto`: local on macOS, CI on Linux)" end).",
         "" end ),
+      ( ($p.local_gate_skipped_checks // []) | if length == 0 then empty else
+        ( .[] | "**The merge gate runs locally, so it skips `\(.command)` (`runs_locally: \(.runs_locally)`).** Nothing in this run will run that check, so a break it would catch reaches the slice gate. The mode comes from \(
+          if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"
+          elif ($p.merge_gate_mode.source | endswith("/config.yml")) then "the project config (`merge_gate: \($p.merge_gate_mode.setting)` in `.artisan-agent/config.yml`)"
+          elif ($p.merge_gate_mode.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \($p.merge_gate_mode.setting)`)"
+          else "the default (`auto`: local on macOS, CI on Linux)" end). Set `merge_gate: ci` there to run it on CI. A warning only: it does not block approval.",
+          "" ) end ),
       ( $p.merge_gate // null | if . == null or .mode != "ci" then empty else
         "### Merge gate: on CI",
         (if .workflow == null then

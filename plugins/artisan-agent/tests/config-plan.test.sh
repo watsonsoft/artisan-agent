@@ -864,6 +864,32 @@ test_config_knows_merge_gate_and_its_default_is_empty() {
   assert_eq '"local"' "$(cd "$PROJECT" && config get merge_gate)"
 }
 
+test_a_local_merge_gate_warns_of_checks_that_never_run_locally() {
+  make_project
+  cat >"$PROJECT/CODING_STANDARDS.md" <<'MD'
+# Coding standards
+
+## Checks
+
+- `sh test.sh`: proven to fail on 2026-11-01, breaking: flipped an assertion
+- `sh e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (runs_locally: never)
+MD
+  write_draft "$TEST_TMPDIR/draft.json"
+  set_host_gate local
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '["sh e2e.sh"]' "$(jq -c '[.local_gate_skipped_checks[].command]' "$TEST_TMPDIR/plan.json")"
+  local view=
+  view=$(plan render "$TEST_TMPDIR/plan.json")
+  assert_contains "$view" "sh e2e.sh"
+  assert_contains "$view" "runs_locally: never"
+  assert_contains "$view" "this machine's host.json"
+  # On a CI gate those checks run, so there is nothing to warn of.
+  set_host_gate ci
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[]' "$(jq -c '.local_gate_skipped_checks' "$TEST_TMPDIR/plan.json")"
+  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "runs_locally: never"
+}
+
 test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {
   make_project
   write_draft "$TEST_TMPDIR/draft.json"
