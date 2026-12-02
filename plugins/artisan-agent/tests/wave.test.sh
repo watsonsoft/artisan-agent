@@ -278,6 +278,29 @@ test_the_worker_brief_allows_only_worker_ci_to_push() {
   assert_contains "$brief" "Make no other push"
 }
 
+# #476: a project with a runs_locally: never check gets that check named in the brief.
+test_the_worker_brief_names_a_check_that_never_runs_locally() {
+  setup_wave
+  cat >"$PROJECT/CODING_STANDARDS.md" <<'MD'
+# Coding standards
+
+## Checks
+
+- `./unit.sh`: proven to fail on 2026-11-01, breaking: flipped an assertion
+- `./e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (runs_locally: never)
+MD
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "checks"
+  export ARTISAN_MERGE_GATE=ci ARTISAN_HOST_OS=linux
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local brief=
+  brief=$(cat "$RUN_DIR/prompts/1.1.md")
+  assert_contains "$brief" "worker-ci.sh run"
+  assert_contains "$brief" "  - ./e2e.sh"
+  assert_not_contains "$brief" "  - ./unit.sh"
+}
+
 test_a_one_ticket_run_ends_merged_green_and_closed() {
   setup_wave
   start_and_launch
