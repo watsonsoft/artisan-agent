@@ -1258,9 +1258,16 @@ You are the worker for ticket $t, attempt $n, in run $RUN_ID.
 - Expected output: $expected
 - Plugin version this wave: $plugin_version. Guardrails in force for this wave, with their versions: run $SCRIPT_DIR/guardrails.sh resolve --run-dir $RUN_DIR --ticket $t (an area-scoped guardrail is listed only if this ticket touches its area; plugin version and source commits are in the state file's latest wave). Follow them; product beats team beats individual.
 - Write the evidence record to the result file named below, as in $PLUGIN_DIR/references/evidence-record.md.
-- Do not close the ticket, edit the tracker, merge or push. Do not use git stash; commit instead.
+- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when the recorded checks include one with runs_locally: never (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/$t branch and waits for the gate workflow. Make no other push.
 - Dependencies (such as node_modules) are installed by the project's worktree_setup before you start. If a tool is "not found" or a module is missing, that is a setup failure, not a code failure: say so in your notes and don't change the code to work around it.
 EOF
+  # The checks this machine leaves to CI on the branch (runs_locally: never, or mac off macOS):
+  # the brief names each and requires worker-ci.sh for them (#476).
+  local ci_checks=
+  ci_checks=$( (cd "$MAIN" && "$SCRIPT_DIR/checks.sh" ci-only) 2>/dev/null | sed 's/^/  - /') || ci_checks=
+  if [ -n "$ci_checks" ]; then
+    printf -- '- These recorded checks never run on your machine, so you must run worker-ci.sh run for them once everything is committed (the only push you may make), and hand in a green run in ci_runs:\n%s\n' "$ci_checks" >>"$prompt"
+  fi
   # The machine the worker is on, and how its full suite reaches the suite host (#438).
   local me= suite_host=
   me=$(hostname -s 2>/dev/null || hostname)
