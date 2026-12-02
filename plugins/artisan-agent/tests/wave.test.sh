@@ -1107,6 +1107,46 @@ test_wait_returns_once_the_orchestrator_has_ended() {
   [ -f "$ORCH_EXIT" ] || fail "wait returned before the orchestrator ended"
 }
 
+# #447: a red merge gate wakes the waiter while the orchestrator still runs,
+# naming the ticket and the failing test.
+test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1
+  start_and_launch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60 >"$TEST_TMPDIR/wait.out" &
+  local waiter=$!
+  wait_for "$RUN_DIR/waiter.pid" 10
+  jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-red", ticket: "1",
+      tests: "merge-gate: test_a_red_one", next: "queued for attempt 2 with the failing tests in its notes"}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local i=0
+  while kill -0 "$waiter" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+  ! kill -0 "$waiter" 2>/dev/null || fail "wait did not return at the red gate"
+  wait "$waiter" || fail "the waiter failed"
+  assert_contains "$(cat "$TEST_TMPDIR/wait.out")" "red merge gate: #1"
+  assert_contains "$(cat "$TEST_TMPDIR/wait.out")" "test_a_red_one"
+  assert_contains "$(cat "$TEST_TMPDIR/wait.out")" "queued for attempt 2"
+}
+
+# #447: an unreadable gate and a parked one wake the waiter too, and a gate
+# reported once is not reported again by the next waiter.
+test_wait_reports_unreadable_and_parked_gates_once() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1
+  start_and_launch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
+  jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-unnamed", ticket: "1",
+        run_id: 7, url: "https://ci/7", next: "blocked, with an exception decision"},
+      {seq: ((.events | length) + 2), at: 1, event: "parked", reason: "base", ticket: "1",
+        detail: "the base is red: test_base"}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local out=""
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)
+  assert_contains "$out" "unreadable merge gate: #1: no failing test named (run 7, https://ci/7); blocked"
+  assert_contains "$out" "parked merge gate (base): #1: the base is red: test_base"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.
 test_launch_names_the_wait_and_status_says_when_no_waiter_runs() {
   setup_wave

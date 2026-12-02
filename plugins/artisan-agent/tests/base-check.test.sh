@@ -324,3 +324,29 @@ test_bc_a_resumed_gate_whose_rerun_failed_checks_the_base_without_a_second_rerun
   assert_eq "new success" "$(jq -r '"\(.base_check.verdict) \(.base_check.base.conclusion)"' <<<"$RESUMED")"
   assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run rerun"
 }
+
+test_bc_a_red_gate_records_a_gate_red_event_naming_ticket_and_tests() {
+  setup_ci
+  verified_ticket
+  red_base
+  grep '^e2e' "$TESTS_DIR/fixtures/ci-logs/failed.log" >"$FAKE_GH_DIR/ci-log-failed-9002"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "gate-red")] | length')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "gate-red")][0].ticket')"
+  assert_contains "$(state_get '[.events[] | select(.event == "gate-red")][0].tests')" "test_mg_a_red_ci_run_requeues_the_ticket"
+  assert_contains "$(state_get '[.events[] | select(.event == "gate-red")][0].next')" "queued for attempt 2"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "gate-unnamed")] | length')"
+}
+
+test_bc_a_red_gate_that_cannot_name_tests_records_its_own_event_shown_in_status() {
+  setup_ci
+  verified_ticket
+  red_base
+  printf '' >"$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "gate-unnamed")] | length')"
+  assert_contains "$(state_get '[.events[] | select(.event == "gate-unnamed")][0].url')" "actions/runs/9001"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "unreadable merge gate: #1"
+}
