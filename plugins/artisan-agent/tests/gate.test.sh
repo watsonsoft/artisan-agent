@@ -322,6 +322,41 @@ test_change_on_a_card_creates_a_rework_ticket_in_the_run() {
   assert_eq "change keep approve" "$(state_get '[.review_gates[0].decisions[].outcome] | join(" ")')"
 }
 
+# #469: a card whose fix is added to a rework already queued is recorded as
+# changed, naming that rework, and its criterion goes onto the rework's body.
+test_bundling_a_card_into_a_queued_rework_records_it_as_changed_naming_the_rework() {
+  setup_gate
+  merged_with_evidence 1
+  local num= rw=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  rw=$("$G" change "$RUN_DIR" "$num" 1 "Name it greeting.txt")
+  assert_eq "$rw" "$("$G" bundle "$RUN_DIR" "$num" 2 "$rw" "JSON, one key per line" --why "Same pass")"
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")" "- [ ] JSON, one key per line, replacing: Plain text"
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")" "- [ ] Name it greeting.txt, replacing: t1.txt"
+  assert_eq "change $rw JSON, one key per line Plain text true" \
+    "$(state_get '.review_gates[0].decisions[] | select(.card == 2) | "\(.outcome) \(.rework) \(.choice) \(.original.choice) \(.bundled)"')"
+  assert_eq "1 2" "$(state_get '[.review_gates[0].reworks[] | select(.ticket == "'"$rw"'") | .card] | join(" ")')"
+  assert_eq rework "$(state_get '.events[-1].event')"
+  # The rework ticket is the one that already existed: no second one.
+  assert_eq "$rw" "$(state_get '.plan.scope | map(select(. != "1" and . != "2" and . != "3" and . != "4")) | join(" ")')"
+  # A card is decided once, and approving keeps none of the changed ones.
+  assert_status 6 "$G" bundle "$RUN_DIR" "$num" 2 "$rw" "Again"
+  "$G" approve "$RUN_DIR" "$num" >/dev/null
+  assert_eq "change change approve" "$(state_get '[.review_gates[0].decisions[].outcome] | join(" ")')"
+}
+
+test_a_card_can_only_be_bundled_into_a_rework_that_is_still_queued() {
+  setup_gate
+  merged_with_evidence 1
+  local num= rw=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  assert_status 6 "$G" bundle "$RUN_DIR" "$num" 2 3 "Anything"   # #3 is no rework
+  rw=$("$G" change "$RUN_DIR" "$num" 1 "Name it greeting.txt")
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets[$r].status = "merged"' --arg r "$rw"
+  assert_status 6 "$G" bundle "$RUN_DIR" "$num" 2 "$rw" "Too late"
+  assert_eq "change" "$(state_get '[.review_gates[0].decisions[].outcome] | join(" ")')"
+}
+
 test_make_it_a_guardrail_keeps_the_card_and_notes_a_lesson() {
   setup_gate
   merged_with_evidence 1

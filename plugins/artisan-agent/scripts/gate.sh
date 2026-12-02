@@ -46,6 +46,11 @@
 #       --bug: the Artisan found a bug in the card's ticket; a bug-found
 #       event (tighten evidence in its areas) is logged in the same write.
 #       Prints the rework ticket's number.
+#   gate.sh bundle <run-dir> <issue> <card> <rework> <choice> [--why W] [--by NAME]
+#       "change" on one card by adding its fix to a rework already queued in
+#       this run (#469): the criterion is appended to that ticket, the card
+#       is recorded as changed naming the rework, and no new ticket opens.
+#       Refused (6) unless <rework> is a queued rework of the run. Prints it.
 #   gate.sh bug <run-dir> <ticket> --gate <gate-id> [--why W] [--by NAME]
 #       a bug the Artisan found in a ticket at a gate with no card to change
 #       for it (the end gate "end", an urgent one "urgent-<t>"): logs
@@ -481,6 +486,15 @@ ACTION_FILTER='
               then .changed = true else . end)
           | decision_events($a)
           | event({event: "rework", ticket: $r, from: $f, gate: $a.gate, card: $a.decisions[0].card}; $now)
+        elif $a.type == "bundle" then
+          # A fix added to a rework already in the run (#469): the card is changed,
+          # naming that rework, and no new ticket opens.
+          ($a.rework.number | tostring) as $r | ($a.rework.from | tostring) as $f
+          | .review_gates[$i].reworks += [{card: $a.decisions[0].card, ticket: $r}]
+          | .decisions |= map(if .kind == "review-gate" and .gate == $a.gate and .status == "decided"
+              then .changed = true else . end)
+          | decision_events($a)
+          | event({event: "rework", ticket: $r, from: $f, gate: $a.gate, card: $a.decisions[0].card, bundled: true}; $now)
         elif $a.type == "approve" then
           .review_gates[$i].status = "approved" | .review_gates[$i].approved_at = $now
           | .decisions |= map(if .kind == "review-gate" and .gate == $a.gate and .status == "waiting"
@@ -609,6 +623,34 @@ At the slice gate the Artisan changed a decision #\(.ticket) made alone.
     '{key: $key, type: "change", gate: $g, by: $by, decisions: [$d], rework: {number: $r, from: $from, title: $title}}' >"$f"
   record "$f"
   echo "$num"
+}
+
+cmd_bundle() {
+  [ $# -ge 5 ] || usage
+  open_run "$1"
+  local issue="$2" n="$3" r="$4" choice="$5" card= repo= dec= t= f= body=
+  shift 5
+  parse_opts "$@"
+  open_gate "$issue"
+  card=$(card_json "$n")
+  repo=$(run_repo)
+  t=$(jq -r .ticket <<<"$card")
+  # Only a rework this run opened and has not handed to a worker yet takes it.
+  [ "$(jq -r --arg r "$r" '.tickets[$r].status // ""' "$FILE")" = queued ] \
+    && [ -n "$(jq -r --arg r "$r" '.plan.tickets[$r].rework_of // empty' "$FILE")" ] \
+    || state_die 6 "gate.sh: #$r is not a queued rework in this run"
+  body=$(gh issue view "$r" -R "$repo" --json body --jq .body) || die "could not read #$r"
+  printf '%s\n- [ ] %s, replacing: %s\n' "$body" "$choice" "$(jq -r '.choice // "the earlier choice"' <<<"$card")" \
+    | gh issue edit "$r" -R "$repo" --body-file - >/dev/null || die "could not add the criterion to #$r"
+  dec=$(decision_from "$card" change "$choice" | jq -c --argjson r "$r" '. + {rework: ($r | tostring), bundled: true}')
+  gh issue comment "$issue" -R "$repo" --body "Card $n changed by $BY: \"$choice\". Added to rework ticket #$r." >/dev/null \
+    || echo "gate.sh: could not comment on #$issue" >&2
+  f=$(new_action "$(jq -r .id <<<"$GATE")")
+  jq -n --arg key "$(basename "$f" .json)" --arg g "$(jq -r .id <<<"$GATE")" --argjson d "$dec" --arg by "$BY" \
+    --argjson r "$r" --arg from "$t" \
+    '{key: $key, type: "bundle", gate: $g, by: $by, decisions: [$d], rework: {number: $r, from: $from}}' >"$f"
+  record "$f"
+  echo "$r"
 }
 
 cmd_guardrail() {
@@ -1017,6 +1059,7 @@ case "$cmd" in
   chat) cmd_chat "$@" ;;
   packet) cmd_packet "$@" ;;
   change) cmd_change "$@" ;;
+  bundle) cmd_bundle "$@" ;;
   guardrail) cmd_guardrail "$@" ;;
   approve) cmd_approve "$@" ;;
   bug) cmd_bug "$@" ;;
