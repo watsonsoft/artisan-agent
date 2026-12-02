@@ -174,11 +174,19 @@ nothing_created() {
   [ ! -e "$P/.artisan-agent/designs/faster-checkout" ] || fail "a before folder was left"
 }
 
-test_no_recorded_capture_command_exits_16_and_creates_nothing() {
+test_no_recorded_capture_command_starts_a_pre_code_design() {
   seed
   printf 'max_agents: 2\n' >.artisan-agent/config.yml
-  assert_status 16 start_checkout
-  nothing_created
+  git commit -q -am noconfig
+  git checkout -q main && git merge -q --ff-only work && git checkout -q work
+  local out=
+  out=$(start_checkout)
+  assert_contains "$out" "no before: pre-code"
+  assert_contains "$(issue 1 | jq -r .body)" "- **Before screenshots:** no before: pre-code"
+  assert_eq "$(git rev-parse main)" "$(git rev-parse feature/faster-checkout)"
+  assert_eq "$(git rev-parse main)" "$(git rev-parse prototype/faster-checkout)"
+  [ ! -e "$P/.artisan-agent/designs/faster-checkout/before" ] || fail "a before folder was made"
+  assert_contains "$("$DESIGN" resume 1)" "before screenshots: no before: pre-code"
 }
 
 test_a_step_name_that_is_not_a_file_name_is_refused_before_capturing() {
@@ -753,4 +761,63 @@ test_the_skill_says_the_end_gate_retires_designs() {
   s=$(cat "$PLUGIN_ROOT/skills/design/SKILL.md")
   assert_contains "$s" "design.sh retire"
   assert_not_contains "$s" "Not built yet"
+}
+
+# #450: a product with no app: start records "no before: pre-code"; a step's
+# screenshot comes from an image file exported from a design tool, with a link.
+pre_code() {
+  seed
+  printf 'max_agents: 2\n' >.artisan-agent/config.yml
+  git commit -q -am noconfig
+  git checkout -q main && git merge -q --ff-only work && git checkout -q work
+  start_checkout >/dev/null
+}
+shot() { "$DESIGN" screenshot --design faster-checkout "$@"; }
+
+test_a_step_screenshot_comes_from_an_image_file_with_a_tool_link() {
+  pre_code
+  printf 'exported cart\n' >"$TEST_TMPDIR/cart-export.png"
+  printf 'exported pay\n' >"$TEST_TMPDIR/pay-export.jpg"
+  shot --step cart --image "$TEST_TMPDIR/cart-export.png" --tool-link https://canvas.example/c/1 >/dev/null
+  shot --step pay --image "$TEST_TMPDIR/pay-export.jpg" >/dev/null
+  assert_eq "exported cart" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.png)"
+  assert_eq "$(git rev-parse main)" "$(git rev-parse feature/faster-checkout~2)"
+  approve >/dev/null
+  local c=
+  c=$(comments)
+  assert_contains "$c" "\`cart\`: \`docs/journeys/screenshots/cart.png\` on \`feature/faster-checkout\` (tool: https://canvas.example/c/1)"
+  assert_contains "$c" "\`pay\`: \`docs/journeys/screenshots/pay.jpg\`"
+}
+
+test_a_screenshot_with_a_missing_image_or_bad_step_is_refused() {
+  pre_code
+  assert_status 1 shot --step cart --image "$TEST_TMPDIR/nope.png"
+  printf 'x\n' >"$TEST_TMPDIR/a.png"
+  assert_status 2 shot --step ../x --image "$TEST_TMPDIR/a.png"
+  assert_status 1 "$DESIGN" screenshot --design nodesign --step cart --image "$TEST_TMPDIR/a.png"
+}
+
+test_journey_and_approve_work_after_a_start_that_captured_nothing() {
+  pre_code
+  journey >/dev/null
+  add_screenshots cart pay
+  approve >/dev/null
+  assert_contains "$(comments)" "Design package: approved"
+  assert_contains "$(comments)" "docs/journeys/buy-a-ticket.md"
+}
+
+test_the_skill_describes_the_pre_code_path() {
+  grep -q "no before: pre-code" "$PLUGIN_ROOT/skills/design/SKILL.md" || fail "skill lacks pre-code path"
+  grep -q "design.sh screenshot" "$PLUGIN_ROOT/skills/design/SKILL.md" || fail "skill lacks screenshot"
+}
+
+test_a_screenshot_replaces_only_its_own_step_and_not_a_step_named_with_a_dot() {
+  pre_code
+  printf 'a\n' >"$TEST_TMPDIR/a.png"; printf 'b\n' >"$TEST_TMPDIR/b.jpg"; printf 'c\n' >"$TEST_TMPDIR/c.png"
+  shot --step cart.v2 --image "$TEST_TMPDIR/a.png" >/dev/null
+  shot --step cart --image "$TEST_TMPDIR/b.jpg" >/dev/null
+  shot --step cart --image "$TEST_TMPDIR/c.png" >/dev/null
+  assert_eq "a" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.v2.png)"
+  assert_eq "c" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.png)"
+  assert_status 128 git cat-file -e feature/faster-checkout:docs/journeys/screenshots/cart.jpg
 }

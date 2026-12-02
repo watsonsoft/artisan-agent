@@ -56,6 +56,7 @@ git add -A && git commit -q --allow-empty -m "worker"
 jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit: $c,
   acceptance: [{criterion: "it works", met: true, evidence: {tests: ["check.sh"]}}],
   tests: {suite_passed: true}, unsure: [], decisions: [], review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 EOF
   "$W" start "$RUN_DIR" >/dev/null
   CHAT=$(start_worker)

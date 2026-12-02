@@ -15,6 +15,7 @@ Skills cite this file rather than copying it: "write the evidence record as in `
 | `branch` | yes | The worker's branch |
 | `commit` | yes | The branch tip the record describes; `null` only if nothing was committed |
 | `base` | yes | The commit the branch started from |
+| `integration_merge` | yes | The integration commit the worker merged into its branch before hand-in (#269): `{"branch": "run/p12-1114", "commit": "<sha>"}`, the integration branch's tip at that merge, with `tests`, `checks` and `ci_runs` rerun after it; `null` when the integration branch had not moved since `base`. The verifier compares it (or `base`, when null) with the integration tip it saw as it started, and the evidence contract's `integration` says whether it was current and, when not, how many commits behind (a note, not a failed criterion) |
 | `acceptance` | yes | One entry per acceptance criterion, in the ticket's order (below) |
 | `tests` | yes | `{"suite_passed": true, "files": ["tests/test_export.py"], "full_suite": {…}, "command": "...", "summary": "..."}`: the test files the worker ran (`tests.files`, non-empty: the ones covering its change), whether they passed (`suite_passed`, kept under that name for the readers of the state file), the command and its result line, and `full_suite`: what ran before hand-in beyond those files, `${CLAUDE_PLUGIN_ROOT}/scripts/worker-suite.sh run`'s output as it is (#406). On the home PC it is `{"where": "home-wsl", "ran": true, "commit": "<sha>", "command": "python3 -m unittest", "passed": true, "counts": {"passed": 212, "failed": 0}, "summary": "212 passed, 0 failed", "log": "/tmp/artisan-worker-suite.Ab12Cd", "seconds": 95}`: the full suite on the worker's commit and its pass and fail counts. When the PC didn't answer it is `{"where": "local", "ran": false, "commit", "command", "why", "instead": "the guard tests and the covering tests, here"}`: nothing more than `tests.files` ran. A record with `status: "complete"` never has a full suite that ran and failed (`ran: true, passed: false`): the worker fixes it first, or finishes `failed`. The merge gate (`wave.sh merge` / `wave.sh resolved`) still runs the suite after the merge; its record is the ticket's `suite` in the state file (`references/checks.md`, "The merge gate on CI"). `tests.files` includes the project's guard tests (the ones that check the whole tree, such as `tests/run.sh --guard` runs), and `tests.not_run` (`[{"test", "why"}]`) lists any test the worker could not run and why. A verifier reads `tests.files` and `tests.full_suite` to know what was and wasn't checked. Add a `<check>_passed` boolean per other check (`typecheck_passed`, `lint_passed`) the project has |
 | `checks` | yes | The output of `${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh run`, as it is: `{"recorded": true, "results": [{"command", "passed", "exit_code", "result"}], "not_run": [...]}` with the project's recorded checks, exactly those; with none recorded, `{"recorded": false, "fallback": "no recorded checks (<reason>): found <commands>", "results": [...]}`. See `${CLAUDE_PLUGIN_ROOT}/references/checks.md` |
@@ -22,6 +23,8 @@ Skills cite this file rather than copying it: "write the evidence record as in `
 | `unsure` | yes | What the worker was unsure of, one sentence each; `[]` if nothing |
 | `decisions` | yes | The notable decisions the worker made alone, each a decision card (below); `[]` if none |
 | `review` | yes | `{"ran": true, "remarks": [...]}`, every `mattpocock-skills:code-review` remark with what was done about it (below) |
+| `plugin_version` | yes | The version of the plugin whose scripts and skills the worker ran, as `plugin.json` says (the version directory in `${CLAUDE_PLUGIN_ROOT}`'s path): `"0.15.0"`. The verifier fails the attempt when it isn't the plugin version of the run's wave, naming both (`evidence-contract.md`, "Process checks") |
+| `skills` | yes | The skills the worker invoked through the Skill tool, by full name: `["mattpocock-skills:tdd", "mattpocock-skills:code-review"]`. The verifier fails the attempt when `mattpocock-skills:tdd` or `mattpocock-skills:code-review` is missing. List only skills you called; naming one you didn't is a false record |
 | `findings` | yes | Work found outside the ticket: `{"title", "why", "blocks": [ticket ids]}`; `[]` if none |
 | `environment` | no | On a `failed` record only: `{"why": "what is broken"}` when the attempt stopped on the machine it depends on, not its code (#423): the suite host's build fails before any test runs (a tool not on PATH for a non-interactive ssh shell, a dependency missing there). The sweep parks the ticket `blocked` with an exception decision (reason `environment`) instead of queuing another attempt, and counts none; the Artisan fixes the host and retries it. Never for a failure your change causes or could fix |
 | `unmeetable` | no | Criteria no worker could meet in this environment, whatever it did (#186): `[{"criterion": "verbatim", "why": "what stands in the way"}]`, each also `"met": false` in `acceptance`. Only for real impossibility (recorded fixtures that don't exist yet, outside access the run doesn't have), never for running out of time or a criterion that is hard. The verifier says whether it agrees; if it does, `verify.sh judge` sends the ticket to an exception gate (`${CLAUDE_PLUGIN_ROOT}/references/gate-actions.md`, "A criterion no worker can meet") instead of another attempt; if not, the attempt fails as usual and the retry is told why. Leave it out when there are none |
@@ -93,6 +96,7 @@ For a worker's decision, `by` is `worker <ticket>`. `job` is the job the decisio
   "branch": "agent/07",
   "commit": "a1b2c3d",
   "base": "9f8e7d6",
+  "integration_merge": { "branch": "run/p12-1114", "commit": "3c4d5e6" },
   "acceptance": [
     {
       "criterion": "Invoices export as CSV with a header row",
@@ -130,6 +134,8 @@ For a worker's decision, `by` is `worker <ticket>`. `job` is the job the decisio
       "confidence": "provisional"
     }
   ],
+  "plugin_version": "0.15.0",
+  "skills": ["mattpocock-skills:tdd", "mattpocock-skills:code-review"],
   "review": {
     "ran": true,
     "remarks": [

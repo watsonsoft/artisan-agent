@@ -71,9 +71,28 @@ test_a_finding_about_a_queued_ticket_is_a_comment_and_names_no_worker() {
   assert_eq null "$(printf '%s' "$line" | jq -r .name)"
 }
 
-test_a_finding_that_names_no_ticket_is_left_for_triage_between_waves() {
+# #467: a finding that blocks no ticket (empty, missing or null "blocks") is
+# listed once with target "" and filed for triage, then not listed again.
+test_a_finding_that_blocks_no_ticket_is_listed_once_and_filed_for_triage() {
   setup
   finding 10 '{"title":"Add a retry","why":"Flaky.","blocks":[]}'
+  finding 10 '{"title":"Recorded with no blocks","why":"As the verifier records them."}'
+  finding 10 '{"title":"Null blocks","why":"x","blocks":null}'
+  local out=
+  out=$("$SCRIPTS/findings.sh" pending "$RUN_DIR")
+  assert_eq 3 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  assert_eq "triage triage triage" "$(printf '%s\n' "$out" | jq -r .action | tr '\n' ' ' | sed 's/ $//')"
+  assert_eq "|||" "$(printf '%s\n' "$out" | jq -r .target | tr '\n' '|')"
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  assert_contains "$(cat "$FAKE_GH_DIR/issue-13.json")" needs-triage
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-13.json")" "Add a retry"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-10.md")" "filed for triage"
+  assert_eq 2 "$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | wc -l | tr -d ' ')"
+  # Marking again files nothing more.
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  assert_eq 1 "$(state_get '.relays | length')"
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 2 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 3 "" triage
   assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
 }
 
@@ -120,15 +139,15 @@ test_a_plain_blocked_result_is_not_a_design_stop() {
   assert_eq 0 "$(state_get '.lessons | length')"
 }
 
-test_a_finding_with_no_blocks_list_is_skipped_and_the_next_one_is_listed_and_marked() {
+test_a_finding_with_blocks_is_listed_and_marked_beside_one_with_no_blocks() {
   setup
   finding 10 '{"title":"Recorded with no blocks","why":"As the verifier records them."}'
   finding 10 '{"title":"Use the shared parser","why":"12 should too.","blocks":["12"]}'
   local out= rc=0
   out=$("$SCRIPTS/findings.sh" pending "$RUN_DIR") || rc=$?
   assert_eq 0 "$rc"
-  assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-  assert_eq 2 "$(printf '%s' "$out" | jq -r .seq)"
+  assert_eq 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  out=$(printf '%s\n' "$out" | jq -c 'select(.seq == 2)')
   assert_eq comment "$(printf '%s' "$out" | jq -r .action)"
   "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 2 12 comment
   assert_contains "$(cat "$FAKE_GH_DIR/comments-10.md")" "Use the shared parser"
@@ -138,9 +157,14 @@ test_a_finding_with_no_blocks_list_is_skipped_and_the_next_one_is_listed_and_mar
   assert_eq finding "$(state_get '.events[-1].event')"
 }
 
-test_a_finding_whose_blocks_is_null_or_not_a_list_is_skipped() {
+test_an_open_decision_question_line_with_no_blocks_is_not_listed_again() {
   setup
-  finding 10 '{"title":"Null blocks","why":"x","blocks":null}'
+  finding 10 '{"kind":"question","criterion":8,"ticket":50,"title":"Q","blocks":[]}'
+  assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
+}
+
+test_a_finding_whose_blocks_is_not_a_list_is_skipped() {
+  setup
   finding 10 '{"title":"String blocks","why":"x","blocks":"12"}'
   finding 10 '{"title":"Object blocks","why":"x","blocks":{"12":true}}'
   finding 10 '{"title":"Use the shared parser","why":"12 should too.","blocks":["12"]}'
@@ -148,7 +172,7 @@ test_a_finding_whose_blocks_is_null_or_not_a_list_is_skipped() {
   out=$("$SCRIPTS/findings.sh" pending "$RUN_DIR") || rc=$?
   assert_eq 0 "$rc"
   assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-  assert_eq 4 "$(printf '%s' "$out" | jq -r .seq)"
+  assert_eq 3 "$(printf '%s' "$out" | jq -r .seq)"
 }
 
 # #146: with tracker.board set, a finding filed for triage goes on the board

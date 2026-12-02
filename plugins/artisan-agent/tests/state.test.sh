@@ -1,3 +1,4 @@
+# whole-tree rule: state.sh init and references/state-file.md name the same fields
 # The run state file: shape, schema version, lock and one-step rewrite.
 
 . "$TESTS_DIR/helpers/run-state.sh"

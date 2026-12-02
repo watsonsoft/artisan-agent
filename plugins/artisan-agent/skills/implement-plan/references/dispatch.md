@@ -44,7 +44,7 @@ You are the worker for ticket <ticket>, attempt <n>, in run <run-id>.
 - Base: <sha> (the integration branch run/<run-id>). Your branch: agent/<ticket>, already checked out here.
 - Expected output: <from the plan>
 - Write the evidence record to the result file named below, as in references/evidence-record.md.
-- Do not close the ticket, edit the tracker, merge or push. Do not use git stash; commit instead.
+- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when the recorded checks include one with runs_locally: never (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/<ticket> branch and waits for the gate workflow. Make no other push.
 - Brief: <the plan's brief, if any>
 - This is a retry. The last attempt failed: <reason>      (attempt 2 only)
 ```
@@ -62,7 +62,7 @@ Two files, judged together:
 - **The evidence record**, `results/<ticket>.<n>.result.json`: each acceptance criterion with its evidence, what the worker was unsure of, its decisions made alone, its review remarks and its findings. The one definition is `${CLAUDE_PLUGIN_ROOT}/references/evidence-record.md`. The worker doesn't write its cost; the sweep takes `total_cost_usd` from the session's JSON output.
 - **The exit record**, `results/<ticket>.<n>.exit.json`, written by the runner when the session ends, however it ends.
 
-An attempt is complete only when `classify-worker.sh` says `completed`: the session's result text ends with `ARTISAN-WORKER: complete` and the evidence record exists. A session blocked by a hook exits 0, so the exit code alone means nothing. `wave.sh merge` refuses anything else (exit 8 while the worker is still running).
+An attempt is complete only when `classify-worker.sh` says `completed`: the session's result text ends with `ARTISAN-WORKER: complete` and the evidence record exists. A session blocked by a hook exits 0, so the exit code alone means nothing. `wave.sh merge` refuses anything else (exit 8 while the worker is still running). One exception (#474): a worker that hit `--max-turns` after writing a result with `status: complete` and a commit is `completed max-turns`. It goes to the verifier like any finished work and the exit is logged as a `max-turns-exit` event; a max-turns exit with no such result, one whose named commit is not in the repository (`check_returned` records a failed attempt), and an orchestrator's, still fail.
 
 Two launcher failures look like a worker that died instantly, which is why the runner detaches and waiting is on files: a bare `wait` also waits on a watchdog subshell, so a dispatcher stays alive for the full timeout; and backgrounding inside `$(...)` kills the child when the subshell exits, leaving a log with only the startup banner. Gate completion on result files and exit records appearing, never on a launcher exiting.
 
@@ -82,7 +82,7 @@ When several tickets returned in one wave, measure before choosing the order: li
 
 Closing is the orchestrator's alone, and only on merged work. `wave.sh close` posts the evidence contract on the ticket (`evidence.sh comment`: each criterion with the verifier's evidence, the suite, diff stats, cost against the estimate, what the worker was unsure of, its decisions made alone, and the contract as JSON, exactly as in the state file), ticks the criteria the verifier found met, and closes it. An open criterion on a closed ticket makes the audit trail lie, so an unmet one stays unticked and shows "no" in the comment.
 
-Findings are filed for triage by the Run chat between waves (`SKILL.md`, step 7), never by a worker or the orchestrator, and never straight into a wave.
+Findings are filed for triage by `findings.sh mark` (the orchestrator's relay, `orchestrator.md` step 5), never by a worker, and never straight into a wave.
 
 ## Cleanup
 

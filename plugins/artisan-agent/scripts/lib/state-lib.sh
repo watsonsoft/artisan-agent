@@ -418,7 +418,9 @@ state_usage() {
 #   current_wave: the last orchestrator's wave (0 before any); a dispatch is part of it
 #   failed_attempt(t; reason; at): attempt .attempts of ticket t failed; back to
 #     queued for a fresh worker, or blocked with an exception decision once it
-#     has used the run's attempts per ticket
+#     has used the run's attempts per ticket; failed_attempt(t; reason; kind; at)
+#     with kind "not-completed" (#464) also blocks when the ticket's automatic
+#     retry (auto_retry, the attempt wave.sh dispatch made it) ends that way
 #   ticket_areas(ts): the areas of tickets ts (plan.tickets.<t>.areas), one list
 #   join_human_check(h; t; title): Human check h of agent ticket t joins the
 #     run's scope, open (verify.sh judge's split, gate-action.sh split --human)
@@ -455,7 +457,8 @@ state_usage() {
 #     merge (references/gate-actions.md), sent_back (left with its dropped or
 #     resliced blocker) included; with merged and closed, it is done
 #   waiting_non_gate_decisions: the decisions waiting for the Artisan that no
-#     gate carries: not a risk or review gate, nor an exception with its gate open
+#     gate carries: not a risk or review gate, nor an exception with its gate open,
+#     nor the end gate (a rework opened at it still dispatches, #471)
 #   gate_answered(g): gate g is recorded and no longer open: approved,
 #     bypassed, deferred, redirected or closed as empty
 #   gate_pending(g): gate g still holds: not answered, and not a gate with
@@ -498,22 +501,31 @@ STATE_JQ_DEFS='
   def current_wave: ((.orchestrators // []) | last | .wave) // 0;
   # On a ticket: a verifier pass for its current attempt (verify.sh judge).
   def verified_pass: .evidence != null and .evidence.verdict == "pass" and .evidence.attempt == .attempts;
-  def failed_attempt($t; $reason; $at):
+  # A not-completed attempt (#464) is retried once, automatically: the next
+  # dispatch commits its worktree as WIP and records auto_retry (the attempt
+  # number of the retry). When that retry ends not-completed too, the gate opens
+  # even with attempts left.
+  def failed_attempt($t; $reason; $kind; $at):
     (.plan.attempts_per_ticket + (.tickets[$t].extra_attempts // 0)) as $max
     | .tickets[$t] as $tk
+    | (($kind == "not-completed") and (($tk.auto_retry // null) == $tk.attempts)) as $retry_failed
+    | (($tk.attempts - (($tk.steering // []) | length)) >= $max or $retry_failed) as $gate
     | .tickets[$t] |= (
-        .failures += [{attempt: .attempts, reason: $reason, at: $at}]
+        .failures += [{attempt: .attempts, reason: $reason, at: $at}
+                      + (if $kind == null then {} else {kind: $kind} end)
+                      + (if $retry_failed then {auto_retry: true} else {} end)]
         | .pid = null
-        | .status = (if (.attempts - ((.steering // []) | length)) >= $max then "blocked" else "queued" end))
-    | if ($tk.attempts - (($tk.steering // []) | length)) >= $max then
+        | .status = (if $gate then "blocked" else "queued" end))
+    | if $gate then
         .decisions += [{
           id: ((.decisions | length) + 1), kind: "exception", ticket: $t,
-          question: "Ticket \($t) failed \($tk.attempts) attempts (last: \($reason)). Retry with notes, reslice, take it myself or drop; or bypass or defer its exception gate?",
+          question: "Ticket \($t) failed \($tk.attempts) attempts (last: \($reason))\(if $retry_failed then "; the automatic retry after the first not-completed attempt also ended without a completion line" else "" end). Retry with notes, reslice, take it myself or drop; or bypass or defer its exception gate?",
           status: "waiting", at: $at
         }]
       else . end
     | event({event: "failed", ticket: $t, attempt: $tk.attempts, reason: $reason,
              next: .tickets[$t].status}; $at);
+  def failed_attempt($t; $reason; $at): failed_attempt($t; $reason; null; $at);
   def join_human_check($h; $t; $title):
     .plan.scope = ((.plan.scope + [$h]) | unique)
     | .plan.tickets[$h] = ((.plan.tickets[$h] // {}) + {title: $title, human_check_for: $t})
@@ -528,6 +540,14 @@ STATE_JQ_DEFS='
      "seam-card": "new seam (decision card)"}[.]
     // (if startswith("area:") then "area \(.[5:]) gate setting" else . end);
   def seam_card: ((.criterion? // "") | tostring) == "3";
+  # A smell-only rework (#468): a rework ticket (plan.tickets.<t>.rework_of)
+  # with evidence whose cards, if any, are all review remarks left as is
+  # (job 13) that is no new seam. Its risk gate folds into the next gate.
+  def smell_only_rework($t):
+    (.plan.tickets[$t | tostring].rework_of? // null) != null
+    and (.tickets[$t | tostring].evidence? // null) != null
+    and ((.tickets[$t | tostring].evidence.decisions? // []) as $d
+         | all($d[]; ((.job? // "") | tostring) == "13" and (seam_card | not)));
   def human_check_for($t):
     (.tickets[$t | tostring].human_check.for? // .plan.tickets[$t | tostring].human_check_for? // null)
     | if . == null then null else tostring end;
@@ -648,6 +668,7 @@ STATE_JQ_DEFS='
   def waiting_non_gate_decisions:
     [.decisions[] | select(.status == "waiting" and .kind != "risk-gate" and .kind != "review-gate"
                            and .kind != "base-red"
+                           and (.kind != "end-gate" or .gate != "end")
                            and (.kind != "exception" or .issue == null))];
   # The minutes each merge waited on CI (ci-wait events, #195): per merge
   # (a ticket, or a merge batch with every gate it ran) and in total.
@@ -684,6 +705,7 @@ STATE_JQ_DEFS='
                | select(.value.status == "folded" and .value.folded_into == $into) | .key][]) as $i (.;
         .review_gates[$i] as $f
         | ($changed or $status == "redirected"
+           or any(($f.decisions // [])[]; .outcome? == "change")
            or any(($tg.decisions // [])[]; ((.ticket // "") | tostring) as $x
                   | .outcome? == "change" and ($f.tickets | index($x)) != null)) as $ch
         | .review_gates[$i] += {status: $status, answered_with: $into, approved_at: $at}

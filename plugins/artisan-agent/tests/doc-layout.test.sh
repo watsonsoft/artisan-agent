@@ -1,3 +1,4 @@
+# whole-tree rule: one entry per line and a line-length limit in two reference docs
 # Static check (#207): references/state-file.md and scripts/README.md keep one
 # entry per line, so two tickets that add different entries touch different
 # lines and git merges them on its own. No line may pass MAX_LINE characters.

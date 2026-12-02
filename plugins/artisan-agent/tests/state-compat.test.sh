@@ -1,3 +1,4 @@
+# whole-tree rule: every state field is listed with its default, and old files still read
 # The state file's versioning rule (references/state-file.md, Schema version):
 # an optional field added without a bump is ignored by older scripts and
 # defaulted by newer ones when it is missing; a different version is refused

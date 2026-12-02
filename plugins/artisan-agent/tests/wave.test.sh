@@ -56,11 +56,34 @@ write_worker_script() {
   export FAKE_CLAUDE_SCRIPT_WORKER="$TEST_TMPDIR/worker.sh"
   cat >"$FAKE_CLAUDE_SCRIPT_WORKER" <<'EOF'
 set -e
+# WORKER_SIBLING=1: a sibling ticket lands on the integration branch while
+# this worker builds, and its change makes the suite require every top-level
+# .txt file to be listed in registry.txt (#269).
+if [ -n "${WORKER_SIBLING:-}" ]; then
+  iwt=$(jq -r .integration.worktree "$ARTISAN_RUN_DIR/state.json")
+  printf '#!/bin/sh\nif [ -e BROKEN ]; then exit 1; fi\nfor f in *.txt; do [ "$f" != registry.txt ] && [ -e "$f" ] || continue; grep -qx "$f" registry.txt 2>/dev/null || exit 1; done\necho "suite ok"\n' >"$iwt/check.sh"
+  git -C "$iwt" commit -q -am "sibling: the suite wants a registry"
+fi
 # WORKER_SEES names a file for what the state says of #1 as the worker starts.
 [ -z "${WORKER_SEES:-}" ] || jq -c '.tickets["1"] | {wave, worktree}' "$ARTISAN_RUN_DIR/state.json" >"$WORKER_SEES"
 sleep "${WORKER_SLEEP:-0}"
 echo "${WORKER_TEXT:-hi}" >"${WORKER_FILE:-hello.txt}"
 git add -A && git commit -q --allow-empty -m "worker"
+# WORKER_MERGE=1 merges the current integration branch before hand-in when it
+# moved, reruns the suite and fixes what the merge broke, as
+# /artisan-agent:implement does (#269).
+merged=null
+if [ -n "${WORKER_MERGE:-}" ]; then
+  ib=$(jq -r .integration.branch "$ARTISAN_RUN_DIR/state.json")
+  if ! git merge-base --is-ancestor "$ib" HEAD; then
+    git merge -q --no-edit "$ib"
+    merged=$(jq -n --arg b "$ib" --arg c "$(git rev-parse "$ib")" '{branch: $b, commit: $c}')
+    if ! sh check.sh >/dev/null; then
+      echo "${WORKER_FILE:-hello.txt}" >>registry.txt
+      git add -A && git commit -q -m "worker: list hello.txt in the registry"
+    fi
+  fi
+fi
 jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit: $c,
   acceptance: [{criterion: "hello.txt exists", met: true, evidence: {tests: ["check.sh"]}},
                {criterion: "It says hi", met: true, evidence: {diff: "hello.txt +1 -0"}}],
@@ -68,7 +91,9 @@ jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit:
   unsure: ["Whether hi needs a newline"],
   decisions: [{job: 3, question: "Which file?", choice: "hello.txt", alternative: "HELLO", by: "worker 1",
                kind: "engineering taste", criterion: "4", confidence: "provisional"}],
-  review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+  review: {ran: true, remarks: []}, findings: []}
+  + (if $m == null then {} else {integration_merge: $m} end)' --argjson m "$merged" >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 # WORKER_CI=1 runs the CI-only checks on CI on its branch (worker-ci.sh, #194)
 # and puts the run in its ci_runs, as /artisan-agent:implement does.
 if [ -n "${WORKER_CI:-}" ]; then
@@ -242,6 +267,64 @@ test_launch_stops_with_its_own_exit_when_the_runs_base_is_not_in_main() {
   assert_eq 0 "$(jq '.orchestrators // [] | length' "$RUN_DIR/state.json")"
   "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 halt >/dev/null
   assert_status 12 "$SCRIPTS/wave.sh" launch "$RUN_DIR"
+}
+
+# #438: the worker's brief names the machine it runs on, and on the suite host
+# says there is no ssh hop for the full suite.
+test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
+  setup_wave
+  ARTISAN_SUITE_HOST_NAMES=home-wsl start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local me=
+  me=$(hostname -s 2>/dev/null || hostname)
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me, which is the suite host (home-wsl). There is no ssh hop"
+}
+
+test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
+  setup_wave
+  ARTISAN_SUITE_HOST_NAMES=not-it start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local me=
+  me=$(hostname -s 2>/dev/null || hostname)
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is home-wsl, reached over ssh"
+}
+
+# #476: the brief forbids merging and pushing, except worker-ci.sh for a check
+# that never runs locally.
+test_the_worker_brief_allows_only_worker_ci_to_push() {
+  setup_wave
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local brief=
+  brief=$(cat "$RUN_DIR/prompts/1.1.md")
+  assert_contains "$brief" "Do not close the ticket, edit the tracker or merge."
+  assert_contains "$brief" "before hand-in, merge the current integration branch (run/r1) into your branch if it moved since your base"
+  assert_contains "$brief" "worker-ci.sh"
+  assert_contains "$brief" "runs_locally"
+  assert_contains "$brief" "Make no other push"
+}
+
+# #476: a project with a runs_locally: never check gets that check named in the brief.
+test_the_worker_brief_names_a_check_that_never_runs_locally() {
+  setup_wave
+  cat >"$PROJECT/CODING_STANDARDS.md" <<'MD'
+# Coding standards
+
+## Checks
+
+- `./unit.sh`: proven to fail on 2026-11-01, breaking: flipped an assertion
+- `./e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (runs_locally: never)
+MD
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "checks"
+  export ARTISAN_MERGE_GATE=ci ARTISAN_HOST_OS=linux
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local brief=
+  brief=$(cat "$RUN_DIR/prompts/1.1.md")
+  assert_contains "$brief" "worker-ci.sh run"
+  assert_contains "$brief" "  - ./e2e.sh"
+  assert_not_contains "$brief" "  - ./unit.sh"
 }
 
 test_a_one_ticket_run_ends_merged_green_and_closed() {
@@ -476,6 +559,22 @@ test_a_ticket_whose_blocker_is_not_merged_is_refused_at_dispatch() {
   assert_status 5 "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 2
 }
 
+test_a_blocker_set_in_the_run_state_holds_dispatch_and_status_names_its_source() {
+  setup_wave '["1","2"]'
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export ARTISAN_WRITER_PID=$CHAT
+  # No tracker edge; the run state says 1 blocks 2 (#470).
+  echo '[]' >"$FAKE_GH_DIR/blocked_by-2.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].blocked_by = ["1"]'
+  local status=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 2 >/dev/null 2>"$TEST_TMPDIR/err" || status=$?
+  assert_eq 5 "$status"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "blocker #1 (from the run state) is not merged into run/r1"
+  [ ! -e "$RUN_DIR/workers/2.1" ] || fail "a worker was launched"
+  assert_eq queued "$(state_get '.tickets["2"].status')"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "queued: waiting on #1 (from the run state)"
+}
+
 test_a_blocker_outside_the_run_must_be_closed() {
   setup_wave '["2"]'
   "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
@@ -503,6 +602,33 @@ test_a_red_suite_after_merging_blocks_the_ticket_and_undoes_the_merge() {
   assert_contains "$out" "next: parked"
   assert_contains "$out" "check won't go green"
   assert_contains "$out" "| Decision | Ticket | Question |"
+}
+
+# #269: a sibling's change lands on the integration branch mid-ticket. A
+# worker that hands in without merging it goes red at the merge gate; one
+# that merges it, reruns the suite and fixes the break passes.
+test_a_worker_that_did_not_merge_a_siblings_change_goes_red_at_the_merge_gate() {
+  setup_wave
+  export WORKER_SIBLING=1
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].blocked_reason')" "suite failed"
+  assert_eq null "$(jq -c '.integration_merge // null' "$RUN_DIR/results/1.1.result.json")"
+}
+
+test_a_worker_that_merged_a_siblings_change_passes_the_merge_gate() {
+  setup_wave
+  export WORKER_SIBLING=1 WORKER_MERGE=1
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_eq merged "$(state_get '.tickets["1"].status')"
+  assert_eq true "$(state_get '.tickets["1"].suite.passed')"
+  local sibling=
+  sibling=$(git -C "$PROJECT" rev-parse "run/r1^1")
+  assert_eq "run/r1 $sibling" "$(jq -r '.integration_merge | "\(.branch) \(.commit)"' "$RUN_DIR/results/1.1.result.json")"
+  assert_eq "$sibling" "$(state_get '.tickets["1"].evidence.integration.merged')"
+  assert_eq true "$(state_get '.tickets["1"].evidence.integration.current')"
 }
 
 test_a_second_orchestrator_is_refused_while_one_runs() {
@@ -981,6 +1107,46 @@ test_wait_returns_once_the_orchestrator_has_ended() {
   [ -f "$ORCH_EXIT" ] || fail "wait returned before the orchestrator ended"
 }
 
+# #447: a red merge gate wakes the waiter while the orchestrator still runs,
+# naming the ticket and the failing test.
+test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1
+  start_and_launch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60 >"$TEST_TMPDIR/wait.out" &
+  local waiter=$!
+  wait_for "$RUN_DIR/waiter.pid" 10
+  jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-red", ticket: "1",
+      tests: "merge-gate: test_a_red_one", next: "queued for attempt 2 with the failing tests in its notes"}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local i=0
+  while kill -0 "$waiter" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+  ! kill -0 "$waiter" 2>/dev/null || fail "wait did not return at the red gate"
+  wait "$waiter" || fail "the waiter failed"
+  assert_contains "$(cat "$TEST_TMPDIR/wait.out")" "red merge gate: #1"
+  assert_contains "$(cat "$TEST_TMPDIR/wait.out")" "test_a_red_one"
+  assert_contains "$(cat "$TEST_TMPDIR/wait.out")" "queued for attempt 2"
+}
+
+# #447: an unreadable gate and a parked one wake the waiter too, and a gate
+# reported once is not reported again by the next waiter.
+test_wait_reports_unreadable_and_parked_gates_once() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1
+  start_and_launch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
+  jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-unnamed", ticket: "1",
+        run_id: 7, url: "https://ci/7", next: "blocked, with an exception decision"},
+      {seq: ((.events | length) + 2), at: 1, event: "parked", reason: "base", ticket: "1",
+        detail: "the base is red: test_base"}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local out=""
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)
+  assert_contains "$out" "unreadable merge gate: #1: no failing test named (run 7, https://ci/7); blocked"
+  assert_contains "$out" "parked merge gate (base): #1: the base is red: test_base"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.
 test_launch_names_the_wait_and_status_says_when_no_waiter_runs() {
   setup_wave
@@ -1138,6 +1304,17 @@ test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "failed within 10 seconds on home-wsl"
   assert_eq 0 "$(jq '.orchestrators // [] | length' "$RUN_DIR/state.json")" "nothing launched"
   assert_eq "preflight-failed" "$(jq -r '.events[-1].event' "$RUN_DIR/state.json")"
+}
+
+test_launch_preflight_prints_the_gh_version() {
+  setup_wave
+  mkdir -p "$TEST_TMPDIR/ghbin"
+  printf '#!/bin/sh\necho "gh version 2.46.0 (2024-02-01)"\n' >"$TEST_TMPDIR/ghbin/gh"
+  chmod +x "$TEST_TMPDIR/ghbin/gh"
+  PATH="$TEST_TMPDIR/ghbin:$PATH"
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" launch "$RUN_DIR" >"$TEST_TMPDIR/launch.out" 2>"$TEST_TMPDIR/launch.err" || true
+  assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "preflight: gh version 2.46.0"
 }
 
 test_launch_goes_ahead_when_the_suite_host_does_not_answer() {

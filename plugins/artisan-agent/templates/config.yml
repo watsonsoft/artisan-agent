@@ -195,22 +195,29 @@ merge_gate:
 # fresh timeout_minutes; with them used up the run parks (reason ci). Source:
 # GitHub's hosted macOS arm64 runners went missing for minutes to an hour on
 # 2026-11-17 and 11-18, stalling four gates; the owner's ruling on #258.
-# local_fallback (#386) is the merge gate's third tier: when no runner took
-# the gate run (the push or dispatch failed, or no runner started it within
-# start_wait_minutes), the gate runs the plan's suite itself, on
-# fallback_host when it answers ssh (home-wsl, the Artisan's PC for heavy
-# compute; "" for none: a bare empty value means the default), else on the session's machine. A run that
-# started and failed never falls back. Set local_fallback: false for a
-# project whose full gate can't run outside CI (claudia-kerman, without KSP);
-# then such a gate parks with no verdict. Source: CI policy of 2026-11-22.
+# start_wait_minutes (#386, #461): how long a gate run may wait for a runner
+# to start it. With no runner started by then, or when the push or dispatch
+# fails, the gate gets no CI verdict and parks the run (reason ci), naming the
+# commit; it never runs the suite here in CI's place. fallback_host is the
+# home PC that worker-suite.sh runs a worker's full suite on (home-wsl; ""
+# for none: a bare empty value means the default).
+# poll_seconds (#460): the merge gate's wait between reads of the CI run, 60
+# by default; it grows by half each poll up to four times that while the run
+# goes on. The gate read CI every 20 seconds until the run of
+# dont-be-a-riley p269-1128 used up GitHub's 5000 calls an hour and #156's
+# dispatch failed. rate_limit_threshold: with fewer API calls left than this
+# (default 300) the gate waits for the reset and logs a rate-limited event
+# that wave.sh status shows; a dispatch that fails for the limit parks the
+# run (reason ci).
 ci_gate:
   workflow:
   timeout_minutes: 30
   worker_inputs: {}
   runner_wait_minutes: [15, 30]
-  local_fallback: true
   fallback_host: home-wsl
   start_wait_minutes: 10
+  poll_seconds: 60
+  rate_limit_threshold: 300
 
 # The merge gate's time limit, in minutes (#200): how long one merge gate
 # may take. The plan step says so in one line when the expected CI minutes

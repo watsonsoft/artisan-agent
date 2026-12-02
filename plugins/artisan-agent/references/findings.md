@@ -23,7 +23,7 @@ After every wake, once the sweep has logged new findings (`wait-any.sh` reports 
 
 An **open decision a worker finds in another ticket** isn't a finding to relay or comment: the worker files it with `questions.sh file --ticket <that ticket> --criterion 8 … --non-blocking --raised-by finding --from <its own>` (`references/open-decisions.md`), whose findings line names no ticket in `blocks`. The sweep logs its `guardrail-fired` and, when that ticket is in the run, records the open decision on it (`tickets.<n>.questions`, not blocking) so `questions.sh sync` reads its ruling. Nothing blocks that ticket unless the Decision chat's ruling asks for the block (`Add the block:`), which `sync` then adds (`references/worker-questions.md`). Tested in `tests/finding-open-decisions.test.sh`.
 
-A finding that names no ticket in `blocks` isn't listed; it goes to triage between waves (`implement-plan` step 7), filed with `tracker.sh new-issue --kind finding --from <ticket>` (and `--field NAME=VALUE` for each of the finding's `fields`).
+A finding whose `blocks` is empty, missing or null is listed once with `target` `""` and action `triage`; `mark <run-dir> <from> <seq> "" triage` files it for triage like any other finding and is recorded once (#467). A `blocks` that isn't a list is skipped, and so is an open-decision question line, which `questions.sh` filed already.
 
 ## Design stops
 

@@ -51,6 +51,9 @@
 #                  plus config human_check_phrases): [{ticket, criterion, phrase}];
 #                  one measured on the run's PR or CI run after merge (#244,
 #                  criteria.py after_merge_criterion) also has after_merge: true.
+#                  Every ticket's issue body is also read for a playtest checklist
+#                  (criteria.py playtest), kept in tickets.<t>.playtest and flagged
+#                  with the phrase "playtest checklist" (#459).
 #                  While one stands the plan is not approvable: render says so
 #                  and state.sh init refuses it. Split it into a Human check
 #                  (to-plan.sh split-human-check) or override it:
@@ -58,6 +61,10 @@
 #                  the draft, the issue body or a triage "Agent Brief" comment
 #                  (criteria.py ticket; body wins, then the newest comment;
 #                  a heading "Agent brief (triage, <date>)" needs no disclaimer).
+#                  A draft's own `acceptance` list does not hide one (#480):
+#                  verify.sh reads the tracker, so a ticket whose issue has no
+#                  criteria is listed whatever the draft says (not one with a
+#                  ticket_path, which verify.sh reads from its file).
 #                  tickets.<t>.acceptance_source says where a read list came
 #                  from ("body" or the comment's url). While one stands the
 #                  plan is not approvable: render says so, state.sh init refuses.
@@ -122,6 +129,11 @@
 #                  minutes_per_merge, from_runs, note?}, the expected CI
 #                  minutes per merge from the gate workflow's recent runs
 #                  (merge-gate.sh minutes). Absent on a local machine.
+#   local_gate_skipped_checks  [{command, runs_locally}]: on a local merge gate,
+#                  the recorded checks marked runs_locally: never, which no
+#                  step of the run executes (#462); shown under "Needs your
+#                  attention" with the mode's source; never blocks approval.
+#                  [] on a CI gate or with no recorded checks.
 #
 # Estimates, in estimated dollars:
 #   history   when past merged tickets on the same model have logged costs
@@ -317,6 +329,11 @@ cmd_build() {
   gate=$(jq -r .mode <<<"$how")
   # Which mode and who chose it (#343): the project's config or the machine.
   out=$(printf '%s' "$out" | jq --argjson h "$how" '.merge_gate_mode = {mode: $h.mode, setting: $h.setting, source: $h.source}')
+  # A local gate runs no check marked runs_locally: never, so nothing in the
+  # run proves those (#462). A warning, never a refusal; [] on a CI gate.
+  out=$(printf '%s' "$out" | jq --argjson c "$checks" '.local_gate_skipped_checks =
+    (if .merge_gate_mode.mode == "local" and $c.recorded
+     then [$c.checks[] | select(.runs_locally == "never") | {command, runs_locally}] else [] end)')
   if [ "$gate" = ci ]; then
     wf=$(printf '%s' "$out" | jq -r '.config.ci_gate.workflow // empty')
     mins='{"runs": 0, "minutes": null}'
@@ -329,9 +346,10 @@ cmd_build() {
       minutes_per_merge: $m.minutes, from_runs: $m.runs} + (if $m.note then {note: $m.note} else {} end))')
   fi
   # A ticket the draft gives no `acceptance` list gets its criteria from its
-  # issue body (criteria.py extract); a draft's own list wins and its issue is
-  # not read. Tickets whose issue can't be read are named on stderr.
-  local repo="" t="" issue="" tc="" unchecked=""
+  # issue body (criteria.py extract); a draft's own list wins, but a body
+  # that has no criteria still flags the ticket (#480: verify.sh reads the
+  # tracker, not the draft). Tickets whose issue can't be read are named on stderr.
+  local repo="" t="" issue="" tc="" pt="" unchecked=""
   repo=$(jq -r '.repo // ""' "$draft")
   while IFS= read -r t; do
     [ -n "$t" ] || continue
@@ -343,16 +361,24 @@ cmd_build() {
       unchecked="${unchecked:+$unchecked, }#$t"
       continue
     fi
-    out=$(printf '%s' "$out" | jq --arg t "$t" --argjson c "$tc" '.tickets[$t].acceptance = $c.criteria
-      | .tickets[$t].acceptance_source = $c.source')
-  done < <(printf '%s' "$out" | jq -r '.tickets | to_entries[] | select(.value.acceptance == null and (.value.human_check_for // null) == null) | .key')
+    # The ticket's playtest checklist (#459) is read from its body whatever the
+    # draft's acceptance says: only a person can play it.
+    pt=$(printf '%s' "$issue" | jq -r '.body // ""' | python3 -I "$SCRIPT_DIR/lib/criteria.py" playtest 2>/dev/null) || pt='[]'
+    out=$(printf '%s' "$out" | jq --arg t "$t" --argjson c "$tc" --argjson pt "$pt" '
+      (if .tickets[$t].acceptance == null
+       then .tickets[$t].acceptance = $c.criteria | .tickets[$t].acceptance_source = $c.source else . end)
+      | if ($pt | length) > 0 then .tickets[$t].playtest = $pt else . end
+      | if ($c.criteria | length) == 0 and (.tickets[$t].ticket_path // "") == "" then .tickets[$t].criteria_unread = true else . end')
+  done < <(printf '%s' "$out" | jq -r '.tickets | to_entries[] | select((.value.human_check_for // null) == null) | .key')
   if [ -n "$unchecked" ]; then
     printf 'plan.sh: could not read the issue for %s: those tickets'"'"' criteria were not checked for Human check or merge-gate flags\n' "$unchecked" >&2
   fi
   # A ticket that still has no criteria (neither the draft, the body nor an
   # Agent Brief comment gave any) can't be verified: the plan isn't approvable.
   out=$(printf '%s' "$out" | jq '.criteria_missing = [.tickets | to_entries[]
-    | select((.value.human_check_for // null) == null and .value.acceptance != null and (.value.acceptance | length) == 0) | .key]')
+    | select((.value.human_check_for // null) == null
+        and ((.value.acceptance != null and (.value.acceptance | length) == 0) or (.value.criteria_unread // false))) | .key]
+    | .tickets |= map_values(del(.criteria_unread))')
   # The verifier's deadline (#347), for the ticket with the most criteria: the
   # recorded checks' measured time plus a criteria allowance, or the fixed
   # value without history. A plan's own verifier.minutes is not set here.
@@ -578,7 +604,7 @@ cmd_render() {
         (if .delay_minutes > 0 then "Building this by hand delays the run\(if .on_critical_path then " (it is on the critical path)" else " (its hands-on time exceeds its slack)" end): the run finishes about \(.delay_minutes) minutes later, and \(.dependents | map(ticket(.)) | join(", ") | if . == "" then "nothing" else . end) waits for it. Confirm the delay, or choose a ticket off the critical path." else "\(if .on_critical_path then "On the critical path, but no delay is expected" else "Off the critical path" end): the run is not delayed. It is held without dispatch, built in its own worktree, and goes through the same verifier, suite and merge as a worker'"'"'s ticket." end),
         "" end),
       ( if (($p.human_check_flags // []) + ($p.open_decision_flags // [])) == [] and $p.worktree_setup_warning == null
-              and ($p.shared_folder_warnings // []) == [] then empty
+              and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] then empty
         else "### Needs your attention" end ),
       ( ($p.open_decision_flags // []) | if length == 0 then empty else
         "| Ticket | Open decision | Harm | Recommendation |",
@@ -678,6 +704,16 @@ cmd_render() {
           elif (.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \(.setting)`)"
           else "the default (`auto`: local on macOS, CI on Linux)" end).",
         "" end ),
+      ( ($p.local_gate_skipped_checks // []) | if length == 0 then empty else
+        ( .[] | "**The merge gate runs locally, so it skips `\(.command)` (`runs_locally: \(.runs_locally)`).** Nothing in this run will run that check, so a break it would catch reaches the slice gate. The mode comes from \(
+          if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"
+          elif ($p.merge_gate_mode.source | endswith("/config.yml")) then "the project config (`merge_gate: \($p.merge_gate_mode.setting)` in `.artisan-agent/config.yml`)"
+          elif ($p.merge_gate_mode.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \($p.merge_gate_mode.setting)`)"
+          else "the default (`auto`: local on macOS, CI on Linux)" end). \(
+          if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "Set `ARTISAN_MERGE_GATE=ci` to run it on CI."
+          elif ($p.merge_gate_mode.source | endswith("/config.yml")) or ($p.merge_gate_mode.source | endswith("host.json")) then "Set `merge_gate: ci` there to run it on CI."
+          else "Set `merge_gate: ci` in `.artisan-agent/config.yml` or this machine'"'"'s host.json to run it on CI." end) A warning only: it does not block approval.",
+          "" ) end ),
       ( $p.merge_gate // null | if . == null or .mode != "ci" then empty else
         "### Merge gate: on CI",
         (if .workflow == null then

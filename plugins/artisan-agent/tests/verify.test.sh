@@ -347,6 +347,22 @@ test_v_verify_reads_a_comment_only_tickets_criteria_from_its_agent_brief() {
   assert_eq '["brief one","brief two"]' "$(jq -c . "$RUN_DIR"/prompts/*.criteria.json)"
 }
 
+# #480: a ticket whose tracker body has no checkboxes is blocked with a
+# decision naming the cause; the orchestrator has no reason to exit.
+test_v_start_blocks_a_ticket_with_no_criteria_and_names_the_cause() {
+  setup_wave
+  jq '.body = "## What\n**Done when:** prose only"' "$FAKE_GH_DIR/issue-1.json" >"$TEST_TMPDIR/i" && mv "$TEST_TMPDIR/i" "$FAKE_GH_DIR/issue-1.json"
+  returned_ticket
+  assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].blocked_reason')" "no acceptance criteria on #1: add checkbox criteria to the ticket, then retry"
+  assert_eq exception "$(state_get '.decisions[-1].kind')"
+  assert_contains "$(state_get '.decisions[-1].question')" "no acceptance criteria on #1"
+  assert_eq no-criteria "$(state_get '.decisions[-1].reason')"
+  assert_eq 0 "$(state_get '[.tickets["1"].verifications // [] | .[]] | length')" "no verifier launched"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.reason == "no-criteria")] | length')"
+}
+
 test_v_align_matches_by_text_then_position_and_keeps_the_claim() {
   local py="$PLUGIN_ROOT/scripts/lib/criteria.py"
   echo '["A thing", "B thing"]' >c.json
@@ -414,6 +430,86 @@ test_v_the_orchestrator_brief_reads_verdicts_not_transcripts_or_diffs() {
   [ -f "$v" ] || fail "no verifier brief"
   assert_contains "$(cat "$v")" "evidence-contract.md"
   assert_contains "$(cat "$PLUGIN_ROOT/skills/implement-plan/SKILL.md")" "evidence.sh digest"
+}
+
+# ------------------------------------------- the process claims (#453)
+# The verifier fails an attempt whose record names another plugin version than
+# the run's, or shows no tdd or code-review skill run. Red-first order is not
+# checked.
+
+RUN_PLUGIN_VERSION=0.15.0
+process_verdict() { # runs a returned ticket through start and judge
+  # A run whose wave started on RUN_PLUGIN_VERSION (the worker reads it from the state).
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.waves = [{wave: 1, plugin_version: "'"$RUN_PLUGIN_VERSION"'"}]'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+}
+
+test_v_a_record_from_another_plugin_version_fails_the_attempt_naming_both_versions() {
+  setup_wave
+  export WORKER_PLUGIN_VERSION=0.12.0
+  process_verdict
+  local run_version=$RUN_PLUGIN_VERSION
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "fail 2/2 retry:"
+  assert_contains "$JUDGE_OUT" "0.12.0"
+  assert_contains "$JUDGE_OUT" "$run_version"
+  assert_eq fail "$(state_get '.tickets["1"].evidence.verdict')"
+  assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "plugin version 0.12.0"
+  assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "$run_version"
+}
+
+test_v_the_retry_note_names_a_process_failure_beside_an_unmet_criterion() {
+  setup_wave
+  export WORKER_PLUGIN_VERSION=0.12.0 VERIFIER_UNMET="It says hi"
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  local reason=
+  reason=$(state_get '.tickets["1"].failures[-1].reason')
+  assert_contains "$reason" "1 of 2 criteria unmet, first: It says hi"
+  assert_contains "$reason" "plugin version 0.12.0, the run's is $RUN_PLUGIN_VERSION"
+}
+
+test_v_a_record_with_no_plugin_version_fails_the_attempt() {
+  setup_wave
+  export WORKER_PLUGIN_VERSION=""
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "no plugin version"
+}
+
+test_v_a_record_with_no_tdd_invocation_fails_the_attempt() {
+  setup_wave
+  export WORKER_SKILLS="mattpocock-skills:code-review"
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "mattpocock-skills:tdd"
+  assert_eq fail "$(state_get '.tickets["1"].evidence.verdict')"
+}
+
+test_v_a_record_with_no_review_invocation_fails_the_attempt() {
+  setup_wave
+  export WORKER_SKILLS="mattpocock-skills:tdd code-review"
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "mattpocock-skills:code-review"
+}
+
+test_v_a_record_with_no_skills_fails_the_attempt() {
+  setup_wave
+  export WORKER_SKILLS=none
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "mattpocock-skills:tdd"
+}
+
+test_v_a_complete_record_passes_the_process_checks() {
+  setup_wave
+  process_verdict
+  assert_eq 0 "$JUDGE_STATUS"
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq "[]" "$(state_get '.tickets["1"].evidence.process_failures')"
 }
 
 # ------------------------------------------------ the recorded checks (#98)
@@ -806,4 +902,48 @@ test_v_checks_run_records_how_long_each_check_took() {
   vd_standards "$s" "sleep 1"
   out=$("$SCRIPTS/checks.sh" run --file "$s" --in "$TEST_TMPDIR")
   [ "$(jq -r '.results[0].seconds' <<<"$out")" -ge 1 ] || fail "no seconds recorded: $out"
+}
+
+# #269: the verifier compares the integration commit the worker last merged
+# with the integration tip it saw, and notes a stale one.
+test_v_the_verifier_notes_a_worker_whose_integration_commit_is_behind_the_tip() {
+  setup_wave
+  returned_ticket
+  local iwt= tip= base=
+  base=$(git -C "$PROJECT" rev-parse run/r1)
+  iwt=$(state_get '.integration.worktree')
+  echo sibling >"$iwt/sibling.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -m "a sibling lands"
+  tip=$(git -C "$PROJECT" rev-parse run/r1)
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT" "a stale commit is noted, not failed"
+  assert_eq "$tip $base false 1" "$(state_get '.tickets["1"].evidence.integration | "\(.tip) \(.merged) \(.current) \(.behind)"')"
+  assert_contains "$(state_get '.tickets["1"].evidence.integration.note')" "1 commit(s) behind the tip ${tip:0:7}"
+  assert_contains "$("$SCRIPTS/evidence.sh" comment "$RUN_DIR" 1)" "- **Integration:** The worker last merged run/r1"
+}
+
+test_v_a_worker_that_merged_the_integration_tip_is_current() {
+  setup_wave
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "true 0 null" "$(state_get '.tickets["1"].evidence.integration | "\(.current) \(.behind) \(.note)"')"
+}
+
+# An urgent ticket branches from main and merges main before hand-in, so the
+# verifier compares it with main's tip, not the integration branch's (#269).
+test_v_an_urgent_tickets_integration_commit_is_compared_with_main() {
+  setup_wave
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true'
+  local iwt=
+  iwt=$(state_get '.integration.worktree')
+  echo sibling >"$iwt/sibling.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -m "a sibling lands"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "$(git -C "$PROJECT" symbolic-ref --short HEAD) true" "$(state_get '.tickets["1"].evidence.integration | "\(.branch) \(.current)"')"
 }

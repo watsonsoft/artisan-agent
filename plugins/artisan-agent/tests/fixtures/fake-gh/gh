@@ -52,7 +52,8 @@
 #                         starts a workflow_dispatch run (run-<id>.json, ids from 9001) on the
 #                         branch's tip in the git repo FAKE_GH_REMOTE (a path; the branch must exist
 #                         there). How it goes, from files the test writes in $FAKE_GH_DIR:
-#                           ci-outcome      success (default) | any other conclusion (failure, cancelled, ...) | never (stays in_progress) | queued (no runner ever takes it: stays queued)
+#                           ci-outcome      success (default) | any other conclusion (failure, cancelled, ...) | never (stays in_progress) | queued (no runner ever takes it: stays queued) | waiting-started (run status waiting, its jobs in_progress: an environment gate) | queued-job-started (run status queued, a job in_progress)
+#                           ci-list-blank-after  N: from the (N+1)th gh run list on, the list is empty (a failed poll)
 #                           ci-red-if-file  a path: a commit whose tree has it concludes failure (wins over ci-outcome)
 #                           ci-red-outcome  the conclusion ci-red-if-file gives instead of failure (timed_out, ...)
 #                           ci-sha          a head SHA to report instead of the branch's tip
@@ -60,6 +61,10 @@
 #                           ci-job-details  a JSON object, job name -> {steps, annotations}: merged into that job
 #                                           (the steps gh run view --json jobs gives; the annotations gh api serves)
 #                           ci-unavailable  present: the dispatch fails, as with GitHub down
+#                           ci-rate-limited present: the dispatch fails with GitHub's HTTP 403 rate limit error (#460)
+#                           rate-limit      "REMAINING RESET_IN_SECONDS": what gh api rate_limit reports
+#                                           (the core limit; reset is that many seconds from the call);
+#                                           absent, 5000 left; with more lines, each call uses up the first
 #                           ci-no-runner    a JSON list of job names no runner picks up (#258): each is
 #                                           cancelled with GitHub's "not acquired by Runner" annotation
 #                                           and the run concludes failure, though every job that ran passed
@@ -82,6 +87,11 @@
 #                         the failed jobs' log ("<job>\t<step>\t<timestamp> <line>"): the file
 #                         ci-log-failed-<id>, else ci-log-failed, the test writes in $FAKE_GH_DIR;
 #                         with neither, it fails
+#                         with a file gh-old in $FAKE_GH_DIR it is gh 2.46: --json attempt fails
+#                         (Unknown JSON field) and so does --log-failed (#437)
+#   gh api repos/<repo>/actions/runs/<id>                  the run, with run_attempt
+#   gh api repos/<repo>/actions/runs/<id>/jobs             the failed jobs, one per job name in the log file
+#   gh api repos/<repo>/actions/jobs/<n>/logs              the nth job's raw log lines (no job or step prefix)
 #   gh run rerun <id> [-R repo] [--failed]
 #                         a new attempt of the run (attempt + 1, as GitHub numbers them), concluded
 #                         at once: the file ci-rerun-outcome if the test wrote one, else as the
@@ -173,26 +183,46 @@ no_runner_jobs() { # id attempt
 }
 NO_RUNNER_MESSAGE="The job was not acquired by Runner of type hosted even after multiple attempts"
 
-api_method=GET api_fields= api_input=
+api_method=GET api_fields= api_input= api_jq=
 if [ "${1:-}" = api ]; then
   shift
-  api_args=("$@")
+  api_args=("$@") api_rest=()
   path=
   while [ $# -gt 0 ]; do
     case "$1" in
-      --method|-X) api_method=$2; shift 2 ;;
-      -F|-f|--field|--raw-field) api_fields="$api_fields $2"; shift 2 ;;
-      --input) api_input=$2; shift 2 ;;
+      --jq|-q) api_jq=$2; shift 2; continue ;;
+      --paginate) shift; continue ;;
+    esac
+    api_rest+=("$1")
+    case "$1" in
+      --method|-X) api_rest+=("$2"); api_method=$2; shift 2 ;;
+      -F|-f|--field|--raw-field) api_rest+=("$2"); api_fields="$api_fields $2"; shift 2 ;;
+      --input) api_rest+=("$2"); api_input=$2; shift 2 ;;
       -*) shift ;;
       *) path=$1; shift ;;
     esac
   done
   set -- api "$path"
+  # --jq: the answer for the same call without it, through the filter.
+  if [ -n "$api_jq" ]; then
+    "$0" api "${api_rest[@]}" | jq -r "$api_jq"
+    exit "${PIPESTATUS[0]}"
+  fi
 fi
 
 case "${1:-} ${2:-}" in
   "api "*)
     path=$2
+    if [ "$path" = rate_limit ]; then
+      rl=5000; rs=3600
+      if [ -s "$FAKE_GH_DIR/rate-limit" ]; then
+        read -r rl rs <"$FAKE_GH_DIR/rate-limit"
+        # With more lines, each call uses up the first.
+        [ "$(wc -l <"$FAKE_GH_DIR/rate-limit")" -le 1 ] || { sed 1d "$FAKE_GH_DIR/rate-limit" >"$FAKE_GH_DIR/rate-limit.tmp" && mv "$FAKE_GH_DIR/rate-limit.tmp" "$FAKE_GH_DIR/rate-limit"; }
+      fi
+      jq -cn --argjson r "$rl" --argjson s "$rs" '{resources: {core: {limit: 5000, remaining: $r, reset: ((now | floor) + $s)}}}'
+      exit 0
+    fi
     if [ "$path" = graphql ]; then
       req=$( [ "$api_input" = - ] && cat || cat "$api_input" )
       printf '%s' "$req" | jq -e '.query | test("updateIssueComment")' >/dev/null 2>&1 \
@@ -295,6 +325,26 @@ case "${1:-} ${2:-}" in
           if [ -f "$(issue_file "$b")" ]; then jq -c '{number, title, state}' "$(issue_file "$b")"
           else jq -cn --argjson b "$b" '{number: $b, state: "open"}'; fi
         done | jq -s . ;;
+      repos/*/actions/runs/*/jobs)
+        n=${path%/jobs}; n=${n##*/}
+        [ -f "$FAKE_GH_DIR/run-$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        # The failed jobs, from the log file the test wrote: one job per distinct name, numbered from 1.
+        # A run with its own log file numbers its jobs <run id>000 + n, so the logs call below finds that file.
+        lf="$FAKE_GH_DIR/ci-log-failed-$n"; base=0; [ -f "$lf" ] && base=$((n * 1000)); [ -f "$lf" ] || lf="$FAKE_GH_DIR/ci-log-failed"
+        if [ -f "$lf" ]; then cut -f1 "$lf" | awk '!s[$0]++' | jq -Rc --slurp --argjson b "$base" 'split("\n")[:-1] | {jobs: (to_entries | map({id: ($b + .key + 1), name: .value, conclusion: "failure"}))}'
+        else echo '{"jobs": []}'; fi ;;
+      repos/*/actions/jobs/*/logs)
+        n=${path%/logs}; n=${n##*/}
+        # The run's log file is the one the test wrote; run ids are not in this path.
+        lf=$(ls "$FAKE_GH_DIR"/ci-log-failed* 2>/dev/null | head -1)
+        if [ "$n" -ge 1000 ] 2>/dev/null; then lf="$FAKE_GH_DIR/ci-log-failed-$((n / 1000))"; n=$((n % 1000)); fi
+        [ -n "$lf" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        name=$(cut -f1 "$lf" | awk '!s[$0]++' | sed -n "${n}p")
+        awk -F'\t' -v j="$name" '$1 == j { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$lf" ;;
+      repos/*/actions/runs/*)
+        n=${path##*/}
+        [ -f "$FAKE_GH_DIR/run-$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        jq -c '. + {id: .databaseId, run_attempt: (.attempt // 1)}' "$FAKE_GH_DIR/run-$n.json" ;;
       repos/*/issues/*)
         n=${path##*/}
         need_issue "$n"
@@ -463,6 +513,7 @@ case "${1:-} ${2:-}" in
       esac
     done
     [ -n "$wf" ] && [ -n "$ref" ] || { echo "gh: workflow run needs a workflow and --ref" >&2; exit 1; }
+    [ ! -e "$FAKE_GH_DIR/ci-rate-limited" ] || { echo "gh: HTTP 403: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID." >&2; exit 1; }
     [ ! -e "$FAKE_GH_DIR/ci-unavailable" ] || { echo "gh: HTTP 503: Service Unavailable" >&2; exit 1; }
     : "${FAKE_GH_REMOTE:?set FAKE_GH_REMOTE to the git repo CI runs from}"
     sha=$(git -C "$FAKE_GH_REMOTE" rev-parse -q --verify "refs/heads/$ref^{commit}") \
@@ -486,10 +537,11 @@ case "${1:-} ${2:-}" in
     jq -n --argjson id "$id" --arg wf "$wf" --arg b "$ref" --arg sha "$sha" --arg o "$outcome" --argjson jobs "$jobs" --argjson details "$details" \
       --arg now "$now" --arg repo "${FAKE_GH_REPO:-local/sample}" --argjson in "$inputs" --arg title "$title" \
       --argjson nr "$(no_runner_jobs "$id" 1)" '
-      (if $o == "never" then {status: "in_progress", conclusion: null} elif $o == "queued" then {status: "queued", conclusion: null} else {status: "completed", conclusion: $o} end) as $s
+      (if $o == "never" then {status: "in_progress", conclusion: null} elif $o == "queued" then {status: "queued", conclusion: null} elif $o == "waiting-started" then {status: "waiting", conclusion: null} elif $o == "queued-job-started" then {status: "queued", conclusion: null} else {status: "completed", conclusion: $o} end) as $s
+      | (if $o == "waiting-started" or $o == "queued-job-started" then {status: "in_progress", conclusion: null} else $s end) as $js
       | [$jobs | to_entries[] | {databaseId: ($id * 100 + .key + 1), name: .value}
           + (if (.value | IN($nr[])) then {status: "completed", conclusion: "cancelled", no_runner: true}
-             else {status: $s.status, conclusion: $s.conclusion} end)
+             else {status: $js.status, conclusion: $js.conclusion} end)
           + ($details[.value] // {})] as $j
       | {databaseId: $id, attempt: 1, workflowName: $wf, displayTitle: $title, headBranch: $b, headSha: $sha, event: "workflow_dispatch",
          url: "https://github.com/\($repo)/actions/runs/\($id)", createdAt: $now, updatedAt: $now, inputs: $in}
@@ -510,6 +562,12 @@ case "${1:-} ${2:-}" in
         *) echo "gh (fake): run list: unsupported: $1" >&2; exit 1 ;;
       esac
     done
+    # ci-list-blank-after N: from the (N+1)th run list on, the list is empty (a failed poll, a rate limit).
+    if [ -s "$FAKE_GH_DIR/ci-list-blank-after" ]; then
+      lc=$(cat "$FAKE_GH_DIR/list-count" 2>/dev/null || echo 0)
+      printf '%s' "$((lc + 1))" >"$FAKE_GH_DIR/list-count"
+      if [ "$lc" -ge "$(cat "$FAKE_GH_DIR/ci-list-blank-after")" ]; then echo '[]'; exit 0; fi
+    fi
     out=$(for f in "$FAKE_GH_DIR"/run-*.json; do [ -f "$f" ] || continue; cat "$f"; done \
       | jq -sc --arg wf "$wf" --arg br "$br" --arg ev "$ev" --argjson l "$limit" '
           map(select(($wf == "" or .workflowName == $wf) and ($br == "" or .headBranch == $br) and ($ev == "" or .event == $ev)) | del(.jobs))
@@ -517,11 +575,11 @@ case "${1:-} ${2:-}" in
     if [ -n "$filter" ]; then printf '%s' "$out" | jq -r "$filter"; else printf '%s\n' "$out"; fi ;;
   "run view")
     shift 2
-    id= filter= logfailed=
+    id= filter= logfailed= fields=
     while [ $# -gt 0 ]; do
       case "$1" in
         -R|--repo) check_repo "$2"; shift 2 ;;
-        --json) shift 2 ;;
+        --json) fields=$2; shift 2 ;;
         -q|--jq) filter=$2; shift 2 ;;
         --log-failed) logfailed=1; shift ;;
         -*) echo "gh (fake): run view: unsupported: $1" >&2; exit 1 ;;
@@ -529,6 +587,11 @@ case "${1:-} ${2:-}" in
       esac
     done
     [ -f "$FAKE_GH_DIR/run-$id.json" ] || { echo "gh: run $id not found (HTTP 404)" >&2; exit 1; }
+    # gh-old: gh 2.46, which has no attempt field (#437); it stands for a gh the gate must not lean on.
+    if [ -e "$FAKE_GH_DIR/gh-old" ]; then
+      case ",$fields," in *,attempt,*) echo 'Unknown JSON field: "attempt"' >&2; exit 1 ;; esac
+      [ -z "$logfailed" ] || { echo "gh (fake, gh-old): run view --log-failed is not used by the gate" >&2; exit 1; }
+    fi
     if [ -n "$logfailed" ]; then
       if [ -f "$FAKE_GH_DIR/ci-log-failed-$id" ]; then cat "$FAKE_GH_DIR/ci-log-failed-$id"; exit 0; fi
       [ -f "$FAKE_GH_DIR/ci-log-failed" ] || { echo "gh: log not found" >&2; exit 1; }

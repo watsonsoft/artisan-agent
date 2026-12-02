@@ -22,7 +22,9 @@
 #               .artisan-agent/runs/run-lock-overrides.jsonl. A lock held here
 #               still exits 3.
 #
-# A lock whose pid is dead is stale and does not count. A one-off state write
+# A lock whose pid is dead is stale and does not count; nor does the lock of a
+# run that has ended (#454), whatever its pid: a Run chat can stay open long
+# after the run's end gate ended it. A one-off state write
 # takes the lock for a moment too, so a check can be refused for that moment;
 # retry. Exit status: 0 free, 1 error, 2 usage, 3 held here, 4 maybe open
 # elsewhere.
@@ -31,6 +33,11 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+
+# run_ended dir: the run's state says its end gate has ended it.
+run_ended() {
+  jq -e '(.end_gate.status // "") == "ended"' "$1/state.json" >/dev/null 2>&1
+}
 
 # The runs live here: folders with a state file, live on this machine
 # (state_location_guard) and not ended. One id per line.
@@ -131,7 +138,7 @@ case "${1:-}" in
     for lock in "$runs"/*/state.lock; do
       [ -L "$lock" ] || continue
       pid=$(readlink "$lock")
-      if state_pid_alive "$pid"; then
+      if state_pid_alive "$pid" && ! run_ended "$(dirname "$lock")"; then
         printf '%s %s\n' "$(basename "$(dirname "$lock")")" "$pid"
         exit 3
       fi

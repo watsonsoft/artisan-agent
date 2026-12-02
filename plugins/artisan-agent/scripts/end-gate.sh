@@ -676,6 +676,15 @@ cmd_open() {
   echo "$num"
 }
 
+# Reworks the end gate's own cards opened (#471) that haven't merged: "#n, #m".
+open_reworks() {
+  get -r "$STATE_JQ_DEFS"'. as $s
+    | [(.review_gates // [])[] | select(.folded_into == "end") | (.reworks // [])[] | .ticket | tostring
+       | select(. as $t | ($s.tickets[$t].status // "queued") as $st
+                | ($st == "merged" or $st == "closed" or (out_of_run | index($st))) | not)]
+    | unique | map("#" + .) | join(", ")'
+}
+
 open_deferred() {
   get -r "$(state_deferred_gates_jq)"'| map("\(.title) #\(.issue)") | join("; ")'
 }
@@ -777,6 +786,9 @@ cmd_approve() {
   st=$(status_word)
   [ "$st" = not-due ] || [ -z "$(open_deferred)" ] \
     || refuse "deferred gates are still waiting here; answer each first: $(open_deferred)"
+  # A rework opened from a card at this gate (gate.sh change, #471) is built and merged first.
+  [ "$st" = not-due ] || [ -z "$(open_reworks)" ] \
+    || refuse "reworks opened at this gate are still to merge: $(open_reworks). Approve once they have merged"
   # Nothing an open decision touches reaches main before it is ruled on.
   [ "$st" = not-due ] || need_ruled "The end gate can't be approved"
   # No PR is cut while a Human check is open, unless it is deferred past the run.
@@ -988,6 +1000,13 @@ tidy_run() {
   "$SCRIPT_DIR/tidy.sh" "$RUN_DIR" || echo "end-gate.sh: the tidy sweep failed; run tidy.sh $RUN_DIR" >&2
 }
 
+# The run has ended: drop the state lock the chat held, so a chat that stays
+# open does not block the next run. Only the writer's own lock, or a dead
+# holder's; a live holder that is someone else keeps it (state_unlock).
+release_lock() {
+  state_unlock "$RUN_DIR" "$(state_writer_pid)" || echo "end-gate.sh: the run's state lock is held by another process; run-lock.sh check treats it as stale now the run has ended" >&2
+}
+
 cmd_finish() {
   [ $# -eq 1 ] || usage
   open_run "$1"
@@ -998,6 +1017,7 @@ cmd_finish() {
     retire_designs || die "some designs are not retired; fix that and run end-gate.sh finish again"
     if [ -n "$waiting" ]; then echo "Run $RUN_ID has ended; designs still waiting on their PR's merge:$waiting."
     else echo "Run $RUN_ID has ended; every design it ships is retired."; fi
+    release_lock   # the chat may have taken it back since (#454)
     tidy_run
     return 0
   fi
@@ -1032,6 +1052,7 @@ cmd_finish() {
       | event({event: "run-ended", prs: ((.end_gate.prs // []) | map(.url))}; $now)'
     echo "Run $RUN_ID ended: $have PR(s) to $(main_branch); in-run removed from$done_list."
   fi
+  release_lock   # an ended run holds no lock (#454)
   [ -z "$waiting" ] || echo "Designs waiting on their PR's merge (run end-gate.sh finish $RUN_DIR again after it merges):$waiting."
   [ "$outside" -eq 1 ] || [ "$auto" -eq 1 ] || stack_steps "$(get -c '.end_gate.prs // []')"
   file_kept_cards   # files it now if approving couldn't

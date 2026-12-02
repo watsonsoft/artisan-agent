@@ -659,17 +659,52 @@ test_build_reads_a_drafts_missing_acceptance_from_the_issue_and_flags_it() {
   assert_eq "" "$(cat "$TEST_TMPDIR/err")"
 }
 
-test_build_uses_a_drafts_acceptance_as_is_and_does_not_read_its_issue() {
+test_build_uses_a_drafts_acceptance_as_is_and_takes_no_criteria_from_its_issue() {
   make_project
   write_draft "$TEST_TMPDIR/draft.json"
   put_issue 10 $'## Acceptance criteria\n- [ ] the banner looks right in game\n'
   put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
   jq '.tickets["10"].acceptance = ["retries twice"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
-  : >"$FAKE_GH_DIR/calls"
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
   assert_eq '[]' "$(jq -c .human_check_flags "$TEST_TMPDIR/plan.json")"
-  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "issue view 10"
-  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "issue view 11"
+  assert_eq '["retries twice"]' "$(jq -c '.tickets["10"].acceptance' "$TEST_TMPDIR/plan.json")"
+}
+
+# ------------------------------------------------- playtest checklists (#459)
+
+test_build_flags_a_playtest_checklist_item_the_drafts_acceptance_leaves_out() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  put_issue 10 $'## Acceptance criteria\n- [ ] retries twice\n\n## Playtest checklist\n- [ ] the door opens\n- [x] the lamp lights\n\n## Notes\n- [ ] unrelated box\n'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  jq '.tickets["10"].acceptance = ["retries twice"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
+  assert_eq '[{"ticket":"10","criterion":"the door opens","phrase":"playtest checklist"},{"ticket":"10","criterion":"the lamp lights","phrase":"playtest checklist"}]' \
+    "$(jq -c .human_check_flags "$TEST_TMPDIR/plan.json")"
+  assert_eq '["retries twice"]' "$(jq -c '.tickets["10"].acceptance' "$TEST_TMPDIR/plan.json")"
+  assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "| #10 (Retry failed uploads) | the door opens | \"playtest checklist\" |"
+  assert_status 1 "$SCRIPTS/state.sh" init "$PROJECT/.artisan-agent/runs/r1" "$TEST_TMPDIR/plan.json"
+}
+
+test_build_flags_a_playtest_item_once_when_the_draft_already_lists_it() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  put_issue 10 $'**Playtest:**\n- [ ] The door  opens in game\n'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  jq '.tickets["10"].acceptance = ["retries twice", "the door opens in game"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
+  assert_eq '1' "$(jq '[.human_check_flags[] | select(.ticket == "10")] | length' "$TEST_TMPDIR/plan.json")"
+}
+
+test_a_playtest_item_can_be_overridden_with_a_reason() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  put_issue 10 $'## Playtest\n- [ ] the door opens\n'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  jq '.tickets["10"].acceptance = ["retries twice"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json" \
+    --override-human-check 10 "the door opens" --why "a unit test shows it") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[]' "$(jq -c .human_check_flags "$TEST_TMPDIR/plan.json")"
 }
 
 test_build_succeeds_when_an_issue_cant_be_read_and_names_the_unchecked_tickets() {
@@ -739,6 +774,20 @@ test_a_ticket_with_no_criteria_anywhere_makes_the_plan_unapprovable_and_is_named
   assert_contains "$msg" "#10"
   assert_contains "$msg" "Acceptance criteria"
   assert_status 1 "$SCRIPTS/state.sh" init "$PROJECT/.artisan-agent/runs/r1" "$TEST_TMPDIR/plan.json"
+}
+
+# #480: a draft's hand-written acceptance list does not hide a ticket whose
+# body has no checkboxes: verify.sh reads the tracker, so it would refuse.
+test_a_drafts_own_acceptance_does_not_hide_a_body_with_no_checkboxes() {
+  make_project
+  write_draft "$TEST_TMPDIR/draft.json"
+  jq '.tickets["10"].acceptance = ["written by hand from prose"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  put_issue 10 $'## What\n**Done when:** it retries'
+  put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
+  assert_eq '["10"]' "$(jq -c .criteria_missing "$TEST_TMPDIR/plan.json")"
+  assert_eq '["written by hand from prose"]' "$(jq -c '.tickets["10"].acceptance' "$TEST_TMPDIR/plan.json")" "the draft's list is kept"
+  assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "Not approvable yet: 1 ticket(s) with no acceptance criteria"
 }
 
 # #215: a plan built from to-plan.sh graph takes a ticket's criteria from its
@@ -862,6 +911,32 @@ test_config_knows_merge_gate_and_its_default_is_empty() {
   make_project
   printf 'merge_gate: local\n' >>"$PROJECT/.artisan-agent/config.yml"
   assert_eq '"local"' "$(cd "$PROJECT" && config get merge_gate)"
+}
+
+test_a_local_merge_gate_warns_of_checks_that_never_run_locally() {
+  make_project
+  cat >"$PROJECT/CODING_STANDARDS.md" <<'MD'
+# Coding standards
+
+## Checks
+
+- `sh test.sh`: proven to fail on 2026-11-01, breaking: flipped an assertion
+- `sh e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (runs_locally: never)
+MD
+  write_draft "$TEST_TMPDIR/draft.json"
+  set_host_gate local
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '["sh e2e.sh"]' "$(jq -c '[.local_gate_skipped_checks[].command]' "$TEST_TMPDIR/plan.json")"
+  local view=
+  view=$(plan render "$TEST_TMPDIR/plan.json")
+  assert_contains "$view" "sh e2e.sh"
+  assert_contains "$view" "runs_locally: never"
+  assert_contains "$view" "this machine's host.json"
+  # On a CI gate those checks run, so there is nothing to warn of.
+  set_host_gate ci
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[]' "$(jq -c '.local_gate_skipped_checks' "$TEST_TMPDIR/plan.json")"
+  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "runs_locally: never"
 }
 
 test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {

@@ -56,3 +56,9 @@ test_a_declared_or_transitive_edge_or_a_self_cite_is_not_flagged() {
   build_draft '.tickets["20"].blocked_by = ["10"] | .tickets["20"].acceptance = ["uses the table from #10", "#20 stays quiet"]'
   assert_eq '[]' "$(jq -c .undeclared_dependency_flags "$TEST_TMPDIR/plan.json")"
 }
+
+test_a_criterion_citing_a_ticket_outside_the_run_is_not_flagged() {
+  make_project
+  build_draft '.tickets["20"].acceptance = ["matches the table in #99"]'
+  assert_eq '[]' "$(jq -c .undeclared_dependency_flags "$TEST_TMPDIR/plan.json")"
+}

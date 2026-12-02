@@ -69,6 +69,26 @@ test_hitting_the_turn_cap_is_a_failed_attempt() {
   assert_eq "failed turns" "$(finished turns)"
 }
 
+test_hitting_the_turn_cap_with_a_complete_result_goes_to_the_verifier() {
+  setup_run
+  assert_eq "completed max-turns" "$(finished turns-done)"
+}
+
+test_hitting_the_turn_cap_with_a_result_that_is_not_complete_still_fails() {
+  setup_run
+  assert_eq "failed turns" "$(finished turns-failed)"
+}
+
+test_an_orchestrator_hitting_the_turn_cap_still_fails() {
+  setup_run
+  finished turns-done >/dev/null
+  mkdir -p "$RUN/workers/orchestrator-w1.1"
+  cp "$RUN/workers/46.1/output.json" "$RUN/workers/orchestrator-w1.1/output.json"
+  cp "$RUN/results/46.1.exit.json" "$RUN/results/orchestrator-w1.1.exit.json"
+  cp "$RUN/results/46.1.result.json" "$RUN/results/orchestrator-w1.1.result.json"
+  assert_eq "failed turns" "$("$PLUGIN_ROOT/scripts/classify-worker.sh" "$RUN" orchestrator-w1 1)"
+}
+
 test_passing_the_deadline_is_a_failed_attempt() {
   setup_run
   export FAKE_CLAUDE_SLEEP=30

@@ -82,6 +82,34 @@ test_a_reported_but_unmerged_blocker_does_not_unblock() {
   case " $frontier" in *" 12 "*) fail "12 dispatchable on a reported, unmerged blocker: [$frontier]" ;; esac
 }
 
+test_a_blocker_set_in_the_run_state_holds_a_ticket_off_the_frontier() {
+  setup_run
+  # 14 has no tracker edge; the state says 11 blocks it (#470).
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["14"].blocked_by = ["11"]'
+  assert_eq "11" "$("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ' | sed 's/ $//')" "14 waits for 11"
+  assert_eq '[{"number":"11","from":"state"}]' "$(state_get '.tickets["14"].blockers_waiting | tojson')"
+  branch_with_commit 11
+  merge_ticket 11 >/dev/null
+  assert_eq "12 14" "$("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ' | sed 's/ $//')" "11 merged, 14 free"
+  assert_eq null "$(state_get '.tickets["14"].blockers_waiting | tojson')"
+}
+
+test_a_state_blocker_outside_the_run_must_be_closed() {
+  setup_run
+  stub_issue 77 open
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["14"].blocked_by = [77]'
+  case " $("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ')" in *" 14 "*) fail "14 on the frontier behind an open outside blocker" ;; esac
+  stub_issue 77 closed
+  case " $("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ')" in *" 14 "*) ;; *) fail "14 not freed by a closed outside blocker" ;; esac
+}
+
+test_a_blocker_on_both_sources_is_named_once_from_both() {
+  setup_run
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["12"].blocked_by = ["11"]'
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  assert_eq '[{"number":"11","from":"tracker and state"}]' "$(state_get '.tickets["12"].blockers_waiting | tojson')"
+}
+
 test_a_ticket_closed_on_the_tracker_without_a_merge_leaves_the_run() {
   setup_run
   stub_issue 14 closed
