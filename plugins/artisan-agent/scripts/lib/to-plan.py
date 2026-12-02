@@ -419,6 +419,15 @@ def human_check_flags(tickets, overrides, words=None):
             m = criteria.after_merge_criterion(c)
             if m:
                 out.append({"ticket": n, "criterion": c, "phrase": m, "after_merge": True})
+        # A playtest checklist item in the ticket body (#459) is a person's to
+        # play, whether or not the draft's acceptance lists it.
+        listed = [criteria.norm(c) for c in tickets[n].get("acceptance") or []]
+        for c in tickets[n].get("playtest") or []:
+            if overridden(overrides, n, c):
+                continue
+            if criteria.norm(c) in listed and any(f["ticket"] == n and f["criterion"] == c for f in out):
+                continue
+            out.append({"ticket": n, "criterion": c, "phrase": "playtest checklist"})
     return out
 
 
@@ -505,7 +514,7 @@ def add_overrides(plans, tickets, new):
             raise Refusal("an override of #%s needs --why: the reason the criterion stays" % n)
         if n not in tickets:
             raise Refusal("#%s is not in the graph" % n)
-        c = match_criterion(tickets[n].get("acceptance") or [], c, n)
+        c = match_criterion((tickets[n].get("acceptance") or []) + [x for x in tickets[n].get("playtest") or [] if x not in (tickets[n].get("acceptance") or [])], c, n)
         have = plans.setdefault(OVERRIDE_KEYS[kind], [])
         have[:] = [h for h in have if not (str(h.get("ticket")) == n and h.get("criterion") == c)]
         have.append({"ticket": n, "criterion": c, "why": why})

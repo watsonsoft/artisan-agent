@@ -15,6 +15,12 @@ Usage:
       This is the one rule for which checkboxes are a ticket's criteria:
       to-plan.sh graph and split-human-check read a body by it too
       (extract_lines, which also gives each criterion's line index).
+  python3 -I criteria.py playtest < body.md
+      the checkbox lines of the body's playtest checklist as a JSON array of
+      strings (#459): those under a heading or an "**...playtest...:**" bold
+      label whose text contains "playtest", up to the next heading of the same
+      or a higher level (or the next bold label). Only a person can play, so
+      plan.sh build flags each as a Human check.
   python3 -I criteria.py ticket < issue.json
       a ticket's criteria and where they came from, as JSON {criteria, source}
       from the issue as `gh issue view --json body,comments` prints it. The
@@ -134,6 +140,31 @@ def extract_lines(lines):
 
 def extract(lines):
     return [c for _, c in extract_lines(lines)]
+
+
+def playtest(lines):
+    """The checkbox lines of a body's playtest checklist (#459): those under a
+    heading, or a bold label, whose text contains "playtest", up to the next
+    heading of the same or a higher level (or the next bold label). Text is
+    kept verbatim; the Acceptance criteria rule is not applied to them."""
+    found, inside, level, by_heading = [], False, 0, False
+    for line in lines:
+        h = HEADING.match(line)
+        if h:
+            depth = len(h.group(1))
+            if "playtest" in h.group(2).casefold():
+                inside, level, by_heading = True, depth, True
+            elif inside and depth <= level:
+                inside = False
+            continue
+        label = LABEL.match(line)
+        if label and not by_heading:
+            inside = "playtest" in label.group(1).casefold()
+            continue
+        m = BOX.match(line)
+        if m and inside:
+            found.append(m.group(1))
+    return found
 
 
 # A criterion about CI, the merge gate or the PR (#174): a run can't judge
@@ -424,6 +455,8 @@ def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "extract" and len(argv) == 2:
         print(json.dumps(extract(sys.stdin.read().split("\n"))))
+    elif cmd == "playtest" and len(argv) == 2:
+        print(json.dumps(playtest(sys.stdin.read().split("\n"))))
     elif cmd == "ticket" and len(argv) == 2:
         try:
             issue = json.load(sys.stdin)
