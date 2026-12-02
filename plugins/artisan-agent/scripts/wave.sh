@@ -196,6 +196,8 @@
 #       the Artisan has fixed the base: clears a park on a red base and
 #       decides its base-red decision; the parked tickets, still verified,
 #       are merged afresh by the next merge. 6: not parked on a red base.
+#       To send the parked tickets back to workers instead (the merge's
+#       failure is theirs): state.sh decide <run-dir> <id> retry --note TEXT (#457).
 #   wave.sh unpark-ci <run-dir> [--by NAME]
 #       the Artisan clears a park on CI: the parked ticket's next merge
 #       retries the gate on the same merge commit. 6: not parked on CI.
