@@ -703,6 +703,7 @@ STATE_JQ_DEFS='
                | select(.value.status == "folded" and .value.folded_into == $into) | .key][]) as $i (.;
         .review_gates[$i] as $f
         | ($changed or $status == "redirected"
+           or any(($f.decisions // [])[]; .outcome? == "change")
            or any(($tg.decisions // [])[]; ((.ticket // "") | tostring) as $x
                   | .outcome? == "change" and ($f.tickets | index($x)) != null)) as $ch
         | .review_gates[$i] += {status: $status, answered_with: $into, approved_at: $at}
