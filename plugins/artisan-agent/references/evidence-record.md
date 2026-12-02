@@ -23,6 +23,8 @@ Skills cite this file rather than copying it: "write the evidence record as in `
 | `unsure` | yes | What the worker was unsure of, one sentence each; `[]` if nothing |
 | `decisions` | yes | The notable decisions the worker made alone, each a decision card (below); `[]` if none |
 | `review` | yes | `{"ran": true, "remarks": [...]}`, every `mattpocock-skills:code-review` remark with what was done about it (below) |
+| `plugin_version` | yes | The version of the plugin whose scripts and skills the worker ran, as `plugin.json` says (the version directory in `${CLAUDE_PLUGIN_ROOT}`'s path): `"0.15.0"`. The verifier fails the attempt when it isn't the plugin version of the run's wave, naming both (`evidence-contract.md`, "Process checks") |
+| `skills` | yes | The skills the worker invoked through the Skill tool, by full name: `["mattpocock-skills:tdd", "mattpocock-skills:code-review"]`. The verifier fails the attempt when `mattpocock-skills:tdd` or `mattpocock-skills:code-review` is missing. List only skills you called; naming one you didn't is a false record |
 | `findings` | yes | Work found outside the ticket: `{"title", "why", "blocks": [ticket ids]}`; `[]` if none |
 | `environment` | no | On a `failed` record only: `{"why": "what is broken"}` when the attempt stopped on the machine it depends on, not its code (#423): the suite host's build fails before any test runs (a tool not on PATH for a non-interactive ssh shell, a dependency missing there). The sweep parks the ticket `blocked` with an exception decision (reason `environment`) instead of queuing another attempt, and counts none; the Artisan fixes the host and retries it. Never for a failure your change causes or could fix |
 | `unmeetable` | no | Criteria no worker could meet in this environment, whatever it did (#186): `[{"criterion": "verbatim", "why": "what stands in the way"}]`, each also `"met": false` in `acceptance`. Only for real impossibility (recorded fixtures that don't exist yet, outside access the run doesn't have), never for running out of time or a criterion that is hard. The verifier says whether it agrees; if it does, `verify.sh judge` sends the ticket to an exception gate (`${CLAUDE_PLUGIN_ROOT}/references/gate-actions.md`, "A criterion no worker can meet") instead of another attempt; if not, the attempt fails as usual and the retry is told why. Leave it out when there are none |
@@ -132,6 +134,8 @@ For a worker's decision, `by` is `worker <ticket>`. `job` is the job the decisio
       "confidence": "provisional"
     }
   ],
+  "plugin_version": "0.15.0",
+  "skills": ["mattpocock-skills:tdd", "mattpocock-skills:code-review"],
   "review": {
     "ran": true,
     "remarks": [

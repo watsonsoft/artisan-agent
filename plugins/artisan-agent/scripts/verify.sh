@@ -553,7 +553,9 @@ CONTRACT_FILTER='
   # The process claims in the worker record (#453): its plugin version is that of
   # the run, and it invoked the tdd and code-review skills. Red-first order is not
   # checked. A failure fails the attempt, as an unmet criterion does.
+  # A hands-on ticket is the Artisan work, with a record human.sh writes: no checks.
   def process_failures($s; $k; $record):
+    if $k.human != null then [] else
     ([$s.waves[]? | objects | select(.wave == $k.wave) | .plugin_version // empty] | last
       // ([$s.waves[]? | objects | .plugin_version // empty] | last)) as $run
     | ($record.plugin_version // "" | tostring) as $rec
@@ -563,7 +565,7 @@ CONTRACT_FILTER='
          elif $rec != $run then "the record names plugin version \($rec), the run'"'"'s is \($run)"
          else empty end),
         (["mattpocock-skills:tdd", "mattpocock-skills:code-review"][] | select(. as $n | $sk | index($n) | not)
-          | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ];
+          | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ] end;
   . as $s | $s.tickets[$t] as $k
   | process_failures($s; $k; $record) as $process
   | ([$acc[] | select(.met)] | length) as $met

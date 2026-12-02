@@ -96,6 +96,7 @@ jq -n --arg t "$t" --arg c "$(git rev-parse HEAD)" '{ticket: $t, status: "comple
   acceptance: [{criterion: "it works", met: true, evidence: {tests: ["check.sh"]}}],
   tests: {suite_passed: true, command: "sh check.sh", summary: "suite ok"},
   unsure: [], decisions: [], review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 echo "$t.$n done" >>"$WAVES/worker.log"
 EOF
 }

@@ -65,6 +65,17 @@ A criterion about CI, the merge gate or the PR ("CI's `check` job is green on th
 - The slice gate's packet shows each one as "checked by the merge gate (run <id>)" with the gate's result (green, with the CI run when there is one; red; or not run yet), from `tickets.<t>.suite`; the ticket's comment says "checked by the merge gate" with it.
 - Ticket-writing guidance doesn't write them: a criterion a run can check says what the work leaves behind, such as "review notes committed at docs/review/<n>/" instead of "the PR shows the review notes", and there is no line about CI on the PR (`references/human-checks.md`, "Writing an agent ticket").
 
+## Process checks
+
+`judge` also checks two claims the worker's evidence record makes about how it worked (#453). Both are mechanical, and a failure of either fails the attempt as an unmet criterion does: a fresh worker gets the reason in its retry notes (`the record fails the process checks, first: …`), and the judge's line, the evidence comment (`Process`) and `process_failures` carry it.
+
+| Check | Passes when | A failure says |
+|---|---|---|
+| Plugin version | the record's `plugin_version` equals the plugin version of the wave the ticket ran in (`waves[].plugin_version` in the state file; the latest wave when the ticket records none) | `the record names plugin version <worker's>, the run's is <run's>`, or `the record names no plugin version (the run's is <run's>)`. A run with no wave recorded has no version to compare, so the check is skipped |
+| Skills ran | the record's `skills` lists both `mattpocock-skills:tdd` and `mattpocock-skills:code-review` (Claude Code's built-in `code-review` doesn't count) | `the record shows no <skill> invocation (skills: …)` |
+
+Whether tests were written red-first is not checked, and no other skill is. A hands-on ticket (the Artisan's own work, with a record `human.sh` writes) has no process checks.
+
 ## The evidence contract
 
 `tickets.<t>.evidence` in the state file, and the JSON at the foot of the ticket's evidence comment: the same object.
@@ -72,7 +83,8 @@ A criterion about CI, the merge gate or the PR ("CI's `check` job is green on th
 | Field | Values |
 |---|---|
 | `ticket`, `title`, `attempt`, `commit`, `base` | which work was verified: the worker's attempt, its commit and the integration commit it branched from |
-| `verdict` | `pass` when every criterion is met, needs a human check or is checked by the merge gate, else `fail` |
+| `verdict` | `pass` when every criterion is met, needs a human check or is checked by the merge gate, and the process checks found nothing, else `fail` |
+| `process_failures` | what the process checks found, one sentence each (`[]` when none; "Process checks" above); any makes the verdict `fail` |
 | `criteria_met`, `criteria_human`, `criteria_gate`, `criteria_total` | the counts: met, needing a human check, checked by the merge gate, all |
 | `criteria_after_merge` | of `criteria_human`, the ones measured on the run's PR or CI run after merge (#244) |
 | `human_check` | the Human check the `human` criteria moved to, when there are any (a ticket with a `ticket_path` has none: its `unsure` says to move them by hand) |
