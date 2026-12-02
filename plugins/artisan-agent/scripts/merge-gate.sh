@@ -140,8 +140,8 @@
 #       later attempt was cut off mid check: that attempt is the rerun, so
 #       nothing is rerun again (and a green one is flaky).
 #   merge-gate.sh failed-tests --repo O/N --run-id ID [--max N]
-#       the tests a red run failed, read from its failed jobs' log (gh run
-#       view --log-failed), as JSON: {tests: [{job, name, where, message}],
+#       the tests a red run failed, read from its failed jobs' log (the REST
+#       API), as JSON: {tests: [{job, name, where, message}],
 #       total, truncated} with at most N tests (default 20). where is
 #       file:line, or null where the log gives none; message is the first
 #       assertion or error line. Reads Playwright's failure headers, the
@@ -346,6 +346,38 @@ delete_branch() { # [branch], default the gate's
 
 # The dispatched run for exactly this commit: the newest workflow_dispatch run
 # on the branch whose head SHA is ours. Empty while none is listed yet.
+# run_attempt run-id: the run's attempt, from the REST API. `gh run view
+# --json attempt` is not a field before gh 2.47, so on the home PC's gh 2.46
+# it failed and the gate waited out its deadline on every red run (#437).
+run_attempt() {
+  local a=""
+  a=$(gh api "repos/$CI_REPO/actions/runs/$1" --jq '.run_attempt' 2>/dev/null) || return 1
+  case "$a" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$a"
+}
+
+# run_view_json run-id fields: gh run view --json for the fields (never
+# `attempt`), as one line of JSON with `attempt` added from the REST API.
+run_view_json() {
+  local v="" a=""
+  v=$(gh run view "$1" -R "$CI_REPO" --json "$2" 2>/dev/null) || return 1
+  a=$(run_attempt "$1") || return 1
+  jq -c --argjson a "$a" '. + {attempt: $a}' <<<"$v"
+}
+
+# run_failed_log run-id: the failed jobs' log, as gh run view --log-failed
+# prints it ("<job>\t<step>\t<ts> <text>", the step left empty), read through
+# the REST API, which every gh version has. A job's log is its raw lines.
+run_failed_log() {
+  local id="$1" jobs="" jid="" name="" raw=""
+  jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 1
+  while IFS=$'\t' read -r jid name; do
+    [ -n "$jid" ] || continue
+    raw=$(gh api "repos/$CI_REPO/actions/jobs/$jid/logs" 2>/dev/null) || continue
+    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed "s/^\xef\xbb\xbf//" | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+  done <<<"$jobs"
+}
+
 find_run() { find_run_on "$CI_BRANCH" "$CI_SHA"; }
 find_run_on() { # branch sha
   gh run list -R "$CI_REPO" --workflow "$CI_WF" --branch "$1" --event workflow_dispatch \
@@ -519,7 +551,7 @@ runner_retry() {
     fi
     end=$(($(date +%s) + window))
     while :; do
-      rr=$(gh run view "$id" -R "$CI_REPO" --json databaseId,attempt,headSha,status,conclusion,url,jobs 2>/dev/null) || rr=""
+      rr=$(run_view_json "$id" "databaseId,headSha,status,conclusion,url,jobs") || rr=""
       if [ -n "$rr" ] && jq -e --argjson a "$att" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then break; fi
       if [ "$(date +%s)" -ge "$end" ]; then rr=""; break; fi
       sleep "$poll"
@@ -701,7 +733,7 @@ cmd_ci() {
   done
   id=$(jq -r .databaseId <<<"$run")
   # The jobs, and the head SHA once more, from the run itself.
-  view=$(gh run view "$id" -R "$CI_REPO" --json databaseId,attempt,headSha,status,conclusion,url,jobs 2>/dev/null) || view=$run
+  view=$(run_view_json "$id" "databaseId,headSha,status,conclusion,url,jobs") || view=$run
   jq -e --arg sha "$CI_SHA" '.headSha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
   conclusion=$(jq -r '.conclusion // ""' <<<"$view")
   # Only a failed or hung suite is red; any other conclusion means CI never
@@ -813,7 +845,7 @@ base_runner_retry() {
   BASE_RUNNER= BASE_RUNNER_VIEW=
   bid=$(jq -r '.databaseId // empty' <<<"$brun")
   [ -n "$bid" ] || return 0
-  view=$(gh run view "$bid" -R "$CI_REPO" --json databaseId,attempt,status,conclusion,url,jobs 2>/dev/null) || return 0
+  view=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || return 0
   jq -e '(.conclusion // "") | IN("failure", "timed_out", "cancelled")' <<<"$view" >/dev/null 2>&1 || return 0
   no_runner_jobs "$view" >/dev/null || return 0
   BASE_RUNNER=unjudged
@@ -823,7 +855,7 @@ base_runner_retry() {
   gh run rerun "$bid" -R "$CI_REPO" --failed >/dev/null 2>&1 || return 0
   end=$(($(date +%s) + window))
   while :; do
-    rr=$(gh run view "$bid" -R "$CI_REPO" --json databaseId,attempt,status,conclusion,url,jobs 2>/dev/null) || rr=""
+    rr=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || rr=""
     if [ -n "$rr" ] && jq -e --argjson a "$att" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then break; fi
     if [ "$(date +%s)" -ge "$end" ]; then return 0; fi
     sleep "$poll"
@@ -848,7 +880,7 @@ base_check() {
     att0=$(($4 - 1)) rdone=2 rconc=$5
     [ "$rconc" != success ] || bdone=1
   else
-    att0=$(gh run view "$id" -R "$CI_REPO" --json attempt -q '.attempt // 1' 2>/dev/null) || att0=1
+    att0=$(run_attempt "$id") || att0=1
     case "$att0" in '' | *[!0-9]*) att0=1 ;; esac
     gh run rerun "$id" -R "$CI_REPO" --failed >/dev/null 2>&1 || rdone=1
   fi
@@ -859,7 +891,7 @@ base_check() {
   end=$(($(date +%s) + window))
   while :; do
     if [ "$rdone" -eq 0 ]; then
-      rr=$(gh run view "$id" -R "$CI_REPO" --json databaseId,attempt,status,conclusion,url,jobs 2>/dev/null) || rr=""
+      rr=$(run_view_json "$id" "databaseId,status,conclusion,url,jobs") || rr=""
       if [ -n "$rr" ] && jq -e --argjson a "$att0" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then
         rdone=2 rconc=$(jq -r '.conclusion // ""' <<<"$rr")
       fi
@@ -1001,12 +1033,12 @@ failed_tests() {
   # GitHub can be slow to serve a run's log just after it concludes.
   while [ "$try" -lt 3 ]; do
     try=$((try + 1))
-    log=$(gh run view "$id" -R "$CI_REPO" --log-failed 2>/dev/null) || log=""
+    log=$(run_failed_log "$id") || log=""
     [ -z "$log" ] || break
     [ "$try" -ge 3 ] || sleep "${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}"
   done
   if [ -z "$log" ]; then
-    jq -nc --arg id "$id" '{tests: [], total: 0, truncated: false, why: "could not read the failed jobs'"'"' log of run \($id) (gh run view --log-failed)"}'
+    jq -nc --arg id "$id" '{tests: [], total: 0, truncated: false, why: "could not read the failed jobs'"'"' log of run \($id) (its jobs and their logs, through the REST API)"}'
     return 0
   fi
   # In the C locale: a log cut mid-character never stops BSD sed or awk.

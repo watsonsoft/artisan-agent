@@ -759,7 +759,11 @@ cmd_launch() {
   # refuses the launch (24). A host that doesn't answer is no refusal: the
   # workers fall back to their guard and covering tests.
   if [ "$handoff" -eq 0 ]; then
-    local pre="" prc=0
+    local pre="" prc=0 ghv=""
+    # The gh the merge gate will use (#437): old versions lack JSON fields,
+    # so a slow gate is traceable to it.
+    ghv=$(gh --version 2>/dev/null | head -n 1) || ghv=""
+    echo "wave.sh: preflight: ${ghv:-gh not found}" >&2
     pre=$("$SCRIPT_DIR/worker-suite.sh" preflight --dir "$wt" 2>/dev/null) || prc=$?
     if [ "$prc" -eq 7 ]; then
       apply 'event({event: "preflight-failed", wave: $w} + ($p | {host: .where, commit, why, log}); $now)' \

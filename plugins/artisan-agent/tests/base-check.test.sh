@@ -86,6 +86,21 @@ test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_a
   assert_eq "" "$(state_get '.base_park // empty')"
 }
 
+# #437: gh 2.46 has no `attempt` JSON field. The gate reads the attempt and
+# the failed log through the REST API, so a red run still gets its rerun
+# seen, its failing tests named and the base judged, with no wait for the deadline.
+test_bc_on_gh_2_46_a_red_gate_sees_its_rerun_names_the_tests_and_judges_the_base() {
+  setup_ci
+  verified_ticket
+  touch "$FAKE_GH_DIR/gh-old"
+  red_base
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "the base is red"
+  assert_contains "$(state_get '[.decisions[] | select(.kind == "base-red")][0].question')" "tests/save.spec.ts:48 Save v3 › loads a v2 save"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "run rerun 9001 -R local/sample --failed"
+}
+
 # A base run that lost a job to a runner shortage (#261): the merge commit
 # fails for real (hello.txt), the base's macos job is cancelled "not acquired
 # by Runner" while its other job passed. The base run is rerun, its cancelled
