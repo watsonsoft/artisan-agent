@@ -373,9 +373,9 @@ test_a_change_given_under_the_lock_counts_as_a_change_in_the_leverage_signal() {
   assert_eq "1" "$(jq -r '.leverage.gates_changed' <<<"$f")" "leverage counts the change"
 }
 
-# The same answers, with the approval given under the lock too: still one
-# approval and one change.
-test_an_approval_given_under_the_lock_still_counts_as_an_approval() {
+# An approval given under the lock, with no change, stays an unchanged
+# approval once folded in.
+test_an_approval_given_under_the_lock_is_folded_in_as_unchanged() {
   setup_gate
   merged_with_evidence 1
   local num= other= f=
