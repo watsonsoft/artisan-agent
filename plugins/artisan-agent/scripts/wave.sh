@@ -1193,8 +1193,26 @@ cmd_dispatch() {
       running*) state_die 8 "wave.sh: #$t's attempt $((n - 1)) is still ending; dispatch the retry once it has" ;;
     esac
   fi
+  # The attempt before this one ended without a completion line (#464): its
+  # uncommitted work is committed as WIP so a fresh worker can take the branch,
+  # whoever asked for the retry. It is the ticket's one automatic retry when
+  # none ran yet (recorded below, once the worktree is made).
+  local not_completed=false auto_retry=false
+  if [ "$n" -gt 1 ]; then
+    not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
+    [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
+  fi
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
+    if [ "$not_completed" = true ] && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+      if git -C "$prev" add -A >/dev/null 2>&1 \
+        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t ended without a completion line (automatic)" >/dev/null 2>&1; then
+        apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
+                      commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
+      else
+        echo "wave.sh: #$t: the automatic WIP commit in $prev failed" >&2
+      fi
+    fi
     if ! git -C "$MAIN" worktree remove "$prev" 2>/dev/null; then
       block "$t" "attempt $((n - 1))'s worktree $prev has uncommitted work, so no fresh worker can take the branch"
       state_die 6 "wave.sh: #$t blocked: the previous attempt's worktree $prev has uncommitted work"
@@ -1218,6 +1236,12 @@ cmd_dispatch() {
     git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
     apply '.tickets[$t].attempts += 1 | failed_attempt($t; $r; $now)' --arg t "$t" --arg r "$SETUP_ERR"
     state_die 6 "wave.sh: #$t attempt $n: $SETUP_ERR; it is now $(get --arg t "$t" '.tickets[$t].status')"
+  fi
+
+  if [ "$auto_retry" = true ]; then
+    apply '.tickets[$t].auto_retry = $n
+      | event({event: "auto-retry", ticket: $t, attempt: $n, automatic: true,
+               why: "attempt \($n - 1) ended without a completion line"}; $now)' --arg t "$t" --argjson n "$n"
   fi
 
   # Everything the prompt and the launch need, in one read (#185). Each list
@@ -1299,6 +1323,9 @@ EOF
   if [ "$n_steering" -gt 0 ]; then
     printf -- '- The Artisan stopped an earlier attempt to steer you. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
     printf '%s' "${steering%x}" >>"$prompt"
+  fi
+  if [ "$auto_retry" = true ]; then
+    printf -- '- This is the automatic retry (#464): the last attempt ended without a completion line. A WIP commit holds its work, if it left any uncommitted; build on it and finish the ticket.\n' >>"$prompt"
   fi
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
