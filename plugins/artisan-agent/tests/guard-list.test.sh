@@ -14,10 +14,11 @@ listed() { awk -v k="$1" '$1 == k { print $2 }' "$GUARD_LIST"; }
 # on a "# whole-tree rule: <what>" line, for the rules that read a few named
 # files (version, doc layout, state fields, the CI workflow, hooks wiring).
 scanning_tests() {
+  local dir=${1:-$TESTS_DIR}
   {
     grep -lE 'find "\$PLUGIN_ROOT|grep -[a-zA-Z]*r[a-zA-Z]* .*PLUGIN_ROOT|(scan|shell_files) "\$PLUGIN_ROOT|"\$PLUGIN_ROOT"/(scripts|skills)/\*' \
-      "$TESTS_DIR"/*.test.sh || true
-    grep -l '^# whole-tree rule: ' "$TESTS_DIR"/*.test.sh || true
+      "$dir"/*.test.sh || true
+    grep -l '^# whole-tree rule: ' "$dir"/*.test.sh || true
   } | while IFS= read -r f; do
     basename "$f" .test.sh
   done | sort -u
@@ -56,6 +57,13 @@ test_every_whole_tree_scanner_is_a_guard_or_deliberately_excluded() {
     printf '%s\n' "$all" | grep -qxF "$n" || missing="$missing $n"
   done
   assert_eq "" "$missing" "whole-tree scanning tests in neither list of tests/guard.txt (add 'guard <file>' or 'exclude <file> <why>')"
+}
+
+test_a_test_marked_as_a_whole_tree_rule_is_found_as_a_scanner() {
+  mkdir suite
+  printf '# whole-tree rule: a doc has no TODO\ntest_a() { :; }\n' > suite/marked.test.sh
+  printf 'test_b() { :; }\n' > suite/plain.test.sh
+  assert_eq "marked" "$(scanning_tests suite)" "scanning tests in a suite with one marked test"
 }
 
 test_guard_runs_only_the_guard_tests() {
