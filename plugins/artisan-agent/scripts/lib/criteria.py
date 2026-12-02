@@ -145,21 +145,21 @@ def extract(lines):
 def playtest(lines):
     """The checkbox lines of a body's playtest checklist (#459): those under a
     heading, or a bold label, whose text contains "playtest", up to the next
-    heading of the same or a higher level (or the next bold label). Text is
+    heading of the same or a higher level or the next bold label. Text is
     kept verbatim; the Acceptance criteria rule is not applied to them."""
-    found, inside, level, by_heading = [], False, 0, False
+    found, inside, level = [], False, 0
     for line in lines:
         h = HEADING.match(line)
         if h:
             depth = len(h.group(1))
             if "playtest" in h.group(2).casefold():
-                inside, level, by_heading = True, depth, True
-            elif inside and depth <= level:
+                inside, level = True, depth
+            elif depth <= level:
                 inside = False
             continue
         label = LABEL.match(line)
-        if label and not by_heading:
-            inside = "playtest" in label.group(1).casefold()
+        if label:
+            inside, level = "playtest" in label.group(1).casefold(), 7
             continue
         m = BOX.match(line)
         if m and inside:

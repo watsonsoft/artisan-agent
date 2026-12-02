@@ -421,11 +421,9 @@ def human_check_flags(tickets, overrides, words=None):
                 out.append({"ticket": n, "criterion": c, "phrase": m, "after_merge": True})
         # A playtest checklist item in the ticket body (#459) is a person's to
         # play, whether or not the draft's acceptance lists it.
-        listed = [criteria.norm(c) for c in tickets[n].get("acceptance") or []]
+        flagged = [criteria.norm(f["criterion"]) for f in out if f["ticket"] == n]
         for c in tickets[n].get("playtest") or []:
-            if overridden(overrides, n, c):
-                continue
-            if criteria.norm(c) in listed and any(f["ticket"] == n and f["criterion"] == c for f in out):
+            if overridden(overrides, n, c) or criteria.norm(c) in flagged:
                 continue
             out.append({"ticket": n, "criterion": c, "phrase": "playtest checklist"})
     return out

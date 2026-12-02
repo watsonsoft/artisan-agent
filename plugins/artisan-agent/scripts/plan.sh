@@ -51,6 +51,9 @@
 #                  plus config human_check_phrases): [{ticket, criterion, phrase}];
 #                  one measured on the run's PR or CI run after merge (#244,
 #                  criteria.py after_merge_criterion) also has after_merge: true.
+#                  Every ticket's issue body is also read for a playtest checklist
+#                  (criteria.py playtest), kept in tickets.<t>.playtest and flagged
+#                  with the phrase "playtest checklist" (#459).
 #                  While one stands the plan is not approvable: render says so
 #                  and state.sh init refuses it. Split it into a Human check
 #                  (to-plan.sh split-human-check) or override it:

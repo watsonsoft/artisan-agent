@@ -689,11 +689,11 @@ test_build_flags_a_playtest_checklist_item_the_drafts_acceptance_leaves_out() {
 test_build_flags_a_playtest_item_once_when_the_draft_already_lists_it() {
   make_project
   write_draft "$TEST_TMPDIR/draft.json"
-  put_issue 10 $'**Playtest:**\n- [ ] the door opens\n'
+  put_issue 10 $'**Playtest:**\n- [ ] The door  opens in game\n'
   put_issue 11 $'## Acceptance criteria\n- [ ] lists invoices\n'
-  jq '.tickets["10"].acceptance = ["retries twice", "the door opens"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  jq '.tickets["10"].acceptance = ["retries twice", "the door opens in game"]' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json" 2>"$TEST_TMPDIR/err"
-  assert_eq '1' "$(jq '[.human_check_flags[] | select(.criterion == "the door opens")] | length' "$TEST_TMPDIR/plan.json")"
+  assert_eq '1' "$(jq '[.human_check_flags[] | select(.ticket == "10")] | length' "$TEST_TMPDIR/plan.json")"
 }
 
 test_a_playtest_item_can_be_overridden_with_a_reason() {
