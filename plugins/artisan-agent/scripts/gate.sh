@@ -628,7 +628,7 @@ At the slice gate the Artisan changed a decision #\(.ticket) made alone.
 cmd_bundle() {
   [ $# -ge 5 ] || usage
   open_run "$1"
-  local issue="$2" n="$3" r="$4" choice="$5" card= repo= dec= t= f= body=
+  local issue="$2" n="$3" r="$4" choice="$5" card= repo= dec= t= f= body= line=
   shift 5
   parse_opts "$@"
   open_gate "$issue"
@@ -640,8 +640,12 @@ cmd_bundle() {
     && [ -n "$(jq -r --arg r "$r" '.plan.tickets[$r].rework_of // empty' "$FILE")" ] \
     || state_die 6 "gate.sh: #$r is not a queued rework in this run"
   body=$(gh issue view "$r" -R "$repo" --json body --jq .body) || die "could not read #$r"
-  printf '%s\n- [ ] %s, replacing: %s\n' "$body" "$choice" "$(jq -r '.choice // "the earlier choice"' <<<"$card")" \
-    | gh issue edit "$r" -R "$repo" --body-file - >/dev/null || die "could not add the criterion to #$r"
+  line="- [ ] $choice, replacing: $(jq -r '.choice // "the earlier choice"' <<<"$card")"
+  # A call that crashed after editing the rework left the criterion there: don't add it twice.
+  if ! grep -qxF -- "$line" <<<"$body"; then
+    printf '%s\n%s\n' "$body" "$line" | gh issue edit "$r" -R "$repo" --body-file - >/dev/null \
+      || die "could not add the criterion to #$r"
+  fi
   dec=$(decision_from "$card" change "$choice" | jq -c --argjson r "$r" '. + {rework: ($r | tostring), bundled: true}')
   gh issue comment "$issue" -R "$repo" --body "Card $n changed by $BY: \"$choice\". Added to rework ticket #$r." >/dev/null \
     || echo "gate.sh: could not comment on #$issue" >&2

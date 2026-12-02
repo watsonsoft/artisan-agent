@@ -339,6 +339,10 @@ test_bundling_a_card_into_a_queued_rework_records_it_as_changed_naming_the_rewor
   assert_eq rework "$(state_get '.events[-1].event')"
   # The rework ticket is the one that already existed: no second one.
   assert_eq "$rw" "$(state_get '.plan.scope | map(select(. != "1" and . != "2" and . != "3" and . != "4")) | join(" ")')"
+  # A repeat after a crash (the criterion on the rework, the card still undecided) adds no second line.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '(.review_gates[0].decisions) |= map(select(.card != 2)) | .review_gates[0].reworks |= map(select(.card != 2))'
+  "$G" bundle "$RUN_DIR" "$num" 2 "$rw" "JSON, one key per line" >/dev/null
+  assert_eq 1 "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json" | grep -cF -- "- [ ] JSON, one key per line, replacing: Plain text")"
   # A card is decided once, and approving keeps none of the changed ones.
   assert_status 6 "$G" bundle "$RUN_DIR" "$num" 2 "$rw" "Again"
   "$G" approve "$RUN_DIR" "$num" >/dev/null
