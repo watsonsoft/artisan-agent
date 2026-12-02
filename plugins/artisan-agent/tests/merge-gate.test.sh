@@ -1245,5 +1245,8 @@ test_mg_no_verdict_wave_merge_on_a_run_no_runner_starts_parks_and_merges_nothing
   assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq "returned" "$(state_get '.tickets["1"].status')"
   assert_contains "$(state_get '.ci_park.why')" "no runner started ci.yml"
+  assert_contains "$(state_get '.ci_park.why')" "$(state_get '.ci_park.sha')"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "no runner started ci.yml"
+  assert_not_contains "$(state_get '.tickets["1"].suite.tier')" "local:"
   [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran here with no CI verdict"
 }
