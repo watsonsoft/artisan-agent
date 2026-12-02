@@ -21,7 +21,9 @@
 #   5. writes the frontier: queued tickets, open on the tracker, not labelled
 #      ready-for-human, not a Human check and not held for the Artisan
 #      (human.sh), whose blockers are all merged into the integration
-#      branch (blockers in the run) or closed (blockers outside it); a Human
+#      branch (blockers in the run) or closed (blockers outside it), the
+#      tracker's native blockers and those set in the state's
+#      tickets.<t>.blocked_by alike (#470); a Human
 #      check in the run is never waited on as a blocker. Higher
 #      plan.tickets.<t>.priority first (a ticket added mid-run, lever.sh add),
 #      then by number; an urgent ticket is never on it (it dispatches at once).
@@ -139,6 +141,13 @@ reconcile() {
         human_check_for: ([($i.body // "") | capture("<!-- artisan-agent:human-check-for #(?<a>[0-9]+) -->")?] | .[0].a // null),
         blocked_by: [$b[]? | {number: (.number | tostring), state: (.state | ascii_downcase)}]
       }}' --args $scope)$'\n'
+  # A blocker set in the run state (tickets.<t>.blocked_by, #470) that is
+  # outside the run: its tracker state is read once, under the key "ext/<n>".
+  for t in $(jq -r '. as $s | [$s.tickets[]? | (.blocked_by // [])[] | tostring] | unique[]
+      | select(. as $b | ($s.plan.scope | index($b)) == null)' "$tmp"); do
+    issue=$(gh api "repos/$repo/issues/$t") || { rm -f "$tmp"; state_die 1 "reconcile: could not read #$t (a blocker named in the run state) from the tracker"; }
+    tracker=$tracker$(printf '%s' "$issue" | jq -c --arg t "$t" '{("ext/" + $t): {state: (.state | ascii_downcase)}}')$'\n'
+  done
 
   # The last step and the commit in one call (state_finish, #185).
   state_finish "$RUN_DIR" "$tmp" "$STATE_JQ_DEFS"'
@@ -149,7 +158,16 @@ reconcile() {
     # A Human check is known by its body marker (references/human-checks.md).
     | reduce ($tr | to_entries[] | select(.value.human_check_for != null)) as $h (.;
         .tickets[$h.key].human_check = ((.tickets[$h.key].human_check // {state: "open"}) + {for: $h.value.human_check_for}))
-    | . as $s
+    # Every blocker of a ticket: the native tracker ones and those set in the
+    # run state (tickets.<t>.blocked_by, #470), each once with where it came from.
+    | def blockers($s; $t):
+        ([$tr[$t].blocked_by[]? | . + {from: "tracker"}]
+         + [($s.tickets[$t].blocked_by // [])[] | tostring
+            | {number: ., state: ($tr["ext/" + .].state // "open"), from: "state"}])
+        | group_by(.number)
+        | map({number: .[0].number, state: .[0].state,
+               from: (map(.from) | unique | if length == 2 then "tracker and state" else .[0] end)});
+      . as $s
     | .frontier = [
         $s.plan.scope[] as $t
         | select($s.tickets[$t].status == "queued")
@@ -159,7 +177,7 @@ reconcile() {
         | select($s | is_human_check($t) | not)
         | select(($s.tickets[$t].urgent // false) | not)
         | select((($s.plan.hands_on.ticket // "") | tostring) != $t)
-        | select(all($tr[$t].blocked_by[] | select(.number as $b | $s | is_human_check($b) | not);
+        | select(all(blockers($s; $t)[] | select(.number as $b | $s | is_human_check($b) | not);
             if $s.tickets[.number] != null
             then $s.tickets[.number].status == "merged"
                  and ($s.tickets[.number].risk_gate.status? // "") != "waiting"
@@ -172,7 +190,15 @@ reconcile() {
     | .tickets |= with_entries(.key as $t
         | ([$tr[$t].blocked_by[]? | .number | select($s.tickets[.].status? == "merged")]) as $bs
         | (if .value.status == "queued" and $bs != [] then $s | gate_waits($t; $bs) else [] end) as $w
-        | if $w == [] then .value |= del(.gate_waits) else .value.gate_waits = $w end)' --slurpfile trs <(printf '%s' "$tracker")
+        | if $w == [] then .value |= del(.gate_waits) else .value.gate_waits = $w end)
+    # The blockers a queued ticket still waits on, and where each edge came
+    # from, for wave.sh status (#470).
+    | .tickets |= with_entries(.key as $t
+        | ([blockers($s; $t)[]
+            | select(.number as $b | $s | is_human_check($b) | not)
+            | select(if $s.tickets[.number] != null then $s.tickets[.number].status != "merged" else .state != "closed" end)
+            | {number, from}]) as $w
+        | if .value.status == "queued" and $w != [] then .value.blockers_waiting = $w else .value |= del(.blockers_waiting) end)' --slurpfile trs <(printf '%s' "$tracker")
 }
 
 state_with_lock "$RUN_DIR" reconcile

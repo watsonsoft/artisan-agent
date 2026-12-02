@@ -558,6 +558,26 @@ test_a_ticket_whose_blocker_is_not_merged_is_refused_at_dispatch() {
   assert_status 5 "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 2
 }
 
+test_a_blocker_set_in_the_run_state_holds_dispatch_and_status_names_its_source() {
+  setup_wave '["1","2"]'
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export ARTISAN_WRITER_PID=$CHAT
+  # No tracker edge; the run state says 1 blocks 2 (#470).
+  echo '[]' >"$FAKE_GH_DIR/blocked_by-2.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].blocked_by = ["1"]'
+  local status=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 2 >/dev/null 2>"$TEST_TMPDIR/err" || status=$?
+  assert_eq 5 "$status"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "blocker #1 (from the run state) is not merged into run/r1"
+  [ ! -e "$RUN_DIR/workers/2.1" ] || fail "a worker was launched"
+  assert_eq queued "$(state_get '.tickets["2"].status')"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "queued: waiting on #1 (from the run state)"
+  # A tracker edge is named as the tracker's.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" 'del(.tickets["2"].blocked_by)'
+  echo '[1]' >"$FAKE_GH_DIR/blocked_by-2.json"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "queued: waiting on #1 (from the tracker)"
+}
+
 test_a_blocker_outside_the_run_must_be_closed() {
   setup_wave '["2"]'
   "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
