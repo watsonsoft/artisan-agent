@@ -418,7 +418,7 @@ is_end_gate() { # issue-or-"end"
   [ -n "$(get -r '.end_gate.issue // empty')" ] && [ "$(get -r '.end_gate.issue')" = "$1" ] && [ -z "$(recorded "$1")" ]
 }
 open_end_card() { # card-number
-  local n="$1" ids= c=
+  local n="$1" ids=
   [ "$(get -r '.end_gate.status // ""')" = open ] || state_die 6 "gate.sh: the end gate is not open"
   END_ISSUE=$(get -r '.end_gate.issue // empty')
   ids=$(jq -r --arg n "$n" --arg w "$WANT_GATE" '

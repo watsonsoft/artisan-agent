@@ -100,7 +100,7 @@ test_change_at_the_end_gate_on_a_folded_card_opens_a_rework_the_end_gate_waits_f
   assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")" "At the end gate the Artisan changed a decision #3 made alone."
   assert_eq 3 "$(state_get ".plan.tickets[\"$rw\"].rework_of | tonumber")" "the rework is in the run"
   assert_eq "change $rw" "$(state_get '.review_gates[] | select(.id == "risk-2") | .decisions[0] | "\(.outcome) \(.rework)"')"
-  # A card by number, with --gate, on the other gate; naming the end gate by id works too.
+  # The other gate's card 1, with --gate; "end" names the end gate as its number does.
   "$G" change "$RUN_DIR" end 1 "Litres" --gate risk-3 >/dev/null
   assert_eq 1 "$(state_get '.review_gates[] | select(.id == "risk-3") | .reworks | length')"
   # The end gate waits for the open rework.
@@ -111,6 +111,16 @@ test_change_at_the_end_gate_on_a_folded_card_opens_a_rework_the_end_gate_waits_f
     --arg a "$rw" --arg b "$(state_get '.review_gates[] | select(.id == "risk-3") | .reworks[0].ticket')"
   "$E" approve "$RUN_DIR" >/dev/null
   assert_eq "true" "$(state_get '[.decisions[] | select(.gate == "risk-2" and .kind == "review-gate")][0].changed')"
+}
+
+test_a_rework_opened_at_the_end_gate_dispatches_while_the_end_gate_waits() {
+  folded_cards_at_open_end_gate
+  local rw=
+  rw=$("$PLUGIN_ROOT/scripts/gate.sh" change "$RUN_DIR" 50 2 "Round half-even")
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .decisions += [{id: 1, kind: "end-gate", gate: "end", issue: 50, question: "Approve?", status: "waiting", at: 1}]
+    | .frontier = [$r]' --arg r "$rw"
+  assert_eq "launch" "$(jq -r .next "$RUN_DIR/status.json")" "the rework is built, not left for the Artisan"
 }
 
 test_change_at_an_end_gate_that_is_not_open_is_refused() {

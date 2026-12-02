@@ -457,7 +457,8 @@ state_usage() {
 #     merge (references/gate-actions.md), sent_back (left with its dropped or
 #     resliced blocker) included; with merged and closed, it is done
 #   waiting_non_gate_decisions: the decisions waiting for the Artisan that no
-#     gate carries: not a risk or review gate, nor an exception with its gate open
+#     gate carries: not a risk or review gate, nor an exception with its gate open,
+#     nor the end gate (a rework opened at it still dispatches, #471)
 #   gate_answered(g): gate g is recorded and no longer open: approved,
 #     bypassed, deferred, redirected or closed as empty
 #   gate_pending(g): gate g still holds: not answered, and not a gate with
@@ -667,6 +668,7 @@ STATE_JQ_DEFS='
   def waiting_non_gate_decisions:
     [.decisions[] | select(.status == "waiting" and .kind != "risk-gate" and .kind != "review-gate"
                            and .kind != "base-red"
+                           and (.kind != "end-gate" or .gate != "end")
                            and (.kind != "exception" or .issue == null))];
   # The minutes each merge waited on CI (ci-wait events, #195): per merge
   # (a ticket, or a merge batch with every gate it ran) and in total.
