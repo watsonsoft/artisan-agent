@@ -173,6 +173,19 @@ test_mg_infra_failure_takes_a_job_that_failed_with_no_failed_step_as_a_lost_runn
     "$(jq -c .failed_steps <<<"$out")"
 }
 
+test_mg_infra_failure_marks_a_network_or_runner_error_flaky_and_an_artifact_quota_not() {
+  setup_ci
+  local out=
+  saved_jobs runner-lost
+  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  assert_eq true "$(jq -r .flaky <<<"$out")" "a lost runner is flaky: $out"
+  saved_jobs artifact-quota
+  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  assert_eq false "$(jq -r .flaky <<<"$out")" "a full artifact quota stays: $out"
+  saved_jobs test-failed
+  assert_eq false "$("$MG" infra-failure --repo local/sample --run-id 9001 | jq -r .flaky)"
+}
+
 test_mg_infra_failure_is_false_when_a_test_step_failed_beside_an_upload_step() {
   setup_ci
   saved_jobs test-failed
