@@ -351,6 +351,45 @@ test_an_answer_given_while_a_wave_holds_the_lock_is_folded_in_later() {
   assert_eq 0 "$(ls "$RUN_DIR/gates/pending" | wc -l | tr -d ' ')"
 }
 
+# A change given while another session holds the lock keeps its kind when it
+# is folded in later: the gate's decision is flagged changed, and the retro's
+# leverage signal counts it (#452).
+test_a_change_given_under_the_lock_counts_as_a_change_in_the_leverage_signal() {
+  setup_gate
+  merged_with_evidence 1
+  local num= other= f=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  other=$(start_worker)
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$other"
+  ARTISAN_WRITER_PID=$CHAT "$G" change "$RUN_DIR" "$num" 1 "Name it greeting.txt" --by Andrew 2>/dev/null >/dev/null || true
+  assert_eq 1 "$(ls "$RUN_DIR/gates/pending" | wc -l | tr -d ' ')" "the change waits in pending"
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR" "$other"
+  # The approval is recorded while the lock is free: the change is still pending.
+  "$G" approve "$RUN_DIR" "$num" --by Andrew >/dev/null
+  "$G" sync "$RUN_DIR" >/dev/null
+  assert_eq 0 "$(ls "$RUN_DIR/gates/pending" | wc -l | tr -d ' ')"
+  assert_eq "true" "$(state_get '[.decisions[] | select(.kind == "review-gate")][0].changed')" "the gate decision is flagged changed"
+  f=$("$PLUGIN_ROOT/skills/retro/scripts/retro.sh" facts "$RUN_DIR")
+  assert_eq "1" "$(jq -r '.leverage.gates_changed' <<<"$f")" "leverage counts the change"
+}
+
+# The same answers, with the approval given under the lock too: still one
+# approval and one change.
+test_an_approval_given_under_the_lock_still_counts_as_an_approval() {
+  setup_gate
+  merged_with_evidence 1
+  local num= other= f=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  other=$(start_worker)
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$other"
+  ARTISAN_WRITER_PID=$CHAT "$G" approve "$RUN_DIR" "$num" --by Andrew 2>/dev/null >/dev/null || true
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR" "$other"
+  "$G" sync "$RUN_DIR" >/dev/null
+  assert_eq "false" "$(state_get '[.decisions[] | select(.kind == "review-gate")][0].changed')" "kept all: not changed"
+  f=$("$PLUGIN_ROOT/skills/retro/scripts/retro.sh" facts "$RUN_DIR")
+  assert_eq "0" "$(jq -r '.leverage.gates_changed' <<<"$f")" "leverage counts no change"
+}
+
 test_a_gate_closed_on_the_tracker_by_hand_is_approved_at_the_next_sync() {
   setup_gate
   merged_with_evidence 1
