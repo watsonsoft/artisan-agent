@@ -572,10 +572,6 @@ test_a_blocker_set_in_the_run_state_holds_dispatch_and_status_names_its_source()
   [ ! -e "$RUN_DIR/workers/2.1" ] || fail "a worker was launched"
   assert_eq queued "$(state_get '.tickets["2"].status')"
   assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "queued: waiting on #1 (from the run state)"
-  # A tracker edge is named as the tracker's.
-  "$SCRIPTS/state.sh" update "$RUN_DIR" 'del(.tickets["2"].blocked_by)'
-  echo '[1]' >"$FAKE_GH_DIR/blocked_by-2.json"
-  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "queued: waiting on #1 (from the tracker)"
 }
 
 test_a_blocker_outside_the_run_must_be_closed() {

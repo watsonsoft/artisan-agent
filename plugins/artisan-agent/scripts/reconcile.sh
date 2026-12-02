@@ -192,13 +192,14 @@ reconcile() {
         | (if .value.status == "queued" and $bs != [] then $s | gate_waits($t; $bs) else [] end) as $w
         | if $w == [] then .value |= del(.gate_waits) else .value.gate_waits = $w end)
     # The blockers a queued ticket still waits on, and where each edge came
-    # from, for wave.sh status (#470).
+    # from, for wave.sh status (#470). Kept only where a state blocker is among
+    # them: a ticket held by tracker edges alone is left as it was.
     | .tickets |= with_entries(.key as $t
         | ([blockers($s; $t)[]
             | select(.number as $b | $s | is_human_check($b) | not)
             | select(if $s.tickets[.number] != null then $s.tickets[.number].status != "merged" else .state != "closed" end)
             | {number, from}]) as $w
-        | if .value.status == "queued" and $w != [] then .value.blockers_waiting = $w else .value |= del(.blockers_waiting) end)' --slurpfile trs <(printf '%s' "$tracker")
+        | if .value.status == "queued" and ($w | any(.from != "tracker")) then .value.blockers_waiting = $w else .value |= del(.blockers_waiting) end)' --slurpfile trs <(printf '%s' "$tracker")
 }
 
 state_with_lock "$RUN_DIR" reconcile
