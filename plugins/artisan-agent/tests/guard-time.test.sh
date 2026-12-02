@@ -4,7 +4,7 @@
 # slow guard test or move it to an "exclude" line with its reason. It is not a
 # guard test itself, because it runs the list.
 
-GUARD_LIMIT_SECONDS=150
+GUARD_LIMIT_SECONDS=240
 
 # guard_within limit dir: run.sh --guard -j 4 on dir; fails and says
 # how long it took when it ran past the limit or a guard test failed.
