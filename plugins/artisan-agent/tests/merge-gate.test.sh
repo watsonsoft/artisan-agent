@@ -107,6 +107,22 @@ test_mg_failed_tests_reads_the_job_test_place_and_assertion_from_the_failed_log(
   assert_eq "0 true" "$(jq -r '"\(.tests | length) \(.why != null)"' <<<"$out")"
 }
 
+test_mg_failed_tests_reads_playwright_names_from_the_check_run_annotations_when_the_log_names_none() {
+  # A project whose reporter step prints the summary and ignores Playwright's
+  # exit code: the log holds no test, the failed job's annotations do (#457).
+  setup_ci
+  printf 'e2e\tRun\t2026-11-14T10:00:00.0000000Z ##[error]Process completed with exit code 1.\n' >"$FAKE_GH_DIR/ci-log-failed"
+  echo '{"databaseId": 9001, "status": "completed", "conclusion": "failure", "jobs": [{"databaseId": 1, "name": "e2e", "conclusion": "failure", "annotations": [{"annotation_level": "failure", "title": "2 failed", "message": "[chromium] › e2e/smoke.spec.ts:101:3 › Smoke › saves version 3 (Riley A)\n[chromium] › e2e/smoke.spec.ts:101:3 › Smoke › saves version 3 (Riley B)"}]}]}' >"$FAKE_GH_DIR/run-9001.json"
+  local out=
+  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  assert_eq '[{"job":"e2e","name":"Smoke › saves version 3 (Riley A)","where":"e2e/smoke.spec.ts:101","message":null},{"job":"e2e","name":"Smoke › saves version 3 (Riley B)","where":"e2e/smoke.spec.ts:101","message":null}]' \
+    "$(jq -c '.tests' <<<"$out")" "$out"
+  # A log that names a test is read as before: the annotations are not consulted.
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  assert_eq 3 "$(jq '.tests | length' <<<"$out")" "$out"
+}
+
 test_mg_failed_tests_never_names_a_flaky_or_quarantined_test_or_takes_its_output() {
   # run.sh --rerun-failed and the quarantine (#198): FLAKY and QUARANTINED
   # lines, with output indented below, after a FAIL that printed none.

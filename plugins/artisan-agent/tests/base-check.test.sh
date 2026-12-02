@@ -62,6 +62,39 @@ test_bc_a_red_gate_whose_tests_also_fail_on_the_base_parks_the_run_with_a_base_r
   assert_status 6 "$SCRIPTS/wave.sh" unpark-base "$RUN_DIR"
 }
 
+test_bc_state_decide_retry_sends_a_ticket_held_behind_a_base_red_park_back_to_a_worker_with_a_note() {
+  setup_ci
+  verified_ticket
+  red_base
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  local id=
+  id=$(state_get '[.decisions[] | select(.kind == "base-red")][0].id')
+  # A retry needs its note, and only a base-red decision takes one.
+  assert_status 2 "$SCRIPTS/state.sh" decide "$RUN_DIR" "$id" retry
+  # The ticket goes back to queued with the note kept; no attempt is used, the park is cleared.
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" "$id" retry --note "save version is 4 now: update e2e/smoke.spec.ts:101"
+  assert_eq "queued 1 0" "$(state_get '.tickets["1"] | "\(.status) \(.attempts) \(.failures // [] | length)"')"
+  assert_eq "save version is 4 now: update e2e/smoke.spec.ts:101" "$(state_get '.tickets["1"].steering[-1].note')"
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq "decided retry" "$(state_get '.decisions[] | select(.id == '"$id"') | "\(.status) \(.choice)"')"
+  assert_eq "retry 1" "$(state_get '[.events[] | select(.event == "steered")] | last | "retry \(.ticket)"')"
+  assert_status 6 "$SCRIPTS/state.sh" decide "$RUN_DIR" "$id" retry --note again
+}
+
+test_bc_state_decide_retry_sends_every_ticket_of_a_parked_merge_batch_back() {
+  setup_batch
+  ready 1 a.txt
+  ready 2 b.txt
+  red_base
+  merge_batch 1 2
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" "$(state_get '[.decisions[] | select(.kind == "base-red")][0].id')" retry --note "fix the tests"
+  assert_eq "queued queued" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq "fix the tests fix the tests" "$(state_get '[.tickets["1","2"].steering[-1].note] | join(" ")')"
+  assert_eq null "$(state_get '.base_park')"
+}
+
 test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_attempt() {
   setup_ci
   verified_ticket

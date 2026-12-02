@@ -26,6 +26,10 @@
 #                  [--why W] [--level team|product|individual]
 #                  [--reach ticket|area|everywhere] [--area A]
 #                  [--confidence firm|provisional] [--redirect self|notes]
+#                  [--note TEXT]
+#                                             retry on a waiting base-red decision (#457), which needs
+#                                             --note: its returned tickets go back to queued with the
+#                                             note as steering, no attempt used, and the park clears
 #                                             a waiting decision decided, as a
 #                                             decision record (by default by
 #                                             Artisan); 6 when it is not waiting
@@ -215,24 +219,42 @@ cmd_decide() {
       --area:?*) d=$(jq -c --arg v "$2" '.area = $v' <<<"$d") ;;
       --confidence:firm | --confidence:provisional) d=$(jq -c --arg v "$2" '.confidence = $v' <<<"$d") ;;
       --redirect:self | --redirect:notes) d=$(jq -c --arg v "$2" '.redirect = $v' <<<"$d") ;;
+      --note:?*) d=$(jq -c --arg v "$2" '.note = $v' <<<"$d") ;;
       *) usage ;;
     esac
     shift 2
   done
   [ "$(jq -r '.reach // ""' <<<"$d")" != area ] || [ "$(jq -r '.area // ""' <<<"$d")" != "" ] \
     || state_die 2 "state.sh: a reach of area needs --area NAME"
+  # A retry of a base-red park sends its tickets back to workers, with this note (#457).
+  [ "$choice" != retry ] || [ "$(jq -r '.note // ""' <<<"$d")" != "" ] || ! decision_is_base_red "$run_dir" "$id" \
+    || state_die 2 "state.sh: retrying a base-red decision needs --note TEXT, the steering note for the new worker"
   state_require_run_dir "$run_dir"
   state_with_lock "$run_dir" decide_write "$run_dir" "$id" "$d"
+}
+
+decision_is_base_red() { # run_dir id
+  [ -f "$(state_file "$1")" ] || return 1
+  jq -e --argjson id "$2" 'any(.decisions[]; .id == $id and .kind == "base-red")' "$(state_file "$1")" >/dev/null 2>&1
 }
 
 decide_write() { # run_dir id record. Caller holds the lock.
   jq -e --argjson id "$2" 'any(.decisions[]; .id == $id and .status == "waiting")' "$(state_file "$1")" >/dev/null \
     || state_die 6 "state.sh: decision $2 is not waiting ($(jq -r --argjson id "$2" \
          '[.decisions[] | select(.id == $id) | .status] | first // "no such decision"' "$(state_file "$1")"))"
+  # Retry on a base-red park (#457): the parked tickets, still returned, go back
+  # to queued with the note, like steering (no attempt used), and the park clears.
   state_apply "$1" "$STATE_JQ_DEFS"'
-    decide($id; $d; $now)
-    | event({event: "decided", decision: $id, kind: (.decisions[] | select(.id == $id) | .kind),
-             choice: $d.choice, by: $d.by}; $now)' \
+    . as $s0
+    | ($s0.decisions[] | select(.id == $id)) as $dec
+    | decide($id; $d; $now)
+    | event({event: "decided", decision: $id, kind: $dec.kind,
+             choice: $d.choice, by: $d.by}; $now)
+    | if $d.choice == "retry" and $dec.kind == "base-red" and $s0.base_park != null then
+        reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
+          steered($t; $d.note; $now))
+        | .base_park = null
+      else . end' \
     --argjson id "$2" --argjson d "$3" --argjson now "$(state_now)"
 }
 
