@@ -2248,7 +2248,7 @@ batch_red_ticket() {
   local t= record= url=
   t=$(get '.merge_batch.order[0]')
   record=$(get -c '.merge_batch.red_record')
-  # Handled first, once: a call cut off after it only moves the merge batch on.
+  # Handled first: a call cut off after it only moves the merge batch on (the un-record below is idempotent).
   # A ticket the reconciler recorded merged while the gate ran is returned
   # again first (#443): red overrides that merge.
   unrecord_merge "$t"
