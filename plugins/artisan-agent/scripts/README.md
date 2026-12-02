@@ -294,7 +294,7 @@ The rules, the plugin hook and the fallbacks: `references/main-checkout.md`, `gu
 The rest of the `merge-gate.sh ci` row, one clause per line:
 
 - prints the gate's record (JSON). `--base` (`wave.sh` passes the integration tip before the merge, #195): a red run's failed jobs are rerun while the workflow runs on the base
-- and the record's `base_check.verdict` says `flaky` (the rerun passed: exit 0), `base-red` (the base fails the same tests), `new` (`failing_tests` only those new against a red base) or `unchecked`. `--resume` waits on the run already dispatched there
+- and the record's `base_check.verdict` says `flaky` (the rerun passed: exit 0), `base-red` (the base fails the same named tests), `new` (`failing_tests` only those new against a red base) or `unchecked` (no verdict, or the failing tests couldn't be named on one side: never `base-red`). `--resume` waits on the run already dispatched there
 - with no push or dispatch. `--skip-path` (`wave.sh` passes `merge_gate_skip_paths`, #168): when the newest green run of the workflow on an ancestor of the commit is followed only by changes to those paths
 - nothing is pushed or dispatched and the record is green with `skipped: true` and `relied_on {run_id, url, sha}`; `wave.sh` then logs a `merge-gate-skipped` event.
 - No green ancestor, or any other path changed, dispatches as usual. `--reuse-run ID --reuse-sha W` (`wave.sh` passes the verified worker's branch run, #194)

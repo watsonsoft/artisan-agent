@@ -126,10 +126,12 @@
 #         flaky      the rerun passed: exit 0, conclusion success (the first
 #                    try's failing_tests kept, to name in a finding)
 #         base-red   the base failed too, and every test the merge commit
-#                    failed (or none could be named) failed there: exit 7
+#                    failed failed there, both sides named: exit 7
 #         new        some failures are new against the base: exit 7, with
 #                    failing_tests only the new ones when the base was red
-#         unchecked  neither gave a verdict in time: exit 7, as before
+#         unchecked  neither gave a verdict in time, or the base failed and
+#                    the tests couldn't be named on one side (#436): exit 7,
+#                    never base-red; the ticket is charged as for a red gate
 #       A base run whose only jobs that did not pass were never acquired by a
 #       runner (#261, the same test as above) is rerun once on those jobs; a
 #       rerun that passes or fails for real is judged as any base run, and
@@ -931,7 +933,8 @@ base_check() {
     | ($bc == "failure" or $bc == "timed_out") as $bred
     | [$mine[] | . as $x | select(any($theirs[]; .job == $x.job and .name == $x.name) | not)] as $new
     | (if $rc == "success" then "flaky"
-       elif $bred and ($new == [] or $theirs == []) then "base-red"
+       elif $bred and ($mine == [] or $theirs == []) then "unchecked"
+       elif $bred and $new == [] then "base-red"
        elif $bred or $bc == "success" then "new"
        else "unchecked" end) as $v
     | . + {base_check: {verdict: $v,

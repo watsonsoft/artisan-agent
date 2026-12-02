@@ -1473,8 +1473,9 @@ is_urgent_sync() { [ "$(get --arg t "$1" '.tickets[$t].urgent // false')" = true
 ci_red() {
   local t="$1" why="$2" g="$3" names=""
   names=$(jq -r '(.failing_tests.tests // []) as $ts | (.failing_tests.total // ($ts | length)) as $n
-    | if $ts == [] then ""
-      else "; failing: " + ([$ts[:3][] | [.where, .name] | map(select(. != null)) | join(" ")] | join(", "))
+    | (if .base_check.verdict == "unchecked" and $ts != [] then "; the gate couldn'"'"'t name the base'"'"'s failing tests, so it did not judge the base" else "" end) as $unj
+    | if $ts == [] then "; the gate couldn'"'"'t name the failing tests" + (if .base_check.verdict == "unchecked" then ", so it did not judge the base" else "" end)
+      else $unj + "; failing: " + ([$ts[:3][] | [.where, .name] | map(select(. != null)) | join(" ")] | join(", "))
         + (if $n > 3 then ", and \($n - 3) more" else "" end) end' <<<"$g")
   apply 'failed_attempt($t; $r; $now)
     | .tickets[$t].failures[-1] += {kind: "ci", ci: ($g | {run_id, url, conclusion, failing_tests})}
