@@ -2117,7 +2117,9 @@ batch_merge_prefix() {
     i=$((i + 1))
     # Merged already by a call cut off before it moved the merge batch on: the
     # rest (cost, suite record, worktree) is done again, harmlessly.
-    [ "$(get --arg t "$t" '.tickets[$t].status')" = merged ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
+    # (One the reconciler recorded at a commit of an earlier build, before a
+    # red ticket was undone, is recorded again at this one: #443.)
+    [ "$(get -r --arg t "$t" '.tickets[$t] | "\(.status) \(.merge_commit)"')" = "merged $c" ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
     record_session_cost "$t" "$(get --arg t "$t" '.merge_batch.attempts[$t]')"
     apply '.tickets[$t].suite = $r' --arg t "$t" --argjson r "$record"
     :
@@ -2143,10 +2145,7 @@ batch_red_ticket() {
   # Handled first, once: a call cut off after it only moves the merge batch on.
   # A ticket the reconciler recorded merged while the gate ran is returned
   # again first (#443): red overrides that merge.
-  if [ "$(get --arg t "$t" '.tickets[$t].status')" = merged ] \
-    && [ "$(get -r --arg t "$t" '.tickets[$t].merge_commit')" = "$(get -r '.merge_batch.commits[0]')" ]; then
-    unrecord_merge "$t"
-  fi
+  unrecord_merge "$t"
   if [ "$(get --arg t "$t" '.tickets[$t].status')" = returned ]; then
     apply '.tickets[$t].suite = ($r | del(.failing_tests))' --arg t "$t" --argjson r "$record"
     if [ "$(jq -r .mode <<<"$record")" = local ]; then

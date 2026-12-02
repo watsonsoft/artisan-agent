@@ -224,27 +224,29 @@ test_mb_a_red_gate_overrides_a_merge_the_reconciler_recorded_while_the_gate_ran(
   cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
   ready 1 a.txt
   ready 2 BROKEN
+  ready 3 c.txt
   # The gate is still running (the CI run, then its base check, takes seconds)
   # when the call returns, as when the PC rebooted mid-gate.
   MERGE_STATUS=0
-  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2 3 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
   assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
   # A resumed orchestrator's reconcile sees both merge commits on the
   # integration branch while the gate runs, and records them merged.
   "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
-  assert_eq "merged merged" "$(state_get '[.tickets["1","2"].status] | join(" ")')" "reconcile recorded the merges"
+  assert_eq "merged merged merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')" "reconcile recorded the merges"
   local i=0
   MERGE_STATUS=20
   while [ "$MERGE_STATUS" -eq 20 ]; do
     i=$((i + 1)); [ "$i" -le 30 ] || fail "the batch never settled"
-    merge_batch 2
+    merge_batch 3
   done
   assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
-  assert_eq "merged queued" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq "merged queued merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
   assert_eq 1 "$(state_get '.tickets["2"].failures | length')" "the red gate is recorded as a failure"
   assert_eq ci "$(state_get '.tickets["2"].failures[0].kind')"
   assert_eq null "$(state_get '.tickets["2"].merge_commit')" "no merge commit stays on a red ticket"
-  assert_eq '["1"]' "$(state_get '[.integration.merges[].ticket] | tojson')"
+  assert_eq '["1","3"]' "$(state_get '[.integration.merges[].ticket] | tojson')"
+  assert_eq "$(git -C "$PROJECT" rev-parse run/r1)" "$(state_get '.tickets["3"].merge_commit')" "a ticket built after the red one is recorded at its rebuilt merge commit"
   ! git -C "$PROJECT" cat-file -e "run/r1:BROKEN" 2>/dev/null || fail "the red ticket is on the integration branch"
 }
 
