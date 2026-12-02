@@ -432,6 +432,75 @@ test_v_the_orchestrator_brief_reads_verdicts_not_transcripts_or_diffs() {
   assert_contains "$(cat "$PLUGIN_ROOT/skills/implement-plan/SKILL.md")" "evidence.sh digest"
 }
 
+# ------------------------------------------- the process claims (#453)
+# The verifier fails an attempt whose record names another plugin version than
+# the run's, or shows no tdd or code-review skill run. Red-first order is not
+# checked.
+
+RUN_PLUGIN_VERSION=0.15.0
+process_verdict() { # runs a returned ticket through start and judge
+  # A run whose wave started on RUN_PLUGIN_VERSION (the worker reads it from the state).
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.waves = [{wave: 1, plugin_version: "'"$RUN_PLUGIN_VERSION"'"}]'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+}
+
+test_v_a_record_from_another_plugin_version_fails_the_attempt_naming_both_versions() {
+  setup_wave
+  export WORKER_PLUGIN_VERSION=0.12.0
+  process_verdict
+  local run_version=$RUN_PLUGIN_VERSION
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "fail 2/2 retry:"
+  assert_contains "$JUDGE_OUT" "0.12.0"
+  assert_contains "$JUDGE_OUT" "$run_version"
+  assert_eq fail "$(state_get '.tickets["1"].evidence.verdict')"
+  assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "plugin version 0.12.0"
+  assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "$run_version"
+}
+
+test_v_a_record_with_no_plugin_version_fails_the_attempt() {
+  setup_wave
+  export WORKER_PLUGIN_VERSION=""
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "no plugin version"
+}
+
+test_v_a_record_with_no_tdd_invocation_fails_the_attempt() {
+  setup_wave
+  export WORKER_SKILLS="mattpocock-skills:code-review"
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "mattpocock-skills:tdd"
+  assert_eq fail "$(state_get '.tickets["1"].evidence.verdict')"
+}
+
+test_v_a_record_with_no_review_invocation_fails_the_attempt() {
+  setup_wave
+  export WORKER_SKILLS="mattpocock-skills:tdd code-review"
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "mattpocock-skills:code-review"
+}
+
+test_v_a_record_with_no_skills_fails_the_attempt() {
+  setup_wave
+  export WORKER_SKILLS=none
+  process_verdict
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "mattpocock-skills:tdd"
+}
+
+test_v_a_complete_record_passes_the_process_checks() {
+  setup_wave
+  process_verdict
+  assert_eq 0 "$JUDGE_STATUS"
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq "[]" "$(state_get '.tickets["1"].evidence.process_failures')"
+}
+
 # ------------------------------------------------ the recorded checks (#98)
 
 # record_checks: the project records `sh check.sh` (fails when BROKEN exists)
