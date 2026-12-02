@@ -386,6 +386,30 @@ test_finishing_removes_the_in_run_labels_and_offers_the_retro() {
   assert_eq "run-ended" "$(state_get '.events[-1].event')"
 }
 
+test_finishing_releases_the_run_lock_the_chat_held() {
+  setup_end
+  product_boundary plan
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  cut_all
+  ln -s "$CHAT" "$RUN_DIR/state.lock"   # the chat took the lock back after the last wave
+  "$E" finish "$RUN_DIR" >/dev/null
+  assert_eq ended "$("$E" status "$RUN_DIR")"
+  assert_eq "" "$(readlink "$RUN_DIR/state.lock" || true)"
+}
+
+test_a_finish_rerun_after_the_run_ended_releases_a_lock_taken_back() {
+  setup_end
+  product_boundary plan
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  cut_all
+  "$E" finish "$RUN_DIR" >/dev/null
+  ln -s "$CHAT" "$RUN_DIR/state.lock"
+  "$E" finish "$RUN_DIR" >/dev/null
+  assert_eq "" "$(readlink "$RUN_DIR/state.lock" || true)"
+}
+
 test_finish_runs_the_tidy_sweep_and_says_why_it_removed_nothing_while_prs_are_open() {
   setup_end
   product_boundary plan
