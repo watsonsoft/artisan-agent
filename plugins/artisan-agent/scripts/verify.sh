@@ -550,7 +550,24 @@ CONTRACT_FILTER='
     and (.harm | test("\\S")) and (.recommendation | test("\\S"));
   def nums: [to_entries[] | select(.key | test("^[0-9]+$")) | .value] | add // 0;
   def vers: [to_entries[] | select(.key | startswith("verify.")) | .value] | add // 0;
+  # The process claims in the worker record (#453): its plugin version is that of
+  # the run, and it invoked the tdd and code-review skills. Red-first order is not
+  # checked. A failure fails the attempt, as an unmet criterion does.
+  # A hands-on ticket is the Artisan work, with a record human.sh writes: no checks.
+  def process_failures($s; $k; $record):
+    if $k.human != null then [] else
+    ([$s.waves[]? | objects | select(.wave == $k.wave) | .plugin_version // empty] | last
+      // ([$s.waves[]? | objects | .plugin_version // empty] | last)) as $run
+    | ($record.plugin_version // "" | tostring) as $rec
+    | ($record.skills // [] | if type == "array" then [.[] | strings] else [] end) as $sk
+    | [ (if $run == null then empty
+         elif $rec == "" then "the record names no plugin version (the run'"'"'s is \($run))"
+         elif $rec != $run then "the record names plugin version \($rec), the run'"'"'s is \($run)"
+         else empty end),
+        (["mattpocock-skills:tdd", "mattpocock-skills:code-review"][] | select(. as $n | $sk | index($n) | not)
+          | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ] end;
   . as $s | $s.tickets[$t] as $k
+  | process_failures($s; $k; $record) as $process
   | ([$acc[] | select(.met)] | length) as $met
   | ([$acc[] | select(.human == true)] | length) as $human
   | ([$acc[] | select(.gate == true)] | length) as $gate
@@ -559,7 +576,8 @@ CONTRACT_FILTER='
       attempt: $n,
       commit: $commit,
       base: $base,
-      verdict: (if $met + $human + $gate == ($acc | length) then "pass" else "fail" end),
+      verdict: (if $met + $human + $gate == ($acc | length) and ($process | length) == 0 then "pass" else "fail" end),
+      process_failures: $process,
       checks: $checks,
       criteria_met: $met,
       criteria_human: $human,
@@ -597,7 +615,7 @@ say_again() { # ticket
       else $k.evidence as $e
         | "\($e.verdict) \($e.criteria_met)/\($e.criteria_total)"
           + (if $e.verdict != "pass" then " \($x.next // "blocked"): \([$e.acceptance[] | select((.met | not) and .human != true and .gate != true)
-                 | select($x.next != "unmeetable" or .unmeetable.verifier_agrees == true) | .criterion] | first)"
+                 | select($x.next != "unmeetable" or .unmeetable.verifier_agrees == true) | .criterion] | first // ($e.process_failures // [])[0])"
              else (if ($e.criteria_human // 0) == 0 then ""
                elif $e.human_check then ", \($e.criteria_human) to Human check #\($e.human_check)"
                else ", \($e.criteria_human) need a human check (no tracker ticket to split them into)" end)
@@ -776,7 +794,10 @@ cmd_judge() {
   state_fields "$contract" cverdict hcrit cagrees creason -- '[.verdict,
       ([.acceptance[] | select(.human == true) | .criterion] | tojson),
       ([.acceptance[] | select(.unmeetable.verifier_agrees == true)] | length),
-      "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \([.acceptance[] | select((.met | not) and .human != true and .gate != true) | .criterion] | first)"]' \
+      (([.acceptance[] | select((.met | not) and .human != true and .gate != true) | .criterion] | first) as $u
+        | (if $u == null then "" else "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \($u)" end) as $unmet
+        | (if (.process_failures | length) == 0 then "" else "the record fails the process checks, first: \(.process_failures[0])" end) as $proc
+        | [$unmet, $proc | select(. != "")] | join("; "))]' \
     || die "could not read the evidence contract for #$t"
   if [ "$cverdict" = pass ] && [ "$hcrit" != "[]" ]; then
     if [ -n "$tpath" ]; then

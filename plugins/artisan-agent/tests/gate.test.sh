@@ -490,6 +490,7 @@ jq -n --arg c "$(git rev-parse HEAD)" --arg t "$t" '{ticket: $t, status: "comple
   decisions: [{job: 3, question: "Which file?", choice: "t\($t).txt", alternative: "T.TXT", by: "worker \($t)",
                kind: "engineering taste", criterion: "4", confidence: "provisional"}],
   review: {ran: true, remarks: []}, findings: []}' >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 EOF
   export FAKE_CLAUDE_SCRIPT_VERIFIER="$TEST_TMPDIR/verifier.sh"
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF'

@@ -93,6 +93,7 @@ jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit:
                kind: "engineering taste", criterion: "4", confidence: "provisional"}],
   review: {ran: true, remarks: []}, findings: []}
   + (if $m == null then {} else {integration_merge: $m} end)' --argjson m "$merged" >"$ARTISAN_RESULT_FILE"
+"$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
 # WORKER_CI=1 runs the CI-only checks on CI on its branch (worker-ci.sh, #194)
 # and puts the run in its ci_runs, as /artisan-agent:implement does.
 if [ -n "${WORKER_CI:-}" ]; then
