@@ -1502,6 +1502,15 @@ join_paths() { # JSON array -> "a b c" for messages
 # own branch (#143). Its failures queue a decision instead of blocking it.
 is_urgent_sync() { [ "$(get --arg t "$1" '.tickets[$t].urgent // false')" = true ]; }
 
+# unrecord_merge ticket: a red gate overrides a merge the reconciler recorded
+# while the gate ran (#443): the merge was undone, so the ticket is returned
+# again, with no merge commit, for the red handling that follows. A ticket
+# not recorded merged is left as it is.
+unrecord_merge() {
+  apply '.tickets[$t] |= (if .status == "merged" then .status = "returned" | .merge_commit = null else . end)
+    | .integration.merges |= map(select(.ticket != $t))' --arg t "$1"
+}
+
 # ci_red ticket why gate-record: a red CI merge gate (failure or timed_out,
 # #176) is a failed attempt of kind ci, the merge already undone: the ticket
 # is queued for a fresh worker, whose notes list the failing tests the
@@ -1888,13 +1897,16 @@ finish_gate() {
        (.tickets[$t] | .status == "merged" and (.merge_commit == $g.sha or .shipped.sync_commit? == $g.sha)),
        ($g | {mode: "ci", workflow, branch, sha, run_id: null, url: null, conclusion: null, jobs: [], why: "merge-gate.sh gave no record"}),
        (.tickets[$t].worktree // "")]' --arg t "$t"
+  rc=$(jq -r '.exit_code // 1' "$result")
   # Finished before (a crash after recording it): only the record is left.
-  if [ "$finished" = true ]; then
+  # A red outcome never counts: the reconciler may have recorded the merge
+  # while the gate ran, and red overrides it (#443).
+  if [ "$finished" = true ] && { [ "$rc" -eq 0 ] || is_urgent_sync "$t"; }; then
     apply '.merge_gate = null'
     printf '%s\n' "$sha"
     return 0
   fi
-  rc=$(jq -r '.exit_code // 1' "$result")
+  [ "$finished" != true ] || unrecord_merge "$t"
   # Not green, and already undone by a call cut off before it cleared the record.
   [ "$rc" -eq 0 ] || [ "$(git -C "$wt" rev-parse HEAD)" != "$pre" ] || git -C "$wt" reset -q --hard "$sha"
   [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] \
@@ -2211,7 +2223,9 @@ batch_merge_prefix() {
     i=$((i + 1))
     # Merged already by a call cut off before it moved the merge batch on: the
     # rest (cost, suite record, worktree) is done again, harmlessly.
-    [ "$(get --arg t "$t" '.tickets[$t].status')" = merged ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
+    # (One the reconciler recorded at a commit of an earlier build, before a
+    # red ticket was undone, is recorded again at this one: #443.)
+    [ "$(get -r --arg t "$t" '.tickets[$t] | "\(.status) \(.merge_commit)"')" = "merged $c" ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
     record_session_cost "$t" "$(get --arg t "$t" '.merge_batch.attempts[$t]')"
     apply '.tickets[$t].suite = $r' --arg t "$t" --argjson r "$record"
     :
@@ -2234,7 +2248,10 @@ batch_red_ticket() {
   local t= record= url=
   t=$(get '.merge_batch.order[0]')
   record=$(get -c '.merge_batch.red_record')
-  # Handled first, once: a call cut off after it only moves the merge batch on.
+  # Handled first: a call cut off after it only moves the merge batch on (the un-record below is idempotent).
+  # A ticket the reconciler recorded merged while the gate ran is returned
+  # again first (#443): red overrides that merge.
+  unrecord_merge "$t"
   if [ "$(get --arg t "$t" '.tickets[$t].status')" = returned ]; then
     apply '.tickets[$t].suite = ($r | del(.failing_tests))' --arg t "$t" --argjson r "$record"
     if [ "$(jq -r .mode <<<"$record")" = local ]; then
