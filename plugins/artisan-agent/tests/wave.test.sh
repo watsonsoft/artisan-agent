@@ -1249,6 +1249,17 @@ test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   assert_eq "preflight-failed" "$(jq -r '.events[-1].event' "$RUN_DIR/state.json")"
 }
 
+test_launch_preflight_prints_the_gh_version() {
+  setup_wave
+  mkdir -p "$TEST_TMPDIR/ghbin"
+  printf '#!/bin/sh\necho "gh version 2.46.0 (2024-02-01)"\n' >"$TEST_TMPDIR/ghbin/gh"
+  chmod +x "$TEST_TMPDIR/ghbin/gh"
+  PATH="$TEST_TMPDIR/ghbin:$PATH"
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" launch "$RUN_DIR" >"$TEST_TMPDIR/launch.out" 2>"$TEST_TMPDIR/launch.err" || true
+  assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "preflight: gh version 2.46.0"
+}
+
 test_launch_goes_ahead_when_the_suite_host_does_not_answer() {
   setup_wave
   with_recorded_suite_and_fake_ssh down
