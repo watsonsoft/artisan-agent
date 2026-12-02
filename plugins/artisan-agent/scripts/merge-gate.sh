@@ -122,7 +122,9 @@
 #       while FILE runs on the base (pushed to B-base), both within a fresh
 #       M minutes (the --deadline's span). The record gains base_check:
 #       {verdict, rerun: {attempt, conclusion}, base: {sha, branch, run_id,
-#       url, conclusion, failing_tests}}, and the verdict decides:
+#       url, conclusion, failing_tests, failed_steps, flaky}}, and the verdict
+#       decides (a red base's failed_steps and flaky are infra-failure's, #458;
+#       flaky is also true when the failed log shows a network error):
 #         flaky      the rerun passed: exit 0, conclusion success (the first
 #                    try's failing_tests kept, to name in a finding)
 #         base-red   the base failed too, and every test the merge commit
@@ -156,7 +158,9 @@
 #       for again, three times in all, ARTISAN_CI_POLL_SECONDS apart.
 #   merge-gate.sh infra-failure --repo O/N --run-id ID
 #       whether a red run failed only in infrastructure steps (#420), as JSON:
-#       {infrastructure, failed_steps: [{job, step, error}]}. step is each
+#       {infrastructure, flaky, failed_steps: [{job, step, error}]}. flaky is
+#       true when a failed job's error is a network drop or a lost runner
+#       (#458), which a rerun may clear. step is each
 #       failed step (the one a lost runner cut off, when none failed); error
 #       is the first failure annotation of its job's check run, else null.
 #       infrastructure is true when every failed step is one no test runs in:
@@ -814,6 +818,8 @@ cmd_ci() {
 # shutdown); one with no step to show is not, so a run read without its steps
 # is judged as before. Never fails the
 # gate: annotations it cannot read leave the error null.
+# A network drop or a lost runner: the run may pass when run again (#458).
+FLAKY_ERR='ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|getaddrinfo|could not resolve host|connection (was )?(reset|refused|timed out)|network (is )?(error|unreachable|connection)|healthy network connection|runner.{0,40}(lost communication|shutdown|received a shutdown)|lost communication with the server'
 INFRA_STEP='^(set up job|complete job|post )|^(run )?actions/(checkout|cache|upload-artifact|download-artifact|setup-[a-z0-9-]+)|^(set ?up|upload|download|checkout|restore|save|cache)\b'
 infra_failure() {
   local view="$1" jid="" ann="" line="" lines=""
@@ -824,14 +830,16 @@ infra_failure() {
     [ -z "$line" ] || lines="$lines$line"$'\n'
   done
   # The view and each job's error go in on stdin: they grow with the run.
-  { printf '%s\n' "$view"; printf '%s' "$lines"; } | jq -cs --arg re "$INFRA_STEP" '
+  { printf '%s\n' "$view"; printf '%s' "$lines"; } | jq -cs --arg re "$INFRA_STEP" --arg fre "$FLAKY_ERR" '
     .[0] as $v | ((.[1:] | map({(.j): .m}) | add) // {}) as $e
     | [$v.jobs[]? | select(.conclusion == "failure") | . as $j
       | ([($j.steps // [])[] | select(.conclusion == "failure")]) as $f
       | (if $f == [] then [{name: (([($j.steps // [])[] | select(.conclusion != "success" and .conclusion != "skipped")] | first | .name) // null), none: true}] else $f end)[]
       | {job: $j.name, step: .name, error: ($e[($j.databaseId | tostring)] // null),
+         flaky: (($e[($j.databaseId | tostring)] // "") | test($fre; "i")),
          infra: (if .none then (($e[($j.databaseId | tostring)] // "") | test("runner"; "i")) else ((.name // "") | test($re; "i")) end)}] as $s
-    | {infrastructure: ($s != [] and all($s[]; .infra)), failed_steps: [$s[] | {job, step, error}]}'
+    | {infrastructure: ($s != [] and all($s[]; .infra)), flaky: any($s[]; .flaky),
+       failed_steps: [$s[] | {job, step, error}]}'
 }
 
 # cmd_infra_failure: merge-gate.sh infra-failure --repo O/N --run-id ID
@@ -846,6 +854,22 @@ cmd_infra_failure() {
   done
   [ -n "$CI_REPO" ] && [ -n "$id" ] || usage
   infra_failure "$(gh run view "$id" -R "$CI_REPO" --json jobs)" || die "could not read run $id's jobs (gh run view)"
+}
+
+# failed_step_summary run-id: {failed_steps: [{job, step, error}], flaky} for
+# a red run whose log names no test, so its park can say which step failed
+# and whether a network or runner error caused it (#458). Flaky also when
+# the failed jobs' log shows a network error. {} when the run cannot be read.
+failed_step_summary() {
+  local view="" inf="" log=""
+  view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null) || { echo '{}'; return 0; }
+  inf=$(infra_failure "$view") || { echo '{}'; return 0; }
+  log=$(run_failed_log "$1" 2>/dev/null) || log=""
+  if printf '%s' "$log" | grep -Eiq "$FLAKY_ERR"; then
+    jq -c '.flaky = true | {failed_steps, flaky}' <<<"$inf"
+  else
+    jq -c '{failed_steps, flaky}' <<<"$inf"
+  fi
 }
 
 # base_runner_retry base-run window: a base run that concluded with only
@@ -890,7 +914,7 @@ base_runner_retry() {
 # passed.
 base_check() {
   local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" btests='null' bbranch="$CI_BRANCH-base"
-  local rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false
+  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
@@ -938,11 +962,14 @@ base_check() {
   delete_branch "$bbranch"
   [ -n "$brun" ] || brun='{}'
   case "$bconc" in
-    failure | timed_out) btests=$(failed_tests "$(jq -r .databaseId <<<"$brun")" 50) ;;
+    failure | timed_out)
+      btests=$(failed_tests "$(jq -r .databaseId <<<"$brun")" 50)
+      # A test named in the log is a real failure, never marked flaky (#458).
+      bsteps=$(failed_step_summary "$(jq -r .databaseId <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
-      --argjson b "$brun" --argjson bt "$btests" --argjson bu "$bunjudged" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
+      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --argjson bu "$bunjudged" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
     (.failing_tests.tests // []) as $mine | ($bt.tests // []) as $theirs
     | ($bc == "failure" or $bc == "timed_out") as $bred
     | [$mine[] | . as $x | select(any($theirs[]; .job == $x.job and .name == $x.name) | not)] as $new
@@ -955,6 +982,7 @@ base_check() {
             rerun: {attempt: (if $rc == "" then null else $ra end), conclusion: (if $rc == "" then null else $rc end)},
             base: ({sha: $bsha, branch: $bb, run_id: ($b.databaseId // null), url: ($b.url // null),
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
+                   + $bs
                    + (if $bu then {unjudged: "no runner: its jobs were not acquired by Runner, even on a rerun"} else {} end))}}
     | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
       elif $v == "new" and $bred and $theirs != [] then

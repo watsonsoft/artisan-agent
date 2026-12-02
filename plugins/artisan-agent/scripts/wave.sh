@@ -2343,12 +2343,20 @@ test_names() {
 # base-red decision waits for the Artisan, who fixes the base and clears it
 # with unpark-base.
 base_park() {
-  local who="$1" label="$2" pre="$3" sha="$4" names=
+  local who="$1" label="$2" pre="$3" sha="$4" names= steps= flaky=
   names=$(test_names "$(jq -c '.base_check.base.failing_tests // {}' <<<"$GATE_JSON")")
   [ -n "$names" ] || names=$(test_names "$(jq -c '.failing_tests // {}' <<<"$GATE_JSON")")
-  [ -n "$names" ] || names="no test named in its log"
+  # The failed job and step, and a network or runner error as flaky (#458).
+  steps=$(jq -r '(.base_check.base.failed_steps // []) | map("\(.job): \(.step // "the job")" + (if .error then " (\(.error | gsub("[\\r\\n]+"; " ") | .[0:160]))" else "" end)) | join("; ")' <<<"$GATE_JSON")
+  flaky=$(jq -r '.base_check.base.flaky // false' <<<"$GATE_JSON")
+  if [ -z "$names" ]; then
+    names="no test named in its log"
+    [ -z "$steps" ] || names="$names; failed step: $steps"
+  elif [ -n "$steps" ]; then names="$names; failed step: $steps"; fi
+  [ "$flaky" != true ] || names="$names; looks flaky: a network or runner error, so rerunning may pass"
   apply '($g.base_check.base) as $b
     | .base_park = ($who + {pre: $pre, sha: $sha, at: $now, label: $l, tests: $names,
+          failed_steps: ($b.failed_steps // []), flaky: ($b.flaky // false),
           workflow: $g.workflow, run_id: $b.run_id, url: $b.url, conclusion: $b.conclusion,
           base_sha: $b.sha, merge_run: {run_id: $g.run_id, url: $g.url, conclusion: $g.conclusion}})
     | .decisions += [{id: ((.decisions | length) + 1), kind: "base-red", ticket: $who.ticket,

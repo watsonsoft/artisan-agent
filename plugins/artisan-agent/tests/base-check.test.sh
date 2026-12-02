@@ -119,6 +119,24 @@ test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_a
   assert_eq "" "$(state_get '.base_park // empty')"
 }
 
+# #458: a base-red park names the failed job and step beside the tests, and
+# marks a network or runner error as flaky.
+test_bc_a_base_red_park_names_the_failed_step_and_marks_flaky_only_when_no_test_is_named() {
+  setup_ci
+  verified_ticket
+  red_base
+  jq -c '[.jobs[].name]' "$TESTS_DIR/fixtures/ci-jobs/runner-lost.json" >"$FAKE_GH_DIR/ci-jobs"
+  jq -c '[.jobs[] | {key: .name, value: {steps, annotations}}] | from_entries' "$TESTS_DIR/fixtures/ci-jobs/runner-lost.json" >"$FAKE_GH_DIR/ci-job-details"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "unit Run tests true" "$(state_get '.base_park.failed_steps[0] | "\(.job) \(.step) \(.error | test("lost communication"))"')"
+  assert_eq false "$(state_get '.base_park.flaky')" "a named test is a real failure, not flaky"
+  local q=
+  q=$(state_get '[.decisions[] | select(.kind == "base-red")][0].question')
+  assert_contains "$q" "failed step: unit: Run tests"
+  assert_not_contains "$q" "looks flaky"
+}
+
 # #437: gh 2.46 has no `attempt` JSON field. The gate reads the attempt and
 # the failed log through the REST API, so a red run still gets its rerun
 # seen, its failing tests named and the base judged, with no wait for the deadline.
