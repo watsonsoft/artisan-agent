@@ -150,6 +150,17 @@ test_to_spec_tells_ui_tickets_to_carry_the_chosen_variant() {
   grep -qi 'pointer' "$TOSPEC" || fail "no pointer alternative"
 }
 
+# A sliced UI ticket in the shape to-spec asks for carries the section, the variant's name and its markup.
+test_sliced_ui_ticket_fixture_carries_the_chosen_design() {
+  local t="$PLUGIN_ROOT/tests/fixtures/chosen-design/sliced-ui-ticket.md"
+  grep -q '^## Chosen design$' "$t" || fail "fixture ticket has no Chosen design section"
+  local section=""
+  section="$(awk '/^## Chosen design$/{f=1;next} /^## /{f=0} f' "$t")"
+  grep -q 'Variant B' <<<"$section" || fail "section does not name the chosen variant"
+  grep -q '<ul class="inbox">' <<<"$section" || fail "section carries no markup"
+  grep -q '^Steps: ' "$t" || fail "fixture ticket has no Steps line"
+}
+
 test_implement_builds_to_the_chosen_design() {
   local impl="$PLUGIN_ROOT/skills/implement/SKILL.md"
   grep -q '`## Chosen design`' "$impl" || fail "implement does not read the Chosen design section"
