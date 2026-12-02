@@ -810,3 +810,14 @@ test_the_skill_describes_the_pre_code_path() {
   grep -q "no before: pre-code" "$PLUGIN_ROOT/skills/design/SKILL.md" || fail "skill lacks pre-code path"
   grep -q "design.sh screenshot" "$PLUGIN_ROOT/skills/design/SKILL.md" || fail "skill lacks screenshot"
 }
+
+test_a_screenshot_replaces_only_its_own_step_and_not_a_step_named_with_a_dot() {
+  pre_code
+  printf 'a\n' >"$TEST_TMPDIR/a.png"; printf 'b\n' >"$TEST_TMPDIR/b.jpg"; printf 'c\n' >"$TEST_TMPDIR/c.png"
+  shot --step cart.v2 --image "$TEST_TMPDIR/a.png" >/dev/null
+  shot --step cart --image "$TEST_TMPDIR/b.jpg" >/dev/null
+  shot --step cart --image "$TEST_TMPDIR/c.png" >/dev/null
+  assert_eq "a" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.v2.png)"
+  assert_eq "c" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.png)"
+  assert_status 128 git cat-file -e feature/faster-checkout:docs/journeys/screenshots/cart.jpg
+}

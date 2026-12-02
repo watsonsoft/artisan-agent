@@ -148,7 +148,7 @@ main_root() {
 has_branch() { git rev-parse --verify -q "refs/heads/$1" >/dev/null; }
 
 cmd_start() {
-  local pre_code= name= designer= no_fetch= base= sha= cut= err= steps=() slug= main= feature= proto= root= before= made_before= st=0 s= body= url=
+  local before_text= pre_code= name= designer= no_fetch= base= sha= cut= err= steps=() slug= main= feature= proto= root= before= made_before= st=0 s= body= url=
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
@@ -203,18 +203,19 @@ Retry when origin is reachable, or pass --no-fetch to start from $base as last f
     }
   done
   if [ -n "$pre_code" ]; then
-    before="no before: pre-code"
+    before="no before: pre-code" before_text=$before
   else
     [ -e "$before" ] || made_before=1
     mkdir -p "$before"
     cp -R "$tmp/before/." "$before/"
+    before_text="\`$before\`"
   fi
 
   git branch --no-track "$feature" "$sha"
   git branch --no-track "$proto" "$sha"
 
   body=$(printf 'A design in progress, started with /artisan-agent:design.\n\n- **Feature branch:** `%s`\n- **Prototype branch:** `%s`\n- **Tool link:** none yet\n- **Designer:** %s\n- **Journey steps:** %s\n- **Before screenshots:** %s\n- **Cut from:** %s\n' \
-    "$feature" "$proto" "$designer" "$(IFS=,; printf '%s' "${steps[*]}" | sed 's/,/, /g')" "${pre_code:+$before}${pre_code:-\`$before\`}" "$cut")
+    "$feature" "$proto" "$designer" "$(IFS=,; printf '%s' "${steps[*]}" | sed 's/,/, /g')" "$before_text" "$cut")
   url=$(printf '%s' "$body" | "$GH" issue create --title "Design: $name" --body-file - --label "$LABEL") || {
     git branch -D -q "$feature" "$proto" || true
     if [ -n "$made_before" ]; then rm -rf "$before"; rmdir "$(dirname "$before")" 2>/dev/null || true; fi
@@ -380,7 +381,10 @@ cmd_screenshot() {
   wt="$tmp/feature"
   git worktree add -q "$wt" "feature/$slug" || die "could not check out feature/$slug (is it checked out elsewhere?)"
   mkdir -p "$wt/docs/journeys/screenshots"
-  git -C "$wt" rm -q -f --ignore-unmatch -- "docs/journeys/screenshots/$step.*" >/dev/null
+  # The step's own files only: "<step>.<ext>" with no further dot (approve's rule), not "<step>.v2.png".
+  git -C "$wt" ls-files -- docs/journeys/screenshots \
+    | awk -v s="docs/journeys/screenshots/$step." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0' \
+    | while IFS= read -r old; do git -C "$wt" rm -q -f -- "$old"; done
   cp "$image" "$wt/$dest"
   git -C "$wt" add -- "$dest"
   if ! git -C "$wt" diff --cached --quiet; then
