@@ -21,3 +21,7 @@ Tool adapters are optional extras on top of the contract. Version one ships one,
 ## Amendment: prototypes and high-fidelity design (2026-11-19, #290)
 
 High-fidelity design in a design tool is optional; a team may go straight from a prototype to building, tweaking the design in Claude Design. A prototype built as code lives on its own prototype branch, cut from main, never merged and deleted at ship. The feature branch is cut at design start and holds only the journey diff and the design package's screenshots; the screenshots are deleted at ship, so main keeps only the journey diff.
+
+## Amendment: a product with no running app (2026-12-01, #450)
+
+A product still in planning has no build of main to capture. Its design starts with no "before" screenshots, and the design ticket records "no before: pre-code". Each changed step's screenshot comes from the design tool, exported as an image, with the tool's file link. The rest of the contract is unchanged.
