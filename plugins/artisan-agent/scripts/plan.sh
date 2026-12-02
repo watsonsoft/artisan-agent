@@ -693,7 +693,10 @@ cmd_render() {
           if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"
           elif ($p.merge_gate_mode.source | endswith("/config.yml")) then "the project config (`merge_gate: \($p.merge_gate_mode.setting)` in `.artisan-agent/config.yml`)"
           elif ($p.merge_gate_mode.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \($p.merge_gate_mode.setting)`)"
-          else "the default (`auto`: local on macOS, CI on Linux)" end). Set `merge_gate: ci` there to run it on CI. A warning only: it does not block approval.",
+          else "the default (`auto`: local on macOS, CI on Linux)" end). \(
+          if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "Set `ARTISAN_MERGE_GATE=ci` to run it on CI."
+          elif ($p.merge_gate_mode.source | endswith("/config.yml")) or ($p.merge_gate_mode.source | endswith("host.json")) then "Set `merge_gate: ci` there to run it on CI."
+          else "Set `merge_gate: ci` in `.artisan-agent/config.yml` or this machine'"'"'s host.json to run it on CI." end) A warning only: it does not block approval.",
           "" ) end ),
       ( $p.merge_gate // null | if . == null or .mode != "ci" then empty else
         "### Merge gate: on CI",
