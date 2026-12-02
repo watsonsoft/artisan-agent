@@ -244,6 +244,26 @@ test_launch_stops_with_its_own_exit_when_the_runs_base_is_not_in_main() {
   assert_status 12 "$SCRIPTS/wave.sh" launch "$RUN_DIR"
 }
 
+# #438: the worker's brief names the machine it runs on, and on the suite host
+# says there is no ssh hop for the full suite.
+test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
+  setup_wave
+  ARTISAN_SUITE_HOST_NAMES=home-wsl start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local me=
+  me=$(hostname -s 2>/dev/null || hostname)
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me, which is the suite host (home-wsl). There is no ssh hop"
+}
+
+test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
+  setup_wave
+  ARTISAN_SUITE_HOST_NAMES=not-it start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local me=
+  me=$(hostname -s 2>/dev/null || hostname)
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is home-wsl, reached over ssh"
+}
+
 test_a_one_ticket_run_ends_merged_green_and_closed() {
   setup_wave
   start_and_launch

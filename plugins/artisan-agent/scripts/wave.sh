@@ -252,6 +252,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
 # shellcheck source=lib/criteria-lib.sh
 . "$SCRIPT_DIR/lib/criteria-lib.sh"   # criteria_read/criteria_write: criteria where they live (#215)
+# shellcheck source=lib/remote-suite-lib.sh
+. "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -1259,6 +1261,16 @@ You are the worker for ticket $t, attempt $n, in run $RUN_ID.
 - Do not close the ticket, edit the tracker, merge or push. Do not use git stash; commit instead.
 - Dependencies (such as node_modules) are installed by the project's worktree_setup before you start. If a tool is "not found" or a module is missing, that is a setup failure, not a code failure: say so in your notes and don't change the code to work around it.
 EOF
+  # The machine the worker is on, and how its full suite reaches the suite host (#438).
+  local me= suite_host=
+  me=$(hostname -s 2>/dev/null || hostname)
+  suite_host=$(ci_fallback | jq -r .host)
+  if [ -z "$suite_host" ]; then :
+  elif suite_host_is_local "$suite_host"; then
+    printf -- '- Machine: you are on %s, which is the suite host (%s). There is no ssh hop: worker-suite.sh runs the full suite here, in a fresh clone of your commit. Never ssh to %s.\n' "$me" "$suite_host" "$suite_host" >>"$prompt"
+  else
+    printf -- '- Machine: you are on %s; the suite host is %s, reached over ssh by worker-suite.sh.\n' "$me" "$suite_host" >>"$prompt"
+  fi
   [ -z "$brief" ] || printf -- '- Brief: %s\n' "$brief" >>"$prompt"
   # The Artisan's answers to the questions an earlier worker filed (questions.sh).
   if [ "$n_answers" -gt 0 ]; then
