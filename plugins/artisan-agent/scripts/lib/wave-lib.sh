@@ -287,6 +287,9 @@ check_returned() {
   fi
   case "$cls" in
     running*) state_die 8 "$who: #$t's worker is still running; wait for its exit record" ;;
+    "completed max-turns")
+      # Finished work that ran out of turns (#474): the verifier judges it; the exit is recorded.
+      apply 'if any(.events // [] | .[]; .event == "max-turns-exit" and .ticket == $t and .attempt == ($n | tonumber)) then . else event({event: "max-turns-exit", ticket: $t, attempt: ($n | tonumber)}; $now) end' --arg t "$t" --arg n "$ATTEMPT" ;;
     completed*) ;;
     *)
       apply 'failed_attempt($t; $r; (if $k == "" then null else $k end); $now)' --arg t "$t" \

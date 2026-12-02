@@ -19,7 +19,11 @@
 #   failed deadline                   the runner stopped it at its deadline
 #   failed stopped                    the runner was told to stop it
 #   failed budget                     hit --max-budget-usd
-#   failed turns                      hit --max-turns
+#   completed max-turns               hit --max-turns, but its result file says
+#                                     status complete and names a commit (#474):
+#                                     finished work for the verifier, with the
+#                                     exit as a signal. Never for an orchestrator.
+#   failed turns                      hit --max-turns with no such result file
 #   failed error                      claude reported an error
 #   failed crashed                    no readable JSON output
 #   failed vanished                   no exit record and the runner is gone
@@ -122,7 +126,17 @@ fi
 
 case "$subtype" in
   error_max_budget_usd) echo "failed budget"; exit 0 ;;
-  error_max_turns) echo "failed turns"; exit 0 ;;
+  error_max_turns)
+    # A worker that wrote a complete result naming a commit before it ran out
+    # of turns did the work; the verifier judges the branch, not the exit (#474).
+    case "$ticket" in orchestrator-*) ;; *)
+      if [ -f "$run_dir/results/$key.result.json" ] && jq -e '
+          type == "object" and .status == "complete" and ((.commit // "") | type == "string" and . != "")' \
+          "$run_dir/results/$key.result.json" >/dev/null 2>&1; then
+        echo "completed max-turns"; exit 0
+      fi ;;
+    esac
+    echo "failed turns"; exit 0 ;;
 esac
 if [ "$is_error" != false ] || [ "$subtype" != success ]; then
   echo "failed error"

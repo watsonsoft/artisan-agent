@@ -484,6 +484,22 @@ test_an_attempt_that_did_not_complete_is_a_failed_attempt_at_merge() {
   assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "did not complete (not-completed"
 }
 
+# #474: a worker that ran out of turns after writing a complete result is
+# merged like a finished one, and the exit is recorded as an event.
+test_a_max_turns_exit_with_a_complete_result_goes_to_the_verifier_with_a_signal() {
+  setup_waves 3 1
+  export FAKE_CLAUDE_MODE=turns-done
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
+  # It stops at the verdict, the next check, not at the attempt's failure.
+  out=$("$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2>&1) || true
+  assert_contains "$out" "no passing verdict"
+  assert_eq returned "$(status_of 1)"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "max-turns-exit" and .ticket == "1")] | length')"
+}
+
 # #464: an attempt that ended without a completion line gets its worktree
 # committed as WIP and one automatic retry before any exception gate.
 # not_completed_attempt ticket: dispatch with a worker that writes no
