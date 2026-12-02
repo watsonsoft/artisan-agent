@@ -44,7 +44,7 @@
 #       another commit, or not found).
 #
 # Environment: ARTISAN_CI_POLL_SECONDS, the wait between readings (default
-# 20); ARTISAN_MERGE_GATE and ARTISAN_HOST_OS as in merge-gate.sh.
+# 60); ARTISAN_MERGE_GATE and ARTISAN_HOST_OS as in merge-gate.sh.
 #
 # Exit status: 0 ok, 1 error, 2 usage, 7 red, 16 nothing to run, 19 no
 # verdict (scripts/README.md, "Exit status").
@@ -71,7 +71,7 @@ runs_on() { # repo wf branch
 
 cmd_run() {
   local dir="" branch="" repo="" remote=origin timeout="" cfg="" wf="" inputs="" ci="" sha="" tree=""
-  local before=0 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-20} conclusion="" started="" f=""
+  local before=0 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-60} conclusion="" started="" f=""
   local wait_run=""
   local -a fields=()
   while [ $# -gt 0 ]; do

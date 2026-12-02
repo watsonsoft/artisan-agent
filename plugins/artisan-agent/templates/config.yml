@@ -201,6 +201,14 @@ merge_gate:
 # commit; it never runs the suite here in CI's place. fallback_host is the
 # home PC that worker-suite.sh runs a worker's full suite on (home-wsl; ""
 # for none: a bare empty value means the default).
+# poll_seconds (#460): the merge gate's wait between reads of the CI run, 60
+# by default; it grows by half each poll up to four times that while the run
+# goes on. The gate read CI every 20 seconds until the run of
+# dont-be-a-riley p269-1128 used up GitHub's 5000 calls an hour and #156's
+# dispatch failed. rate_limit_threshold: with fewer API calls left than this
+# (default 300) the gate waits for the reset and logs a rate-limited event
+# that wave.sh status shows; a dispatch that fails for the limit parks the
+# run (reason ci).
 ci_gate:
   workflow:
   timeout_minutes: 30
@@ -208,6 +216,8 @@ ci_gate:
   runner_wait_minutes: [15, 30]
   fallback_host: home-wsl
   start_wait_minutes: 10
+  poll_seconds: 60
+  rate_limit_threshold: 300
 
 # The merge gate's time limit, in minutes (#200): how long one merge gate
 # may take. The plan step says so in one line when the expected CI minutes

@@ -1100,6 +1100,9 @@ exception_body() { # gate-json
     "|---|---|",
     (if ($k.failures // []) == [] then "| - | none failed: it was blocked |" else ($k.failures[] | "| \(.attempt) | \(.reason | gsub("\\|"; "/")) |") end),
     "",
+    (if ($k.auto_retry // null) != null
+     then "An automatic retry already ran (#464): attempt \($k.auto_retry) was started on its own, with a WIP commit holding the work of attempt \($k.auto_retry - 1), which ended without a completion line.", ""
+     else empty end),
     # Criteria no worker can meet (#186): the worker said so and the verifier agrees.
     (($gt.unmeetable // []) | select(length > 0)
      | "## Criteria no worker can meet",

@@ -1039,6 +1039,9 @@ $reviews"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
   human_checks_line
+  # The merge gate's waits for the GitHub API limit's reset (#460).
+  get -r '[.events[]? | select(.event == "rate-limited")] | select(length > 0)
+    | "rate-limited: \(length) gate wait\(if length == 1 then "" else "s" end) for the GitHub API limit (last: \(last.remaining) calls left, waited \(last.wait_seconds)s)"'
   [ "$next" != stranded ] || echo "$stranded"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
   [ "$next" != halted ] || get '"halted: \(.halted.reason) (\(.halted.tickets | map("#" + .) | join(", "))); nothing more launches until the Artisan decides"'
@@ -1193,8 +1196,26 @@ cmd_dispatch() {
       running*) state_die 8 "wave.sh: #$t's attempt $((n - 1)) is still ending; dispatch the retry once it has" ;;
     esac
   fi
+  # The attempt before this one ended without a completion line (#464): its
+  # uncommitted work is committed as WIP so a fresh worker can take the branch,
+  # whoever asked for the retry. It is the ticket's one automatic retry when
+  # none ran yet (recorded below, once the worktree is made).
+  local not_completed=false auto_retry=false
+  if [ "$n" -gt 1 ]; then
+    not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
+    [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
+  fi
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
+    if [ "$not_completed" = true ] && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+      if git -C "$prev" add -A >/dev/null 2>&1 \
+        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t ended without a completion line (automatic)" >/dev/null 2>&1; then
+        apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
+                      commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
+      else
+        echo "wave.sh: #$t: the automatic WIP commit in $prev failed" >&2
+      fi
+    fi
     if ! git -C "$MAIN" worktree remove "$prev" 2>/dev/null; then
       block "$t" "attempt $((n - 1))'s worktree $prev has uncommitted work, so no fresh worker can take the branch"
       state_die 6 "wave.sh: #$t blocked: the previous attempt's worktree $prev has uncommitted work"
@@ -1218,6 +1239,12 @@ cmd_dispatch() {
     git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
     apply '.tickets[$t].attempts += 1 | failed_attempt($t; $r; $now)' --arg t "$t" --arg r "$SETUP_ERR"
     state_die 6 "wave.sh: #$t attempt $n: $SETUP_ERR; it is now $(get --arg t "$t" '.tickets[$t].status')"
+  fi
+
+  if [ "$auto_retry" = true ]; then
+    apply '.tickets[$t].auto_retry = $n
+      | event({event: "auto-retry", ticket: $t, attempt: $n, automatic: true,
+               why: "attempt \($n - 1) ended without a completion line"}; $now)' --arg t "$t" --argjson n "$n"
   fi
 
   # Everything the prompt and the launch need, in one read (#185). Each list
@@ -1300,6 +1327,9 @@ EOF
   if [ "$n_steering" -gt 0 ]; then
     printf -- '- The Artisan stopped an earlier attempt to steer you. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
     printf '%s' "${steering%x}" >>"$prompt"
+  fi
+  if [ "$auto_retry" = true ]; then
+    printf -- '- This is the automatic retry (#464): the last attempt ended without a completion line. A WIP commit holds its work, if it left any uncommitted; build on it and finish the ticket.\n' >>"$prompt"
   fi
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
@@ -1686,6 +1716,8 @@ launch_gate() {
     # A run no runner takes in the start window parks the gate (#461): the
     # suite is never run here in its place.
     args+=(--start-minutes "$(ci_start_minutes)")
+    # Stay under the GitHub API limit (#460).
+    args+=(--poll-seconds "$(ci_gate_number poll_seconds 60)" --rate-threshold "$(ci_gate_number rate_limit_threshold 300)")
   else
     args=(local --dir "$(integration_worktree)" --command "$suite"
           --log "$RUN_DIR/$suite_log")
@@ -2292,7 +2324,11 @@ note_ci_wait() {
     | ((if $fin == "" then $now else ($fin | fromdateiso8601) end) - ($g.at // $now)) as $s
     | event({event: "ci-wait", gate: $g.gate, sha: $g.sha, tier: ($r.tier // "ci"),
              minutes: (if $s < 0 then 0 else ($s / 6 | round) / 10 end),
-             outcome: (if $rc == 0 then "success" elif $rc == 7 then "red" elif ($r.kind // "") == "infrastructure" then "infrastructure" else "no-verdict" end)} + $who; $now)' \
+             outcome: (if $rc == 0 then "success" elif $rc == 7 then "red" elif ($r.kind // "") == "infrastructure" then "infrastructure" else "no-verdict" end)} + $who; $now)
+    # Each wait for the API limit to reset (#460), shown by wave.sh status.
+    | reduce (($r.rate_limited // [])[]) as $x (.;
+        event({event: "rate-limited", gate: $g.gate, remaining: $x.remaining, threshold: $x.threshold,
+               wait_seconds: $x.wait_seconds, reset: $x.reset} + $who; $x.at))' \
     --arg fin "$fin" --argjson rc "$1" --argjson who "$2" --argjson r "$(jq -c 'if type == "object" then . else {} end' <<<"${GATE_JSON:-null}")"
 }
 
@@ -2354,6 +2390,15 @@ ci_start_minutes() {
   v=$(get -c '.plan.config.ci_gate.start_wait_minutes // empty')
   [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -r '.ci_gate.start_wait_minutes // empty')
   printf '%s\n' "${v:-10}"
+}
+
+# A whole-number ci_gate setting (#460), the plan's else the project's, else
+# the default: ci_gate_number poll_seconds 60.
+ci_gate_number() { # key default
+  local v=""
+  v=$(ci_setting "$1" 2>/dev/null) || v=""
+  case "$v" in '' | *[!0-9]*) v=$2 ;; esac
+  printf '%s\n' "$v"
 }
 
 # The merge gate's waits before rerunning jobs no runner picked up (#258):

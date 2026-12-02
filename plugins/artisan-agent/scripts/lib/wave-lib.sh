@@ -289,7 +289,8 @@ check_returned() {
     running*) state_die 8 "$who: #$t's worker is still running; wait for its exit record" ;;
     completed*) ;;
     *)
-      apply 'failed_attempt($t; $r; $now)' --arg t "$t" --arg r "attempt $ATTEMPT did not complete ($cls)"
+      apply 'failed_attempt($t; $r; (if $k == "" then null else $k end); $now)' --arg t "$t" \
+        --arg r "attempt $ATTEMPT did not complete ($cls)" --arg k "$([ "${cls#not-completed}" = "$cls" ] || echo not-completed)"
       state_die 6 "$who: #$t $what: attempt $ATTEMPT is $cls; it is now $(get --arg t "$t" '.tickets[$t].status')" ;;
   esac
   TIP=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || die "no branch $branch"
