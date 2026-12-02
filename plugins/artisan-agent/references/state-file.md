@@ -309,7 +309,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `rejected` (`ticket`, `question`, `pulled`, `follow_up?`)
 - and for slice gates `gate-opened` (`gate`, `issue`, `tickets`, `dependents`)
 - `gate-decision` (`gate`, `card`, `by`, `outcome`, `redirect`, `areas`, `cards?`)
-- `rework` (`ticket`, `from`, `gate`, `card`)
+- `rework` (`ticket`, `from`, `gate`, `card`, `bundled?`: `true` when the card's fix was added to a rework already queued, `gate.sh bundle`, #469) A card so added is `outcome: change` with `rework` naming that ticket and `bundled: true` on its decision in `review_gates[].decisions`.
 - and `gate-approved` (`gate`, `issue`, `by`)
 - and for gate actions and exception gates (`scripts/gate-action.sh`)
 - `gate-opened` with `kind: "exception"` (or `"end"`)
