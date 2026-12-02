@@ -475,6 +475,10 @@ ACTION_FILTER='
               + {title: $a.rework.title, rework_of: $f, gate: $a.gate})
           | (if .tickets[$r] == null then .tickets[$r] = new_ticket($r) else . end)
           | .review_gates[$i].reworks += [{card: $a.decisions[0].card, ticket: $r}]
+          # A change folded in after the approval of its gate (it waited for the
+          # lock) still marks that approval as changed (#452).
+          | .decisions |= map(if .kind == "review-gate" and .gate == $a.gate and .status == "decided"
+              then .changed = true else . end)
           | decision_events($a)
           | event({event: "rework", ticket: $r, from: $f, gate: $a.gate, card: $a.decisions[0].card}; $now)
         elif $a.type == "approve" then
