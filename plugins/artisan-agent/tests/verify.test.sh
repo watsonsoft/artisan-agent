@@ -465,7 +465,7 @@ test_v_the_retry_note_names_a_process_failure_beside_an_unmet_criterion() {
   export WORKER_PLUGIN_VERSION=0.12.0 VERIFIER_UNMET="It says hi"
   process_verdict
   assert_eq 6 "$JUDGE_STATUS"
-  local reason
+  local reason=
   reason=$(state_get '.tickets["1"].failures[-1].reason')
   assert_contains "$reason" "1 of 2 criteria unmet, first: It says hi"
   assert_contains "$reason" "plugin version 0.12.0, the run's is $RUN_PLUGIN_VERSION"
