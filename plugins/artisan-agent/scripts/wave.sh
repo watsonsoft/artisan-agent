@@ -1066,8 +1066,8 @@ $reviews"
 # ---------------------------------------------------------------- dispatch
 
 # Every blocker of the ticket must be merged into the integration branch (a
-# blocker in the run) or closed (one outside it). The tracker says what blocks
-# what; git says what is merged. Refuses with 5, or 1 if either can't be read.
+# blocker in the run) or closed (one outside it). The tracker and the run
+# state's blocked_by (#470) say what blocks what; git says what is merged. Refuses with 5, or 1 if either can't be read.
 check_blockers() { # ticket
   local t="$1" repo= ib= tip= blockers= b= state= status= sha= from= sb= extra=
   repo=$(run_repo)

@@ -188,7 +188,7 @@ reconcile() {
     # The gates a queued ticket waits on through a merged blocker (#170), for
     # wave.sh status: "waiting on slice gate <slice>".
     | .tickets |= with_entries(.key as $t
-        | ([$tr[$t].blocked_by[]? | .number | select($s.tickets[.].status? == "merged")]) as $bs
+        | ([blockers($s; $t)[] | .number | select($s.tickets[.].status? == "merged")]) as $bs
         | (if .value.status == "queued" and $bs != [] then $s | gate_waits($t; $bs) else [] end) as $w
         | if $w == [] then .value |= del(.gate_waits) else .value.gate_waits = $w end)
     # The blockers a queued ticket still waits on, and where each edge came
