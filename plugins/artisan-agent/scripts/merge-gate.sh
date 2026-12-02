@@ -501,6 +501,19 @@ run_started() {
   case "$(jq -r '.status // ""' <<<"$1")" in '' | queued | waiting | requested | pending) return 1 ;; esac
 }
 
+# run_taken run-json: a runner has taken the run, by the run's status or by
+# any of its jobs being past queued (a run held at an environment reads
+# "waiting" while its jobs run, #455). A run whose jobs cannot be read counts
+# as taken: the gate never cancels on a failed poll. An empty run (none ever
+# listed) has not been taken.
+run_taken() {
+  run_started "$1" && return 0
+  [ -n "$1" ] || return 1
+  local view=""
+  view=$(gh run view "$(jq -r .databaseId <<<"$1")" -R "$CI_REPO" --json jobs 2>/dev/null) || return 0
+  ! jq -e 'all(.jobs[]?; .status | IN("queued", "waiting", "requested", "pending"))' <<<"$view" >/dev/null 2>&1
+}
+
 # cancel_queued run-json: cancel a run no runner took, so none starts it
 # after the gate has given up on it.
 cancel_queued() {
@@ -518,7 +531,7 @@ CI_BASE=
 cmd_ci() {
   local timeout=30 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-20} conclusion="" resume=0 allowed=""
   local reuse_run="" reuse_sha=""
-  local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0
+  local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -572,8 +585,11 @@ cmd_ci() {
   start_by=$(($(date +%s) + ${start_minutes:-0} * 60))
   while :; do
     run=$(find_run)
+    # A run listed before and missing now is a failed or short poll, not a
+    # run that vanished: keep the last listing (#455).
+    if [ -n "$run" ]; then seen_run=$run; else run=$seen_run; fi
     if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then break; fi
-    if [ -n "$start_minutes" ] && [ "$(date +%s)" -ge "$start_by" ] && ! run_started "$run"; then
+    if [ -n "$start_minutes" ] && [ "$(date +%s)" -ge "$start_by" ] && ! run_taken "$run"; then
       cancel_queued "$run"
       delete_branch
       no_runner "no runner started $CI_WF for $CI_SHA within $start_minutes minutes"
@@ -583,7 +599,7 @@ cmd_ci() {
       delete_branch
       [ -n "$run" ] || run='{}'
       # A run still queued at the deadline is cancelled, so none starts it later.
-      run_started "$run" || cancel_queued "$run"
+      run_taken "$run" || cancel_queued "$run"
       record "$run" "no conclusion from $CI_WF for $CI_SHA within $allowed"
       return 19
     fi

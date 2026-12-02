@@ -1213,6 +1213,34 @@ test_mg_no_verdict_a_run_no_runner_starts_is_19_and_cancelled() {
   assert_eq "" "$(ci_branches)" "the ci branch is gone"
 }
 
+test_mg_started_run_is_never_cancelled_when_a_later_list_comes_back_empty() {
+  setup_ci
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  echo 2 >"$FAKE_GH_DIR/ci-list-blank-after"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_run_with_a_started_job_is_never_cancelled_though_its_status_is_waiting() {
+  setup_ci
+  echo waiting-started >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_run_with_a_started_job_is_never_cancelled_though_its_status_is_queued() {
+  setup_ci
+  echo queued-job-started >"$FAKE_GH_DIR/ci-outcome"
+  mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
 test_mg_no_verdict_a_run_that_started_and_went_red_is_still_red() {
   setup_ci
   echo failure >"$FAKE_GH_DIR/ci-outcome"
