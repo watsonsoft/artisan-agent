@@ -55,7 +55,11 @@
 #       seconds, then 3: wait again), then print "orchestrator: <state>". The
 #       chat runs it as a background task so the orchestrator's exit wakes it.
 #       While it waits it keeps "<pid> <orchestrator-id> <attempt>" in the
-#       run folder's waiter.pid (#237), removed when it exits.
+#       run folder's waiter.pid (#237), removed when it exits. It also
+#       returns, with the orchestrator still running, at each red merge gate
+#       (#447): "red merge gate: #<t>: failing: <tests>; <what happens next>",
+#       or "unreadable merge gate: #<t>: ..." when the gate named no test.
+#       Wait again to keep watching; status lists unreadable gates.
 #   wave.sh status <run-dir>
 #       how the run stands, from files only: the orchestrator's exit record
 #       and classification, then (once it has ended) the reconciler (git, the
@@ -528,7 +532,7 @@ wait_step() { # id attempt
 cmd_wait() {
   open_run "${1:-}"
   shift
-  local timeout=6600 last="" cls="" waited=0 interval="${ARTISAN_WAIT_INTERVAL:-5}"
+  local timeout=6600 last="" cls="" waited=0 interval="${ARTISAN_WAIT_INTERVAL:-5}" seen_seq=0 red=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout) [ $# -ge 2 ] && state_is_uint "$2" || usage; timeout=$2; shift 2 ;;
@@ -538,6 +542,8 @@ cmd_wait() {
   last=$(last_orchestrator)
   [ -n "$last" ] || { echo "orchestrator: none"; return 0; }
   set -- $last
+  # Red merge gates after this point wake the waiter (#447).
+  seen_seq=$(get '(.events // []) | map(.seq) | max // 0')
   # Record this waiter (#237), so status and the digest can tell the chat
   # when nothing is waiting; removed on exit while it is still this one's.
   WAITER_FILE=$(state_waiter_path "$RUN_DIR")
@@ -547,6 +553,16 @@ cmd_wait() {
   trap 'exit 130' INT
   trap 'exit 129' HUP
   while :; do
+    # A red merge gate while the orchestrator runs: say which, now (#447).
+    red=$(get -r --argjson s "$seen_seq" '[.events[]? | select(.seq > $s and (.event == "gate-red" or .event == "gate-unnamed"))]
+      | map(if .event == "gate-red"
+          then "red merge gate: #\(.ticket): \(if .tests == "" then "no failing test named" else "failing: " + .tests end); \(.next)\(if .url then " (\(.url))" else "" end)"
+          else "unreadable merge gate: #\(.ticket): its CI result named no failing test (run \(.run_id // "unknown")\(if .url then ", " + .url else "" end))" end) | .[]')
+    if [ -n "$red" ]; then
+      printf '%s\n' "$red"
+      echo "orchestrator: still running (wave $3, attempt $2); run wave.sh status, wait again to keep watching"
+      return 0
+    fi
     cls=$(orchestrator_state "$1" "$2")
     case "$cls" in
       running*) ;;
@@ -1048,6 +1064,10 @@ $reviews"
   # The merge gate's waits for the GitHub API limit's reset (#460).
   get -r '[.events[]? | select(.event == "rate-limited")] | select(length > 0)
     | "rate-limited: \(length) gate wait\(if length == 1 then "" else "s" end) for the GitHub API limit (last: \(last.remaining) calls left, waited \(last.wait_seconds)s)"'
+  # A red merge gate that named no failing test (#447).
+  get -r '[.events[]? | select(.event == "gate-unnamed")] | select(length > 0)
+    | "unreadable merge gate: #\(last.ticket) and \(length - 1) more: its CI result named no failing test (last run \(last.run_id // "unknown")\(if last.url then ", " + last.url else "" end))"
+      | sub(" and 0 more"; "")' 
   [ "$next" != stranded ] || echo "$stranded"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
   [ "$next" != halted ] || get '"halted: \(.halted.reason) (\(.halted.tickets | map("#" + .) | join(", "))); nothing more launches until the Artisan decides"'
@@ -1495,7 +1515,13 @@ ci_red() {
         + (if $n > 3 then ", and \($n - 3) more" else "" end) end' <<<"$g")
   apply 'failed_attempt($t; $r; $now)
     | .tickets[$t].failures[-1] += {kind: "ci", ci: ($g | {run_id, url, conclusion, failing_tests})}
-    | .events[-1] += {kind: "ci"}' --arg t "$t" --arg r "$why$names" --argjson g "$g"
+    | .events[-1] += {kind: "ci"}
+    | event({event: "gate-red", ticket: $t, tests: $n, url: ($g.url // null),
+             next: (.tickets[$t] | if .status == "queued"
+               then "queued for attempt \(.attempts + 1) with the failing tests in its notes"
+               else "blocked, with an exception decision" end)}; $now)
+    | if $n == "" then event({event: "gate-unnamed", ticket: $t, run_id: ($g.run_id // null), url: ($g.url // null)}; $now) else . end' \
+    --arg t "$t" --arg r "$why$names" --argjson g "$g" --arg n "$(test_names "$(jq -c '.failing_tests // {}' <<<"$g")")"
 }
 
 # ci_red_next ticket: what became of a ticket after ci_red, for a message.
