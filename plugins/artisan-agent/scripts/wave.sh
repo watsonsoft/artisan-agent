@@ -1264,7 +1264,7 @@ EOF
   # The machine the worker is on, and how its full suite reaches the suite host (#438).
   local me= suite_host=
   me=$(hostname -s 2>/dev/null || hostname)
-  suite_host=$(ci_fallback | jq -r .host)
+  suite_host=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.fallback_host) 2>/dev/null | jq -r '. // ""') || suite_host=home-wsl
   if [ -z "$suite_host" ]; then :
   elif suite_host_is_local "$suite_host"; then
     printf -- '- Machine: you are on %s, which is the suite host (%s). There is no ssh hop: worker-suite.sh runs the full suite here, in a fresh clone of your commit. Never ssh to %s.\n' "$me" "$suite_host" "$suite_host" >>"$prompt"
