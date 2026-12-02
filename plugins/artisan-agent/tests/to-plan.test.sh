@@ -744,6 +744,20 @@ test_split_moves_the_criterion_into_a_human_check_ticket_once() {
   assert_eq 1 "$(jq --arg h "$hc" '[.plans[].tickets[] | select(. == $h)] | length' "$PLANS")"
 }
 
+test_split_moves_a_playtest_checklist_item_into_a_human_check() {
+  human_tracker
+  jq '.body = "## Acceptance criteria\n- [ ] shows percent\n\n## Playtest checklist\n- [ ] the bar fills in game\n- [ ] the bar resets\n"' \
+    "$FAKE_GH_DIR/issue-2.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-2.json"
+  jq '.tickets["2"].playtest = ["the bar fills in game", "the bar resets"]' "$GRAPH" >"$FAKE_GH_DIR/g" && mv "$FAKE_GH_DIR/g" "$GRAPH"
+  "$TP" split-human-check --repo local/sample --graph "$GRAPH" 2 "the bar fills in game" >/dev/null
+  local hc=; hc=$(jq -r 'to_entries[] | select(.value.human_check_for == "2") | .key' <<<"$(jq .tickets "$GRAPH")")
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$hc.json")" "- [ ] the bar fills in game"
+  local body=; body=$(jq -r .body "$FAKE_GH_DIR/issue-2.json")
+  assert_not_contains "$body" "the bar fills in game"
+  assert_contains "$body" "- [ ] the bar resets"
+  assert_eq '["the bar resets"]' "$(jq -c '.tickets["2"].playtest' "$GRAPH")"
+}
+
 test_a_second_split_adds_to_the_existing_human_check() {
   human_tracker
   "$TP" split-human-check --repo local/sample --graph "$GRAPH" 2 "checked in game" >/dev/null

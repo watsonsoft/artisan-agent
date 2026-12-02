@@ -538,6 +538,11 @@ def ac_lines(body):
     return criteria.extract_lines(body.split("\n"))
 
 
+def pt_lines(body):
+    """(index, item) for each playtest checklist item of the body (#459)."""
+    return criteria.playtest_lines((body or "").split("\n"))
+
+
 def split_human_check(req):
     """The text half of split-human-check. In: {agent, agent_title, agent_body,
     criterion, hc_body (or null)}. Out: {criterion, title,
@@ -545,7 +550,10 @@ def split_human_check(req):
     a criterion that has already moved changes nothing."""
     agent, abody = str(req["agent"]), req.get("agent_body") or ""
     hbody = req.get("hc_body")
+    # A playtest checklist item (#459) splits like a criterion: it moves to the
+    # Human check's acceptance criteria and comes off the agent ticket.
     on_agent = [c for _, c in ac_lines(abody)]
+    on_agent += [c for _, c in pt_lines(abody) if c not in on_agent]
     on_hc = [c for _, c in ac_lines(hbody)] if hbody else []
     try:
         crit = match_criterion(on_agent, req["criterion"], agent)
@@ -574,7 +582,7 @@ def split_human_check(req):
         else:
             lines += ["", "## Acceptance criteria", "", "- [ ] " + crit]
         out["hc_body"] = "\n".join(lines)
-    gone = [i for i, c in ac_lines(abody) if c == crit]
+    gone = sorted(set(i for i, c in ac_lines(abody) + pt_lines(abody) if c == crit))
     if gone:
         lines = abody.split("\n")
         del lines[gone[0]]
@@ -589,6 +597,8 @@ def split_into_files(graph_path, plans_path, agent, hc, criterion, title):
     if agent in tickets:
         t = tickets[agent]
         t["acceptance"] = [c for c in t.get("acceptance") or [] if c != criterion]
+        if "playtest" in t:
+            t["playtest"] = [c for c in t["playtest"] if c != criterion]
     h = tickets.setdefault(hc, {"title": title, "acceptance": []})
     h["title"] = title
     h["human_check_for"] = agent

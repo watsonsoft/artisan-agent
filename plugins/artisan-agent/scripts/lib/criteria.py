@@ -143,12 +143,18 @@ def extract(lines):
 
 
 def playtest(lines):
-    """The checkbox lines of a body's playtest checklist (#459): those under a
+    """The checkbox lines of a body's playtest checklist, without their line
+    indexes (see playtest_lines)."""
+    return [c for _, c in playtest_lines(lines)]
+
+
+def playtest_lines(lines):
+    """(line index, text) of the checkbox lines of a body's playtest checklist (#459): those under a
     heading, or a bold label, whose text contains "playtest", up to the next
     heading of the same or a higher level or the next bold label. Text is
     kept verbatim; the Acceptance criteria rule is not applied to them."""
     found, inside, level = [], False, 0
-    for line in lines:
+    for i, line in enumerate(lines):
         h = HEADING.match(line)
         if h:
             depth = len(h.group(1))
@@ -163,7 +169,7 @@ def playtest(lines):
             continue
         m = BOX.match(line)
         if m and inside:
-            found.append(m.group(1))
+            found.append((i, m.group(1)))
     return found
 
 
