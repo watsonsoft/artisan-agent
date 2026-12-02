@@ -132,7 +132,7 @@ cmd_run() {
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" || rc=$?
     case "$rc" in
-      "$REMOTE_SETUP_FAILED") why="setup: $(tail -1 "$log")"; reason=setup ;;
+      "$REMOTE_SETUP_FAILED") why=$(grep '^setup: ' "$log" | tail -1); reason=setup ;;
       255) why="the ssh link to $host failed during the run" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;
       "$REMOTE_NO_BUNDLE") why="could not bundle $sha here" ;;
@@ -216,8 +216,10 @@ cmd_preflight() {
       why="the suite failed within $secs seconds on $host (exit $rc): its build or setup is broken there, or the checkout is red at once"
       if [ "$rc" -eq "$REMOTE_SETUP_FAILED" ]; then
         reason=setup
-        why="the project's worktree_setup failed on $host, so no suite could run there: $(tail -1 "$log")"
-      elif tool=$(missing_tool "$log") && [ -n "$tool" ]; then
+        why="the project's worktree_setup failed on $host, so no suite could run there: $(grep '^setup: ' "$log" | tail -1)"
+        tool=$(missing_tool "$log") || tool=
+        [ -z "$tool" ] || why="$why ($tool is not on PATH there for a non-interactive ssh shell)"
+      elif [ "$rc" -eq 127 ] && tool=$(missing_tool "$log") && [ -n "$tool" ]; then
         reason=missing-tool
         why="$tool is not on PATH on $host for a non-interactive ssh shell (exit $rc): install it there, or put it on the PATH before the interactive guard in the host's .bashrc"
       fi

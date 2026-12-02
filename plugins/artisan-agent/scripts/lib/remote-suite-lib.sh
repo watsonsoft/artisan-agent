@@ -17,7 +17,8 @@
 #       output to LOG. SETUP, when given, is the project's worktree_setup
 #       (#479): it runs first in the clone for at most SECS seconds (default
 #       900), its output into LOG; a failure stops there with
-#       REMOTE_SETUP_FAILED and "setup: ..." as the last line of LOG. The
+#       REMOTE_SETUP_FAILED and a line "setup: `SETUP` exited N" (or
+#       "setup: timeout after Ns: ...") ending LOG. The
 #       clone has no main checkout, so ARTISAN_MAIN is DIR on this machine
 #       and unset on another one. On this machine (suite_host_is_local) the
 #       clone is made here, with no ssh and no bundle. Returns CMD's exit
@@ -56,7 +57,7 @@ suite_clone_script() {
   if [ -n "$setup" ]; then
     q=$(printf '%s' "$setup" | sed "s/'/'\\\\''/g")
     printf "S='%s'\n" "$q"
-    printf '%s || { rc=$?; if [ $rc -eq 124 ]; then echo "setup: setup timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
+    printf '%s || { rc=$?; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
       "$(suite_timed_command "$setup" "$secs")" "$secs" "$REMOTE_SETUP_FAILED"
   fi
   printf '%s\n' "$cmd"

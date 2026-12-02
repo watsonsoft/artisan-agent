@@ -336,3 +336,21 @@ test_ws_preflight_a_command_not_found_names_the_missing_tool() {
   ws_preflight --command "echo 'bash: dotnet: command not found' >&2; exit 127"
   assert_contains "$(jq -r .why <<<"$OUT")" "dotnet"
 }
+
+test_ws_preflight_a_setup_that_cannot_find_its_tool_names_it() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup 'npm ci'
+  mkdir -p "$TEST_TMPDIR/nobin"; printf '#!/bin/sh\necho "sh: 1: npm: not found" >&2; exit 127\n' >"$TEST_TMPDIR/nobin/npm"; chmod +x "$TEST_TMPDIR/nobin/npm"
+  PATH="$TEST_TMPDIR/nobin:$PATH" ws_preflight
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq setup "$(jq -r .reason <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "npm"
+  assert_contains "$(jq -r .why <<<"$OUT")" "PATH"
+}
+
+test_ws_preflight_not_found_text_in_a_suite_that_did_not_exit_127_is_no_missing_tool() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  ws_preflight --command "echo 'Error: not found' >&2; exit 1"
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "" "$(jq -r '.reason // ""' <<<"$OUT")"
+}
