@@ -61,7 +61,7 @@ set -e
 # .txt file to be listed in registry.txt (#269).
 if [ -n "${WORKER_SIBLING:-}" ]; then
   iwt=$(jq -r .integration.worktree "$ARTISAN_RUN_DIR/state.json")
-  printf '#!/bin/sh\n[ ! -e BROKEN ] || exit 1\nfor f in *.txt; do [ "$f" = registry.txt ] || [ ! -e "$f" ] || grep -qx "$f" registry.txt 2>/dev/null || exit 1; done\necho "suite ok"\n' >"$iwt/check.sh"
+  printf '#!/bin/sh\nif [ -e BROKEN ]; then exit 1; fi\nfor f in *.txt; do [ "$f" != registry.txt ] && [ -e "$f" ] || continue; grep -qx "$f" registry.txt 2>/dev/null || exit 1; done\necho "suite ok"\n' >"$iwt/check.sh"
   git -C "$iwt" commit -q -am "sibling: the suite wants a registry"
 fi
 # WORKER_SEES names a file for what the state says of #1 as the worker starts.
