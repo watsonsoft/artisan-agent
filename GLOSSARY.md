@@ -275,6 +275,10 @@ _Avoid_: module, zone
 An automated test of the work, such as a test suite, typecheck or lint, which must be shown to fail before anyone trusts it.
 _Avoid_: gate (for automated checks)
 
+**CI provider**:
+The system that runs a project's checks away from the Artisan's machines, such as GitHub Actions or Jenkins. Build tools a check calls (Gradle, Maven, npm) are not CI providers.
+_Avoid_: CI pipeline, pipeline (for a CI system), CI gate
+
 **Gate**:
 A point where the Artisan reviews work before what depends on it continues: a slice, risk, exception or end gate.
 _Avoid_: checkpoint, approval step, gate (for automated checks)
