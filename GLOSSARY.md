@@ -291,6 +291,10 @@ _Avoid_: CI pipeline, pipeline (for a CI system), CI gate
 A check that runs on main on a timer rather than at a merge, and files a ticket when it goes red instead of blocking.
 _Avoid_: nightly, cron check
 
+**Architecture sketch**:
+A product's components, one row each, with the stack, the I/O it owns, the user journeys it serves and where it deploys. The Artisan corrects it, and it decides which test levels and check categories apply.
+_Avoid_: architecture diagram, system map
+
 **Gate**:
 A point where the Artisan reviews work before what depends on it continues: a slice, risk, exception or end gate.
 _Avoid_: checkpoint, approval step, gate (for automated checks)
