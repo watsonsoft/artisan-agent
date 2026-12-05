@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project setup map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical process map for one reader deciding where new steps go
+   IDEA a bulletin's ruled table: each setup step a row, new repo left, existing repo right
+   PICTURE the step spine itself, with teal entry markers where CI checks setup would join
+   COLOUR white, ink #14161a, deep teal #0b5d63 for proposed entry points, carmine for gaps; night #0d1416
+   TYPE Libre Caslon Text titles + Inter text
+   LAYOUT title and finding across the top; the map full width; gaps and legend below. Phone: one column per step */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecec);--mute:light-dark(#5b6168,#9aa7a8);--rule:light-dark(#d9dcdf,#26343a);--teal:light-dark(#0b5d63,#4fb3ba);--tealbg:light-dark(#e6f1f1,#123236);--red:light-dark(#b3121c,#f0727a);--redbg:light-dark(#fbecec,#3a1a1d);--panel:light-dark(#f6f7f8,#121d21)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,48px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;letter-spacing:-.02em;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.2vw,46px)}
+h2{font-size:clamp(22px,2.6vw,30px);margin-bottom:14px}
+.lede{max-width:70ch;margin:14px 0 0;font-size:17px}
+.meta{color:var(--mute);font-size:14px;margin-top:10px}
+.key{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:18px;font-size:14px}
+.key span{display:inline-flex;align-items:center;gap:8px}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block}
+.map{border-top:2px solid var(--ink)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr);border-bottom:1px solid var(--rule)}
+.row.head{font-size:13px;color:var(--mute);border-bottom:1px solid var(--ink)}
+.row.head div{padding:8px 14px}
+.cell{padding:14px}
+.step{position:relative;padding:14px 14px 14px 46px;border-inline:1px solid var(--rule);background:var(--panel)}
+.step b{display:block;font-weight:600}
+.step small{display:block;color:var(--mute);font-size:13.5px;line-height:1.45;margin-top:3px}
+.num{position:absolute;left:12px;top:14px;width:24px;height:24px;border-radius:50%;border:1.5px solid var(--ink);font-size:12px;display:grid;place-items:center;font-weight:600;background:var(--bg)}
+.who{display:inline-block;font-size:12px;padding:1px 7px;border-radius:10px;border:1px solid var(--mute);color:var(--mute);margin-top:6px}
+.cell p{margin:0;font-size:14.5px}
+.cell p+p{margin-top:6px}
+.gap{color:var(--red)}
+.entry{grid-column:1/-1;display:flex;gap:12px;align-items:flex-start;background:var(--tealbg);border-left:4px solid var(--teal);padding:10px 14px;font-size:14.5px}
+.entry .tag{flex:none;font-weight:600;color:var(--teal);white-space:nowrap}
+.entry.row{display:flex}
+.phase{grid-column:1/-1;padding:16px 14px 6px;font-family:"Libre Caslon Text",Georgia,serif;font-size:19px;border-bottom:1px solid var(--rule)}
+.phase.row{display:block}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px}
+.cols ol{margin:0;padding-left:1.3em}
+.cols li{margin-bottom:10px}
+.cols li b{font-weight:600}
+.files{font-size:14px;color:var(--mute)}
+code{font-size:.9em;overflow-wrap:anywhere}
+.lbl{display:none}
+@media(max-width:700px){
+.row{grid-template-columns:minmax(0,1fr)}
+.row.head{display:none}
+.step{order:-1;border-inline:0}
+.cell{padding:8px 14px 8px 46px}
+.lbl{display:block;font-size:12px;color:var(--mute);margin-bottom:2px}
+.cell:empty{display:none}
+}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Project setup today, and where CI checks setup would join it</h1>
+<p class="lede">On an existing repo, setup finds checks from build files and workflows and proves each one fails. On a new repo it finds nothing, records no checks and writes no workflow. On a Linux machine, whose merge gate runs on CI, the first run then merges nothing. Six points on the spine are where CI checks setup could join.</p>
+<p class="meta">Prototype for “Visual map of project setup on new and existing repos” (#513, map #508). Read from <code>skills/setup/SKILL.md</code>, <code>PROJECT.md</code> and <code>project-setup.sh</code> in artisan-agent 0.16.0. Throwaway.</p>
+<div class="key">
+<span><i class="sw" style="background:var(--panel);border:1px solid var(--rule)"></i>Step setup runs today</span>
+<span><i class="sw" style="background:var(--teal)"></i>Where CI checks setup could join</span>
+<span><i class="sw" style="background:var(--red)"></i>Gap on this kind of repo</span>
+</div>
+</div>
+</header>
+
+<main class="band" style="padding-top:0">
+<div class="wrap">
+<div class="map" id="map" role="table" aria-label="Project setup steps for a new repo and an existing repo"></div>
+</div>
+</main>
+
+<section class="band" style="background:var(--panel)">
+<div class="wrap cols">
+<div>
+<h2>Gaps the map shows</h2>
+<ol>
+<li><b>A new repo leaves setup with no checks.</b> Question 4 has nothing to offer, nothing gets proven, and there's no guidance on choosing a test runner, linter or scanner.</li>
+<li><b>A CI machine can't merge on a new repo.</b> The machine's merge gate defaults to CI on Linux, but setup writes no gate workflow, so a run on that repo merges nothing until someone writes one by hand.</li>
+<li><b>The team repo is named but never read.</b> Question 3 records <code>team_guardrails_repo</code>. Setup doesn't read team defaults for checks or CI from it.</li>
+<li><b>Security checks are never found.</b> Scan looks for test, lint, typecheck and build commands only. No step asks about static security analysis, dependency audit or secret scanning.</li>
+<li><b>The CI checklist only advises.</b> It reads GitHub Actions files only and offers to file tickets. It never fixes or scaffolds anything.</li>
+<li><b>The merge-gate mode is set before the project is known.</b> Machine setup picks local or CI once, before any project says whether it has CI.</li>
+<li><b>A rerun adds and never syncs.</b> When the team standards change, a rerun keeps what each project already has.</li>
+</ol>
+</div>
+<div>
+<h2>Files setup writes, in one PR</h2>
+<p class="files"><code>.artisan-agent/config.yml</code> (every default; <code>team_guardrails_repo</code>, <code>ci_gate.workflow</code>, <code>capture_command</code>, <code>worktree_setup</code>) · <code>CODING_STANDARDS.md</code> (<code>## Checks</code> with proven lines, <code>## Guardrails</code>, <code>## Always ask</code>) · <code>PRODUCT_STANDARDS.md</code> · <code>VOICE_STANDARDS.md</code> · <code>DESIGN_STANDARDS.md</code> · <code>.claude/settings.json</code> and deny rules · tracker labels · pre-commit hook · the front-door pointer in <code>CLAUDE.md</code>. Into the individual home and not the PR: the motivation and an individual guardrail line.</p>
+<h2 style="margin-top:26px">Questions this leaves for the map</h2>
+<p class="files">Whether entry points 3 and 4 belong inside question 4 or in a separate skill is ticket #520. Whether point 4 installs anything is #519. Whether each installed check must be proven is #512. What the team repo holds is #514.</p>
+</div>
+</div>
+</section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const md=s=>esc(s).replace(/`([^`]+)`/g,"<code>$1</code>");
+// kind: phase | step | entry. For steps: n, title, note, who, nw (new repo), ex (existing repo); "!" prefix marks a gap
+const rows=[
+{k:"phase",t:"Once per machine"},
+{k:"step",n:"M",t:"Machine setup",note:"Individual home, plugin auto-update, status line, voice import, idle compaction",who:"Artisan answers offers",nw:["Same for both."],ex:["Same for both."]},
+{k:"step",n:"M6",t:"Where this machine's merge gate runs",note:"`auto`: local on macOS, CI on Linux. Written to `host.json`",who:"Artisan picks",nw:["!Picked before any project. On Linux it's CI, and this repo has no CI yet."],ex:["CI works when the repo has a workflow that can be started manually."]},
+{k:"phase",t:"Per project, one PR"},
+{k:"step",n:"1",t:"Scan",note:"Tracker, board, candidate checks, capture command, Node setup, design docs, motivation",who:"script",nw:["Stops if the upstream skills setup hasn't run, which comes first on a new repo.","!Finds no checks: no `package.json` scripts, Makefile, `pyproject.toml`, workflows or test scripts."],ex:["Finds checks in `package.json`, Makefile, `pyproject.toml` (pytest, mypy, ruff), `Cargo.toml`, `go.mod`, workflow `run:` lines and executable test scripts.","!Never looks for security tools."]},
+{k:"entry",tag:"Join 1",t:"Detect the stack and the CI provider, and compare what the repo has against the team's check categories."},
+{k:"step",n:"Q1",t:"How are PRs cut, and at which level",note:"Slice, plan, ticket or run. Product, team or individual",who:"Artisan decides",nw:[],ex:[]},
+{k:"step",n:"Q2",t:"What always comes back to you",note:"Seeds `## Always ask` in the product and coding standards",who:"Artisan decides",nw:[],ex:[]},
+{k:"step",n:"Q3",t:"Is there a team guardrails repo",note:"`owner/name` or none. Recorded in the config",who:"Artisan answers",nw:["!Recorded and never read again during setup."],ex:["!Recorded and never read again during setup."]},
+{k:"entry",tag:"Join 2",t:"Read the team standards repo: default check categories, tool picks per stack and reusable workflows. With no team repo, use the plugin's neutral starter."},
+{k:"step",n:"Q4",t:"Which commands are the project's checks",note:"Pick from scan, `runs_locally` per check, the gate workflow, the CI checklist, the capture command and worktree setup",who:"Artisan decides",nw:["!An empty table. Nothing to choose, so nothing gets proven.","!No gate workflow to name.","CI checklist: every item n/a."],ex:["Choose from the table, then name the gate workflow, which must be startable manually.","CI checklist marks each item present or missing. GitHub Actions only."]},
+{k:"entry",tag:"Join 3",t:"Guidance on choosing test tools: per category, show what the team recommends, what the repo has and what's missing, with a recommendation. On a new repo this is the whole question."},
+{k:"entry",tag:"Join 4",t:"Install what was chosen: a test runner and a first test, linters, security scans and the gate workflow from the team's template. Each one is then proven at Prove."},
+{k:"step",n:"Q5",t:"Why does this product matter to you",note:"Private, kept in the individual home. Skippable",who:"Artisan answers",nw:[],ex:[]},
+{k:"step",n:"P",t:"Prove each chosen check fails",note:"Passes first, a deliberate break, then must fail. A check that can't fail isn't trusted",who:"script",nw:["Nothing to prove."],ex:["Proven checks are recorded in `## Checks`. Checks that can't fail or already fail are reported and left out."]},
+{k:"entry",tag:"Join 5",t:"Proving breaks for the new categories: a known-vulnerable dependency for the audit, a planted secret, a lint violation. Some security checks can't be proven this way, which #512 decides."},
+{k:"step",n:"H",t:"Probe the hook",note:"One capped headless turn checks that plugin hooks fire",who:"script",nw:[],ex:[]},
+{k:"step",n:"S",t:"Defaults summary",note:"One table of every config default. The Artisan may change any",who:"Artisan reviews",nw:[],ex:[]},
+{k:"step",n:"A",t:"Apply and open the PR",note:"Config, standards, labels, pre-commit, voice and design standards, front-door pointer. Never overwrites",who:"script",nw:["A PR with standards but no checks and no CI."],ex:["A PR with the proven checks and the gate workflow named."]},
+{k:"entry",tag:"Join 6",t:"The starter workflow and any installed tools land in the same PR. A rerun later compares against the team repo again."},
+{k:"step",n:"R",t:"Report",note:"What was created, kept, proven and not trusted, plus the PR link",who:"Artisan reads",nw:[],ex:[]}
+];
+const lines=a=>(a||[]).map(s=>s.startsWith("!")?`<p class="gap">${md(s.slice(1))}</p>`:`<p>${md(s)}</p>`).join("");
+const head=`<div class="row head" role="row"><div role="columnheader">New repo</div><div role="columnheader">Step</div><div role="columnheader">Existing repo</div></div>`;
+document.getElementById("map").innerHTML=head+rows.map(r=>{
+if(r.k==="phase")return `<div class="row phase" role="row">${esc(r.t)}</div>`;
+if(r.k==="entry")return `<div class="row entry" role="row"><span class="tag">${esc(r.tag)}</span><span>${md(r.t)}</span></div>`;
+const nw=lines(r.nw),ex=lines(r.ex);
+return `<div class="row" role="row"><div class="cell" role="cell">${nw?'<span class="lbl">New repo</span>'+nw:""}</div><div class="step" role="cell"><span class="num">${esc(r.n)}</span><b>${esc(r.t)}</b><small>${md(r.note)}</small><span class="who">${esc(r.who)}</span></div><div class="cell" role="cell">${ex?'<span class="lbl">Existing repo</span>'+ex:""}</div></div>`;
+}).join("");
+}
+</script>
+</body>
+</html>
