@@ -209,6 +209,10 @@ _Avoid_: policy, constraint
 **Team guardrail**:
 A guardrail for everyone who works together, across all their products.
 
+**Agent standards repo**:
+The repo that holds a team's standards and defaults, read by every product of that team: coding, design and voice standards, the check categories and tool picks, team config defaults and starter CI workflows. Each team names its own copy.
+_Avoid_: team guardrails repo, team standards repo
+
 **Product guardrail**:
 A guardrail for one product and its repo.
 
