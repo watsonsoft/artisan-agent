@@ -287,6 +287,10 @@ _Avoid_: gate (for automated checks)
 The system that runs a project's checks away from the Artisan's machines, such as GitHub Actions or Jenkins. Build tools a check calls (Gradle, Maven, npm) are not CI providers.
 _Avoid_: CI pipeline, pipeline (for a CI system), CI gate
 
+**Gate workflow**:
+The CI definition the merge gate starts on a merge commit: a GitHub Actions workflow file, a Jenkins job or a GitLab CI config. One per project, run by the project's CI provider.
+_Avoid_: gate pipeline, gate job
+
 **Scheduled check**:
 A check that runs on main on a timer rather than at a merge, and files a ticket when it goes red instead of blocking.
 _Avoid_: nightly, cron check
