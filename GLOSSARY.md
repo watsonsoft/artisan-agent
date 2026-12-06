@@ -291,6 +291,10 @@ _Avoid_: CI pipeline, pipeline (for a CI system), CI gate
 The CI definition the merge gate starts on a merge commit: a GitHub Actions workflow file, a Jenkins job or a GitLab CI config. One per project, run by the project's CI provider.
 _Avoid_: gate pipeline, gate job
 
+**Suite host**:
+A machine a worker sends its full suite to before hand-in, set per machine. With none, the worker's full suite runs on CI on its branch when the project has a gate workflow.
+_Avoid_: fallback host, home PC
+
 **Scheduled check**:
 A check that runs on main on a timer rather than at a merge, and files a ticket when it goes red instead of blocking.
 _Avoid_: nightly, cron check
