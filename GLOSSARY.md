@@ -295,6 +295,10 @@ _Avoid_: gate pipeline, gate job
 A machine a worker sends its full suite to before hand-in, set per machine. With none, the worker's full suite runs on CI on its branch when the project has a gate workflow.
 _Avoid_: fallback host, home PC
 
+**CI question**:
+The one-line question asked when a request is routed, beside the design question: does the change add a component, stack, owned I/O, user journey or deploy target that the architecture sketch lacks? A yes adds the CI work to the request.
+_Avoid_: CI check (a check is a test), CI review
+
 **Scheduled check**:
 A check that runs on main on a timer rather than at a merge, and files a ticket when it goes red instead of blocking.
 _Avoid_: nightly, cron check
