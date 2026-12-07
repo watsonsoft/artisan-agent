@@ -10,26 +10,58 @@ op_capabilities() {
            infra_signals: true, runner_signals: true, api_budget: true}'
 }
 
-# start ref [key=value...]: a workflow_dispatch run of CI_WF on ref. gh's
-# error goes to stderr; exit 75 when GitHub refused it for the API limit.
+# ga_run: GitHub's run JSON on stdin, in the contract's neutral names: id,
+# sha, status, conclusion, url; created_at and updated_at where listed; jobs
+# with id (the job's check run id) in place of databaseId.
+GA_RUN='{id: .databaseId, sha: .headSha, status, conclusion, url}
+  + (if has("createdAt") then {created_at: .createdAt, updated_at: .updatedAt} else {} end)
+  + (if has("jobs") then {jobs: [(.jobs // [])[] | {id: .databaseId} + del(.databaseId)]} else {} end)'
+ga_run() { jq -c "$GA_RUN"; }
+
+# ga_dispatched ref: GitHub's dispatched runs of CI_WF on ref, newest first.
+ga_dispatched() {
+  gh run list -R "$CI_REPO" --workflow "$CI_WF" --branch "$1" --event workflow_dispatch \
+    --limit 20 --json databaseId,headSha,status,conclusion,url 2>/dev/null
+}
+
+# start ref [key=value...]: a workflow_dispatch run of CI_WF on ref, and its
+# handle (the run id) on stdout. GitHub's dispatch returns no run id, so the
+# adapter lists the ref's dispatched runs before and after it and takes the
+# first new one, polling every ARTISAN_CI_START_POLL_SECONDS (default 3) for
+# up to ARTISAN_CI_START_FIND_SECONDS (default 90). gh's error goes to
+# stderr; exit 75 when GitHub refused it for the API limit, 1 when the
+# runs could not be listed first (nothing dispatched), the dispatch failed
+# or no new run was listed in time.
 op_start() {
-  local ref="$1" kv="" err=""
+  local ref="$1" kv="" err="" before="" id="" end=0
   shift
   local -a f=()
   for kv in "$@"; do f+=(-f "$kv"); done
+  # Without the list before, an older run would pass for the new one.
+  before=$(ga_dispatched "$ref" | jq -e '[.[].databaseId] | max // 0' 2>/dev/null) \
+    || { echo "could not list the dispatched runs of $CI_WF on $ref, so nothing was dispatched" >&2; return 1; }
   if ! err=$(gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$ref" ${f[@]+"${f[@]}"} 2>&1 >/dev/null); then
     printf '%s\n' "$err" >&2
     if printf '%s' "$err" | grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests'; then return 75; fi
     return 1
   fi
+  end=$(($(date +%s) + ${ARTISAN_CI_START_FIND_SECONDS:-90}))
+  while :; do
+    id=$(ga_dispatched "$ref" | jq -r --argjson b "$before" '[.[] | select(.databaseId > $b)] | sort_by(.databaseId) | first | .databaseId // empty' 2>/dev/null) || id=""
+    if [ -n "$id" ]; then printf '%s\n' "$id"; return 0; fi
+    if [ "$(date +%s)" -ge "$end" ]; then
+      echo "dispatched $CI_WF on $ref, but GitHub listed no new run within ${ARTISAN_CI_START_FIND_SECONDS:-90}s" >&2
+      return 1
+    fi
+    sleep "${ARTISAN_CI_START_POLL_SECONDS:-3}"
+  done
 }
 
 # find-run ref sha: the newest dispatched run on ref (a ci/* branch) whose
-# head SHA is sha; empty while none is listed yet.
+# head SHA is sha; empty while none is listed yet. A gate resumed after its
+# dispatch finds its run this way.
 op_find_run() {
-  gh run list -R "$CI_REPO" --workflow "$CI_WF" --branch "$1" --event workflow_dispatch \
-    --limit 20 --json databaseId,headSha,status,conclusion,url 2>/dev/null \
-    | jq -c --arg sha "$2" '[.[] | select(.headSha == $sha)] | first // empty' 2>/dev/null || true
+  ga_dispatched "$1" | jq -c --arg sha "$2" "[.[] | select(.headSha == \$sha)] | first // empty | $GA_RUN" 2>/dev/null || true
 }
 
 # attempt run-id: the run's attempt, from the REST API. `gh run view --json
@@ -42,14 +74,13 @@ ga_attempt() {
   printf '%s\n' "$a"
 }
 
-# view run-id [fields]: the run as one line of JSON (databaseId, headSha,
-# status, conclusion, url, jobs by default), with `attempt`, which grows on
-# each rerun.
+# view run-id: the run (id, sha, status, conclusion, url, jobs) with
+# `attempt`, which grows on each rerun.
 op_view() {
   local v="" a=""
-  v=$(gh run view "$1" -R "$CI_REPO" --json "${2:-databaseId,headSha,status,conclusion,url,jobs}" 2>/dev/null) || return 1
+  v=$(gh run view "$1" -R "$CI_REPO" --json databaseId,headSha,status,conclusion,url,jobs 2>/dev/null) || return 1
   a=$(ga_attempt "$1") || return 1
-  jq -c --argjson a "$a" '. + {attempt: $a}' <<<"$v"
+  ga_run <<<"$v" | jq -c --argjson a "$a" '. + {attempt: $a}'
 }
 
 # started run-id: a runner has taken the run: one of its jobs is past queued
@@ -97,12 +128,13 @@ op_test_report() {
 }
 
 # list-runs [--limit N]: the workflow's recent runs, newest first, each
-# {databaseId, headSha, status, conclusion, url, createdAt, updatedAt}.
+# {id, sha, status, conclusion, url, created_at, updated_at}.
 op_list_runs() {
-  local limit=50
+  local limit=50 runs=""
   [ "${1:-}" != --limit ] || limit=$2
-  gh run list -R "$CI_REPO" --workflow "$CI_WF" --limit "$limit" \
-    --json databaseId,headSha,status,conclusion,url,createdAt,updatedAt 2>/dev/null
+  runs=$(gh run list -R "$CI_REPO" --workflow "$CI_WF" --limit "$limit" \
+    --json databaseId,headSha,status,conclusion,url,createdAt,updatedAt 2>/dev/null) || return 1
+  jq -c "map($GA_RUN)" <<<"$runs"
 }
 
 # run-params run-id: the parameters a dispatched run of CI_WF ran with, as a
@@ -169,7 +201,7 @@ op_runner_shortage() {
   jq -e '(.jobs // []) as $j | any($j[]; .conclusion == "cancelled")
       and all($j[]; .conclusion == "cancelled" or .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")' \
     <<<"$view" >/dev/null 2>&1 || return 1
-  for jid in $(jq -r '.jobs[] | select(.conclusion == "cancelled") | .databaseId // "none"' <<<"$view"); do
+  for jid in $(jq -r '.jobs[] | select(.conclusion == "cancelled") | .id // "none"' <<<"$view"); do
     case "$jid" in '' | *[!0-9]*) return 1 ;; esac
     ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" 2>/dev/null) || return 1
     jq -e 'any(.[]?; (.message // "") | test("not acquired by runner"; "i"))' <<<"$ann" >/dev/null 2>&1 || return 1
@@ -193,7 +225,7 @@ GA_INFRA_STEP='^(set up job|complete job|post )|^(run )?actions/(checkout|cache|
 op_infra_failure() {
   local view="" jid="" ann="" line="" lines=""
   view=$(cat)
-  for jid in $(jq -r '.jobs[]? | select(.conclusion == "failure") | .databaseId // "none"' <<<"$view"); do
+  for jid in $(jq -r '.jobs[]? | select(.conclusion == "failure") | .id // "none"' <<<"$view"); do
     case "$jid" in '' | *[!0-9]*) continue ;; esac
     ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" 2>/dev/null) || ann='[]'
     line=$(jq -c --arg j "$jid" '{j: $j, m: ((map(select(.annotation_level == "failure")) | first // first // null) | .message? // null)}' <<<"$ann" 2>/dev/null) || line=""
@@ -205,9 +237,9 @@ op_infra_failure() {
     | [$v.jobs[]? | select(.conclusion == "failure") | . as $j
       | ([($j.steps // [])[] | select(.conclusion == "failure")]) as $f
       | (if $f == [] then [{name: (([($j.steps // [])[] | select(.conclusion != "success" and .conclusion != "skipped")] | first | .name) // null), none: true}] else $f end)[]
-      | {job: $j.name, step: .name, error: ($e[($j.databaseId | tostring)] // null),
-         flaky: (($e[($j.databaseId | tostring)] // "") | test($fre; "i")),
-         infra: (if .none then (($e[($j.databaseId | tostring)] // "") | test("runner"; "i")) else ((.name // "") | test($re; "i")) end)}] as $s
+      | {job: $j.name, step: .name, error: ($e[($j.id | tostring)] // null),
+         flaky: (($e[($j.id | tostring)] // "") | test($fre; "i")),
+         infra: (if .none then (($e[($j.id | tostring)] // "") | test("runner"; "i")) else ((.name // "") | test($re; "i")) end)}] as $s
     | {infrastructure: ($s != [] and all($s[]; .infra)), flaky: any($s[]; .flaky),
        failed_steps: [$s[] | {job, step, error}]}'
 }
@@ -217,7 +249,7 @@ op_infra_failure() {
 # {} when the run cannot be read.
 op_step_summary() {
   local view="" inf="" log=""
-  view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null) || { echo '{}'; return 0; }
+  view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null | ga_run) || { echo '{}'; return 0; }
   inf=$(op_infra_failure <<<"$view") || { echo '{}'; return 0; }
   log=$(op_log "$1" 2>/dev/null) || log=""
   if printf '%s' "$log" | grep -Eiq "$GA_FLAKY_ERR"; then

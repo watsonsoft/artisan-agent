@@ -315,7 +315,7 @@ gate_allowance_seconds() {
     wf=$(get '.plan.config.ci_gate.workflow // empty')
     repo=$(get -r '.repo // empty')
     if [ -n "$wf" ] && [ -n "$repo" ] \
-       && m=$("$SCRIPT_DIR/merge-gate.sh" minutes --repo "$repo" --workflow "$wf" 2>/dev/null) \
+       && m=$("$SCRIPT_DIR/merge-gate.sh" minutes --provider "$(ci_provider)" --repo "$repo" --workflow "$wf" 2>/dev/null) \
        && [ "$(jq -r '.slowest != null' <<<"$m")" = true ]; then
       mins=$(jq -r '.slowest' <<<"$m") src="slowest of the last $(jq -r '.runs' <<<"$m") gate runs"
     fi
@@ -1856,12 +1856,12 @@ gate_dead() {
 revive_gate() {
   local wt="$1" run=
   [ "$(get '.merge_gate.mode')" = ci ] && [ "$(git -C "$wt" rev-parse HEAD)" = "$(get '.merge_gate.sha')" ] || return 1
-  run=$("$SCRIPT_DIR/merge-gate.sh" find --repo "$(run_repo)" --workflow "$(get '.merge_gate.workflow')" \
+  run=$("$SCRIPT_DIR/merge-gate.sh" find --provider "$(ci_provider)" --repo "$(run_repo)" --workflow "$(get '.merge_gate.workflow')" \
           --branch "$(get '.merge_gate.branch')" --sha "$(get '.merge_gate.sha')" 2>/dev/null) || return 1
   launch_gate --resume || return 1
   apply 'event({event: "merge-gate-resumed", ticket: .merge_gate.ticket, branch: .merge_gate.branch, run_id: $id}
       + (if .merge_gate.batch then {batch: .merge_gate.batch, tickets: .merge_gate.tickets} else {} end); $now)' \
-    --argjson id "$(jq '.databaseId // null' <<<"$run")"
+    --argjson id "$(jq '.id // null' <<<"$run")"
 }
 
 # await_gate ticket wait worktree: wait up to `wait` seconds for the gate's

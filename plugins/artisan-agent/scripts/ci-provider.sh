@@ -8,26 +8,35 @@
 # Usage:
 #   ci-provider.sh provider
 #       The provider this project names: ci_gate.provider in
-#       .artisan-agent/config.yml, github-actions when it names none.
+#       .artisan-agent/config.yml, github-actions when it names none (no
+#       config file at all names none). A config that can't be read (bad
+#       YAML, or no git repository to find it in) is an error, exit 2.
 #   ci-provider.sh [--provider P] --repo O/N --workflow FILE OPERATION [ARGS]
 #       Runs OPERATION on provider P (default: as `provider` prints it).
 #
-# The run shape: a run is JSON {databaseId, headSha, status, conclusion, url}.
+# The run shape, in provider-neutral names (ADR 0007): a run is JSON {id, sha,
+# status, conclusion, url}; each adapter maps its provider's fields into it.
 # status is "completed" once the run has a conclusion: "success" is green,
 # "failure" or "timed_out" red, anything else (cancelled, null) no verdict.
+# id is the run's handle, which every operation taking ID reads. A view adds
+# jobs [{id, name, status, conclusion, ...}] and attempt; a listed run adds
+# created_at and updated_at.
 #
 # Run operations, required of every provider:
-#   start REF [KEY=VALUE...]   start a run on REF with those parameters
-#                              (exit 75: refused for the provider's API limit)
-#   find-run REF SHA           the newest run on REF for exactly SHA: the
-#                              run's handle; empty while none is listed
-#   view ID [FIELDS]           the run, with `attempt` (grows on each rerun)
+#   start REF [KEY=VALUE...]   start a run on REF with those parameters and
+#                              print its handle (the run's id); exit 75:
+#                              refused for the provider's API limit
+#   find-run REF SHA           the newest run on REF for exactly SHA, for a
+#                              gate resumed after its start; empty while none
+#                              is listed
+#   view ID                    the run, with jobs and `attempt` (grows on
+#                              each rerun)
 #   started ID                 0 when a runner has taken the run
 #   cancel ID                  stop a run that has not finished
 #   failed-jobs ID             "<job id>\t<name>" per failed job
 #   log ID                     the failed jobs' log, "<job>\t<step>\t<line>"
 #   list-runs [--limit N]      recent runs, newest first, each with
-#                              createdAt and updatedAt
+#                              created_at and updated_at
 #   run-params ID              the parameters the run started with, as a JSON
 #                              object; fails, with why on stdout, when it
 #                              can't show them
@@ -58,15 +67,22 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { echo "ci-provider.sh: $*" >&2; exit 2; }
 
 # The project's provider: ci_gate.provider, else github-actions (a project
-# with ci_gate.workflow and no provider, or no config at all).
+# with ci_gate.workflow and no provider, or no config file at all). A config
+# config.sh can't read is an error, never read as github-actions.
 project_provider() {
-  local v=""
-  v=$("$SCRIPT_DIR/config.sh" show 2>/dev/null | jq -r '.ci_gate.provider // empty' 2>/dev/null) || v=""
+  local cfg="" v="" errf=""
+  errf=$(mktemp)
+  if ! cfg=$("$SCRIPT_DIR/config.sh" show 2>"$errf"); then
+    v=$(cat "$errf"); rm -f "$errf"
+    die "could not read the project's config to find ci_gate.provider: ${v:-config.sh show failed}"
+  fi
+  rm -f "$errf"
+  v=$(jq -r '.ci_gate.provider // empty' <<<"$cfg" 2>/dev/null) || die "could not read ci_gate.provider from the project's config"
   printf '%s\n' "${v:-github-actions}"
 }
 
 [ $# -gt 0 ] || usage
-if [ "$1" = provider ]; then project_provider; exit 0; fi
+if [ "$1" = provider ]; then p=$(project_provider) || exit 2; printf '%s\n' "$p"; exit 0; fi
 
 PROVIDER= CI_REPO= CI_WF=
 while [ $# -gt 0 ]; do
@@ -79,7 +95,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -gt 0 ] || usage
-[ -n "$PROVIDER" ] || PROVIDER=$(project_provider)
+[ -n "$PROVIDER" ] || PROVIDER=$(project_provider) || exit 2
 case "$PROVIDER" in '' | *[!a-z0-9-]*) die "not a provider name: \"$PROVIDER\"" ;; esac
 ADAPTER="$SCRIPT_DIR/lib/ci-provider-$PROVIDER.sh"
 [ -f "$ADAPTER" ] || die "no adapter for CI provider \"$PROVIDER\" (ci_gate.provider): $ADAPTER does not exist"

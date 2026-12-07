@@ -341,7 +341,8 @@ cmd_build() {
     wf=$(printf '%s' "$out" | jq -r '.config.ci_gate.workflow // empty')
     mins='{"runs": 0, "minutes": null}'
     if [ -n "$wf" ]; then
-      mins=$("$SCRIPT_DIR/merge-gate.sh" minutes --repo "$(jq -r '.repo' "$draft")" --workflow "$wf" 2>/dev/null) \
+      mins=$("$SCRIPT_DIR/merge-gate.sh" minutes --provider "$(printf '%s' "$out" | jq -r '.config.ci_gate.provider // "github-actions"')" \
+          --repo "$(jq -r '.repo' "$draft")" --workflow "$wf" 2>/dev/null) \
         || mins='{"runs": 0, "minutes": null, "note": "the gate workflow'"'"'s runs could not be read"}'
     fi
     out=$(printf '%s' "$out" | jq --argjson m "$mins" --arg wf "$wf" '.merge_gate = ({mode: "ci",
