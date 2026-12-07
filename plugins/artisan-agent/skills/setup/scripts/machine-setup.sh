@@ -133,7 +133,7 @@ cmd_init() {
   if [ ! -e "$draft" ]; then
     mkdir -p "$(dirname "$draft")"
     design_team >"$draft"
-    echo "changed: drafted a team design file at $draft; land it by PR as DESIGN_STANDARDS.md at the root of the team guardrails repo (agent_standards_repo in the project config); projects read it at the point of use, below the product's own"
+    echo "changed: drafted a team design file at $draft; land it by PR as DESIGN_STANDARDS.md at the root of the Agent standards repo (agent_standards_repo in the project config); projects read it at the point of use, below the product's own"
   fi
   json autoupdate "$CFG"
   [ "$tools_rc" = 0 ] || echo "setup finished, but jq or perl is missing (see above); install it before running workers" >&2
