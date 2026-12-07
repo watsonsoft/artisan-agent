@@ -173,81 +173,119 @@ test_c_an_out_path_with_quotes_still_writes_valid_json() {
   assert_contains "$(printf '%s' "$out" | jq -r '.results[0].log')" 'a "q" \b/checks.logs/1.log'
 }
 
-# Where each check runs (#194): runs_locally always | mac | never, written by
-# setup at the end of the check's line, always when left out.
-standards_with_runs_locally() {
-  mkdir -p p
+# What each check needs (#542): "(needs: a, b)" at the end of its line, nothing
+# meaning it runs anywhere. Old "(runs_locally: ...)" lines read as needs.
+standards_with_needs() {
+  mkdir -p p home
+  export ARTISAN_HOME="$TEST_TMPDIR/home"
   cat >p/CODING_STANDARDS.md <<'MD'
-# Coding standards
-
 ## Checks
 
-- `./unit.sh`: proven to fail on 2026-11-01, breaking: flipped an assertion
-- `./ksp-build.sh`: proven to fail on 2026-11-01, breaking: a type error (runs_locally: mac)
-- `./e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (runs_locally: never)
+- `./unit.sh`: proven to fail on 2026-11-01, breaking: a wrong sum
+- `./ksp-build.sh`: proven to fail on 2026-11-01, breaking: a type error (needs: macos, ksp)
+- `./e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (needs: ci)
 MD
-  printf '#!/bin/sh\necho unit ok\n' >p/unit.sh
-  printf '#!/bin/sh\ntouch ran-ksp; echo ksp ok\n' >p/ksp-build.sh
-  printf '#!/bin/sh\ntouch ran-e2e; echo e2e ok\n' >p/e2e.sh
-  chmod +x p/*.sh
+}
+needs_of() { "$CHECKS" json --dir p | jq -c '[.checks[].needs]'; }
+
+test_c_each_check_says_what_it_needs_and_a_line_without_it_needs_nothing() {
+  standards_with_needs
+  assert_eq '[[],["macos","ksp"],["ci"]]' "$(needs_of)"
+  assert_eq "a type error" "$("$CHECKS" json --dir p | jq -r '.checks[1].break')"
 }
 
-test_c_each_check_says_where_it_runs_and_a_line_without_it_is_always() {
-  standards_with_runs_locally
-  local json=
-  json=$("$CHECKS" json --dir p)
-  assert_eq "./unit.sh:always ./ksp-build.sh:mac ./e2e.sh:never" \
-    "$(printf '%s' "$json" | jq -r '[.checks[] | "\(.command):\(.runs_locally)"] | join(" ")')"
-  assert_eq "a type error" "$(printf '%s' "$json" | jq -r '.checks[1].break')" "the setting is not part of the break"
-  assert_eq "./unit.sh
-./ksp-build.sh
-./e2e.sh" "$("$CHECKS" list --dir p)"
-  # An existing line (no setting) is always, as before.
-  setup_with_checks
-  assert_eq "always always" "$(cd "$P" && "$CHECKS" json | jq -r '[.checks[].runs_locally] | join(" ")')"
+test_c_old_runs_locally_lines_read_as_their_needs() {
+  mkdir -p p
+  printf '## Checks\n\n- `./a`: x (runs_locally: always)\n- `./m`: x (runs_locally: mac)\n- `./n`: x (runs_locally: never)\n' >p/CODING_STANDARDS.md
+  assert_eq '[[],["macos"],["ci"]]' "$(needs_of)"
 }
 
-test_c_a_runs_locally_value_not_known_is_refused() {
-  mkdir p
-  printf '## Checks\n\n- `./e2e.sh`: proven to fail on 2026-11-01, breaking: x (runs_locally: sometimes)\n' >p/CODING_STANDARDS.md
-  local rc=0
-  "$CHECKS" json --dir p >/dev/null 2>"$TEST_TMPDIR/err" || rc=$?
-  assert_eq 1 "$rc"
-  assert_contains "$(cat "$TEST_TMPDIR/err")" "runs_locally must be always, mac or never"
+test_c_a_needs_or_runs_locally_value_not_readable_is_refused() {
+  mkdir -p p
+  local line= rc=
+  for line in '(runs_locally: sometimes)' '(needs: )' '(needs: a gpu)'; do
+    rc=0
+    printf '## Checks\n\n- `./e2e.sh`: x %s\n' "$line" >p/CODING_STANDARDS.md
+    "$CHECKS" json --dir p >/dev/null 2>"$TEST_TMPDIR/err" || rc=$?
+    assert_eq 1 "$rc" "$line"
+    assert_contains "$(cat "$TEST_TMPDIR/err")" "must be"
+  done
 }
 
-test_c_ci_only_lists_the_checks_this_machine_cant_run_when_its_merge_gate_is_ci() {
-  standards_with_runs_locally
+test_c_ci_only_lists_the_checks_whose_needs_this_machine_lacks() {
+  standards_with_needs
+  local mode=
+  for mode in ci local; do
+    assert_eq "./ksp-build.sh
+./e2e.sh" "$(ARTISAN_MERGE_GATE=$mode ARTISAN_HOST_OS=linux "$CHECKS" ci-only --dir p)" "linux, $mode"
+  done
   assert_eq "./ksp-build.sh
-./e2e.sh" "$(ARTISAN_MERGE_GATE=ci ARTISAN_HOST_OS=linux "$CHECKS" ci-only --dir p)" "linux, ci"
-  assert_eq "./e2e.sh" "$(ARTISAN_MERGE_GATE=ci ARTISAN_HOST_OS=macos "$CHECKS" ci-only --dir p)" "mac, ci"
-  # A local merge gate: nothing changes, every check runs here.
-  assert_eq "" "$(ARTISAN_MERGE_GATE=local ARTISAN_HOST_OS=linux "$CHECKS" ci-only --dir p)" "local"
-  assert_eq "" "$(ARTISAN_MERGE_GATE=ci ARTISAN_HOST_OS=linux "$CHECKS" ci-only --dir "$TEST_TMPDIR")" "none recorded"
+./e2e.sh" "$(ARTISAN_HOST_OS=macos "$CHECKS" ci-only --dir p)" "mac without ksp"
+  echo '{"capabilities":["ksp","ci"]}' >home/host.json
+  assert_eq "./e2e.sh" "$(ARTISAN_HOST_OS=macos "$CHECKS" ci-only --dir p)" "mac with ksp; ci is never met"
+  assert_eq "" "$("$CHECKS" ci-only --dir "$TEST_TMPDIR")" "none recorded"
 }
 
-test_c_a_worker_on_a_ci_machine_leaves_ci_only_checks_to_ci_on_its_branch() {
-  standards_with_runs_locally
-  local out= rc=0
-  out=$(cd p && ARTISAN_MERGE_GATE=ci ARTISAN_HOST_OS=linux "$CHECKS" run --dir . --in . --worker) || rc=$?
-  assert_eq 0 "$rc"
+test_c_a_worker_leaves_ci_only_checks_to_ci_and_says_why() {
+  standards_with_needs
+  printf '#!/bin/sh\necho unit ok\n' >p/unit.sh
+  chmod +x p/unit.sh
+  local out=
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --worker --dir p --in p --suite ./other) || fail "worker run failed: $out"
   assert_eq "./unit.sh" "$(printf '%s' "$out" | jq -r '[.results[].command] | join(" ")')"
-  assert_eq '["./ksp-build.sh: runs on CI on the branch (runs_locally: mac)","./e2e.sh: runs on CI on the branch (runs_locally: never)"]' \
+  assert_eq '["./ksp-build.sh: runs on CI on the branch (needs: macos, ksp; this machine lacks macos, ksp)","./e2e.sh: runs on CI on the branch (needs: ci; this machine lacks ci)"]' \
     "$(printf '%s' "$out" | jq -c .not_run)"
   assert_eq '["./ksp-build.sh","./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
-  [ ! -e p/ran-e2e ] && [ ! -e p/ran-ksp ] || fail "a CI-only check ran here"
-  # A local merge gate runs them all, as today, and so does a run without --worker.
-  out=$(cd p && ARTISAN_MERGE_GATE=local "$CHECKS" run --dir . --in . --worker)
-  assert_eq "./unit.sh ./ksp-build.sh ./e2e.sh" "$(printf '%s' "$out" | jq -r '[.results[].command] | join(" ")')"
-  assert_eq "[] null" "$(printf '%s' "$out" | jq -c '.not_run, .ci_only' | tr '\n' ' ' | sed 's/ $//')"
 }
 
-test_c_setup_records_runs_locally_when_it_is_not_always() {
+test_c_a_lone_check_with_unmet_needs_is_listed_as_ci_only_with_the_reason() {
+  mkdir -p p
+  printf '## Checks\n\n- `./e2e.sh`: x (needs: ci)\n' >p/CODING_STANDARDS.md
+  local out=
+  out=$("$CHECKS" run --worker --dir p --in p) || fail "worker run failed: $out"
+  assert_eq '["./e2e.sh: runs on CI on the branch (needs: ci; this machine lacks ci)"]' \
+    "$(printf '%s' "$out" | jq -c .not_run)"
+}
+
+test_c_leave_ci_skips_only_the_ci_only_checks_and_still_runs_the_suite() {
+  mkdir -p p
+  printf '## Checks\n\n- `true`: x\n' >p/CODING_STANDARDS.md
+  local out=
+  out=$("$CHECKS" run --leave-ci --dir p --in p) || fail "run failed: $out"
+  assert_eq "true" "$(printf '%s' "$out" | jq -r '[.results[].command] | join(" ")')" "the suite still runs"
+  standards_with_needs
+  printf '#!/bin/sh\necho unit ok\n' >p/unit.sh
+  chmod +x p/unit.sh
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --leave-ci --dir p --in p) || fail "run failed: $out"
+  assert_eq '["./ksp-build.sh","./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
+}
+
+test_c_setup_records_what_a_check_needs() {
+  seed_checks
+  git -C "$P" push -q origin main
+  answers '{"checks":[{"command":"./test.sh","break_cmd":"echo broken >value","break":"wrote a wrong value","needs":["linux","docker"]}]}'
+  run_setup >/dev/null
+  merge_setup_pr
+  assert_contains "$(cat "$P/CODING_STANDARDS.md")" "breaking: wrote a wrong value (needs: linux, docker)"
+}
+
+test_c_setup_writes_an_old_runs_locally_answer_as_needs() {
   seed_checks
   git -C "$P" push -q origin main
   answers '{"checks":[{"command":"./test.sh","break_cmd":"echo broken >value","break":"wrote a wrong value","runs_locally":"never"}]}'
   run_setup >/dev/null
   merge_setup_pr
-  assert_eq "./test.sh:never" "$(cd "$P" && "$CHECKS" json | jq -r '[.checks[] | "\(.command):\(.runs_locally)"] | join(" ")')"
-  assert_contains "$(cat "$P/CODING_STANDARDS.md")" "breaking: wrote a wrong value (runs_locally: never)"
+  assert_contains "$(cat "$P/CODING_STANDARDS.md")" "breaking: wrote a wrong value (needs: ci)"
+}
+
+test_c_setup_refuses_a_needs_answer_the_reader_would_reject() {
+  seed_checks
+  git -C "$P" push -q origin main
+  local bad= out= rc=
+  for bad in 'a,,b' 'mac os' '-x'; do
+    answers '{"checks":[{"command":"./test.sh","break_cmd":"echo broken >value","break":"wrote a wrong value","needs":"'"$bad"'"}]}'
+    rc=0
+    out=$(run_setup 2>&1) || rc=$?
+    assert_contains "$out" "must be capability names" "$bad"
+  done
 }

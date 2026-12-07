@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# A worker's CI run on its own branch (#194). On a machine whose merge gate
-# runs on CI, a recorded check this machine can't run (runs_locally never, or
-# mac off macOS: checks.sh ci-only) is run by the project's gate workflow on
-# the worker's branch instead. The worker (/artisan-agent:implement) calls
+# A worker's CI run on its own branch (#194). A recorded check this machine
+# can't run (it needs a capability the machine lacks: checks.sh ci-only) is run
+# by the project's gate workflow on the worker's branch instead, whatever the
+# merge gate mode (#542). The worker (/artisan-agent:implement) calls
 # `run`, fixes and calls it again until it is green, and puts every record in
 # its evidence's ci_runs; the verifier calls `check` on the green one. It
 # opens no PR. Rules: ${CLAUDE_PLUGIN_ROOT}/references/checks.md, "A worker's
@@ -35,7 +35,7 @@
 #       closes or leaves the run (#211).
 #       Exit 0 green (success), 7 red (failure or timed_out), 19 no verdict
 #       (push or dispatch failed, none in time, any other conclusion), 16
-#       nothing to run on CI: the merge gate is local or every check runs
+#       nothing to run on CI: every check runs
 #       here (prints {checks: [], why}, dispatches nothing), 1 no gate
 #       workflow recorded.
 #   worker-ci.sh check --repo O/N --run-id ID --sha SHA

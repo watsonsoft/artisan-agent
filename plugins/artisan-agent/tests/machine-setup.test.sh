@@ -622,3 +622,61 @@ test_scan_does_not_report_aliases_as_stale_but_still_reports_personal_copies() {
   assert_not_contains "$out" "stale-skill:triage"
   assert_contains "$out" "stale-skill:to-spec"
 }
+
+# ---- capabilities (#542): the OS is detected, the rest declared in host.json
+
+test_capabilities_detects_the_os_and_records_the_declared_ones_keeping_other_keys() {
+  seed_machine
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json" out=""
+  mkdir -p "$(dirname "$f")"
+  echo '{"merge_gate": "local"}' >"$f"
+  assert_eq '{"os":"windows","declared":[],"capabilities":["windows"]}' \
+    "$(ARTISAN_HOST_OS=windows "$SCRIPT" capabilities)"
+  out=$("$SCRIPT" capabilities docker,gpu ksp)
+  assert_contains "$out" "changed: capabilities"
+  assert_eq 'local ["docker","gpu","ksp"]' "$(jq -r '"\(.merge_gate) \(.capabilities | tojson)"' "$f")"
+  assert_contains "$("$SCRIPT" capabilities docker gpu ksp)" "unchanged:"
+  assert_eq '["linux","docker","gpu","ksp"]' "$(ARTISAN_HOST_OS=linux "$SCRIPT" capabilities | jq -c .capabilities)"
+  "$SCRIPT" capabilities none >/dev/null
+  assert_eq '[]' "$(jq -c .capabilities "$f")"
+}
+
+test_capabilities_refuses_ci_an_os_name_and_a_bad_name_and_writes_nothing() {
+  seed_machine
+  local bad="" rc=0
+  for bad in ci macos linux windows 'A b' 'x;y'; do
+    rc=0
+    "$SCRIPT" capabilities docker "$bad" >/dev/null 2>&1 || rc=$?
+    assert_eq 2 "$rc" "$bad"
+  done
+  [ ! -f "$CLAUDE_CONFIG_DIR/artisan-agent/host.json" ] || fail "a refused call wrote host.json"
+}
+
+# Apple's bash 3.2 reads [a-z] by the locale's collation, capitals included.
+# On Linux, build such a locale and turn off bash 5's ASCII ranges to match it.
+test_capabilities_refuses_a_capital_where_ranges_follow_the_locale() {
+  seed_machine
+  local rc=0 loc="$TEST_TMPDIR/loc"
+  mkdir -p "$loc"
+  if bash +O globasciiranges -c : 2>/dev/null && command -v localedef >/dev/null 2>&1 \
+    && localedef -i en_US -f UTF-8 "$loc/en_US.UTF-8" >/dev/null 2>&1; then
+    LOCPATH="$loc" LC_ALL=en_US.UTF-8 bash +O globasciiranges "$SCRIPT" capabilities A >/dev/null 2>&1 || rc=$?
+  else
+    LC_ALL=en_US.UTF-8 "$SCRIPT" capabilities A >/dev/null 2>&1 || rc=$?
+  fi
+  assert_eq 2 "$rc"
+}
+
+test_capabilities_refuses_a_glob_instead_of_recording_the_file_names_it_matches() {
+  seed_machine
+  local rc=0
+  mkdir -p "$TEST_TMPDIR/cwd" && : >"$TEST_TMPDIR/cwd/stray"
+  (cd "$TEST_TMPDIR/cwd" && "$SCRIPT" capabilities '*') >/dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc"
+}
+
+test_capabilities_writes_the_host_json_it_reads_when_artisan_home_is_set() {
+  seed_machine
+  ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities docker >/dev/null
+  assert_eq '["docker"]' "$(ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities | jq -c .declared)"
+}

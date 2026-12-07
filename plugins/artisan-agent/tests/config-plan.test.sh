@@ -930,13 +930,14 @@ MD
   local view=
   view=$(plan render "$TEST_TMPDIR/plan.json")
   assert_contains "$view" "sh e2e.sh"
-  assert_contains "$view" "runs_locally: never"
+  assert_contains "$view" "needs: ci"
+  assert_contains "$view" "runs locally, and this machine can"
   assert_contains "$view" "this machine's host.json"
   # On a CI gate those checks run, so there is nothing to warn of.
   set_host_gate ci
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
   assert_eq '[]' "$(jq -c '.local_gate_skipped_checks' "$TEST_TMPDIR/plan.json")"
-  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "runs_locally: never"
+  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "needs: ci"
 }
 
 test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {

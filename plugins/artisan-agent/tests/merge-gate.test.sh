@@ -1112,6 +1112,18 @@ judged_ticket() {
   "$SCRIPTS/verify.sh" judge "$RUN_DIR" 1 >"$TEST_TMPDIR/judge.out" 2>"$TEST_TMPDIR/judge.err" || true
 }
 
+# #542: on a local merge gate the verifier still leaves an unmet check to CI,
+# and runs the rest, the suite included.
+test_mg_worker_ci_a_local_gate_verifier_leaves_unmet_checks_to_ci_and_runs_the_suite() {
+  setup_worker_ci
+  export ARTISAN_MERGE_GATE=local
+  judged_ticket
+  assert_eq pass "$(state_get '.tickets["1"].evidence.verdict')" "$(cat "$TEST_TMPDIR/judge.out" "$TEST_TMPDIR/judge.err")"
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "checks.sh run --leave-ci "
+  assert_eq '["true"]' "$(state_get '.tickets["1"].verifications[0].checks.commands | tojson')"
+  [ ! -e "$TEST_TMPDIR/e2e-ran-here" ] || fail "the e2e check ran on this machine"
+}
+
 test_mg_worker_ci_the_verifier_passes_a_green_branch_run_and_the_merge_gate_reuses_it() {
   setup_worker_ci
   judged_ticket
