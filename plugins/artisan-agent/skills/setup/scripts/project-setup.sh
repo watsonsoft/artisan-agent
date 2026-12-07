@@ -331,7 +331,7 @@ cmd_apply() {
     echo "changed: created .artisan-agent/config.yml"
   else
     echo "unchanged: .artisan-agent/config.yml"
-    if [ -n "$team" ] && ! grep -qxE "(agent_standards_repo|team_guardrails_repo): $team" "$f"; then
+    if [ -n "$team" ] && ! grep -qxE "(agent_standards_repo|team_guardrails_repo): ${team//./[.]}" "$f"; then
       echo "kept: .artisan-agent/config.yml exists; set agent_standards_repo: $team in it by hand if you want it"
     fi
   fi
