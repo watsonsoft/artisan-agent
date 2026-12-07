@@ -296,6 +296,11 @@ cmd_mode() { mode_choose; printf '%s\n' "$MODE"; }
 # record why: the gate's record with no conclusion.
 # With runner reruns (#258), it names them.
 CI_REPO= CI_WF= CI_BRANCH= CI_SHA= CI_DIR= CI_REMOTE=origin CI_RUNNER_WAITS="15 30" RUNNER_RERUNS='[]'
+# Every CI call goes through the provider dispatcher (ADR 0007, #539).
+# CI_PROVIDER empty lets it read the project's ci_gate.provider.
+CI_PROVIDER=
+CI_PROVIDER_SH="$(cd "$(dirname "$0")" && pwd)/ci-provider.sh"
+ci() { "$CI_PROVIDER_SH" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --repo "$CI_REPO" --workflow "$CI_WF" "$@"; }
 # The poll interval's start, in seconds (#460; ci_gate.poll_seconds), and the
 # remaining API calls below which the gate waits for the reset
 # (ci_gate.rate_limit_threshold). RATE_LIMITED holds each wait, for the record;
@@ -327,7 +332,7 @@ rate_guard() {
   while :; do
     now=$(date +%s)
     RATE_LAST=$now
-    out=$(gh api rate_limit 2>/dev/null | jq -r '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null) || out=""
+    out=$(ci api-budget 2>/dev/null) || out=""
     case "$out" in [0-9]*" "[0-9]*) ;; *) return 0 ;; esac
     rem=${out% *} reset=${out#* }
     [ "$rem" -lt "$CI_RATE_MIN" ] || return 0
@@ -350,60 +355,20 @@ delete_branch() { # [branch], default the gate's
     || echo "merge-gate.sh: could not delete $b on $CI_REMOTE; the next gate's sweep will" >&2
 }
 
-# run_attempt run-id: the run's attempt, from the REST API. `gh run view
-# --json attempt` is not a field before gh 2.47, so on the home PC's gh 2.46
-# it failed and the gate waited out its deadline on every red run (#437).
-run_attempt() {
-  local a=""
-  a=$(gh api "repos/$CI_REPO/actions/runs/$1" --jq '.run_attempt' 2>/dev/null) || return 1
-  case "$a" in '' | *[!0-9]*) return 1 ;; esac
-  printf '%s\n' "$a"
-}
+# run_view_json run-id fields: the run as one line of JSON, with `attempt`.
+run_view_json() { ci view "$1" "$2"; }
 
-# run_view_json run-id fields: gh run view --json for the fields (never
-# `attempt`), as one line of JSON with `attempt` added from the REST API.
-run_view_json() {
-  local v="" a=""
-  v=$(gh run view "$1" -R "$CI_REPO" --json "$2" 2>/dev/null) || return 1
-  a=$(run_attempt "$1") || return 1
-  jq -c --argjson a "$a" '. + {attempt: $a}' <<<"$v"
-}
+# run_failed_log run-id: the failed jobs' log, "<job>\t<step>\t<line>".
+run_failed_log() { ci log "$1"; }
 
-# run_failed_log run-id: the failed jobs' log, as gh run view --log-failed
-# prints it ("<job>\t<step>\t<ts> <text>", the step left empty), read through
-# the REST API, which every gh version has. A job's log is its raw lines.
-run_failed_log() {
-  local id="$1" jobs="" jid="" name="" raw=""
-  jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 1
-  while IFS=$'\t' read -r jid name; do
-    [ -n "$jid" ] || continue
-    raw=$(gh api "repos/$CI_REPO/actions/jobs/$jid/logs" 2>/dev/null) || continue
-    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
-  done <<<"$jobs"
-}
+# run_failed_annotations run-id: the provider's test report for the failed
+# jobs, "<job>\t\t<line>" (#457); none where it has no report.
+run_failed_annotations() { ci test-report "$1" 2>/dev/null || true; }
 
-# run_failed_annotations run-id: the failed jobs' check-run annotations, one
-# "<job>\t\t<line>" per line of each annotation's message. A project whose
-# reporter step ignores Playwright's exit code (|| true) prints its summary
-# only there (#457). Annotations it cannot read give no lines.
-run_failed_annotations() {
-  local id="$1" jobs="" jid="" name="" ann=""
-  jobs=$(gh api "repos/$CI_REPO/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null) || return 0
-  while IFS=$'\t' read -r jid name; do
-    [ -n "$jid" ] || continue
-    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --paginate --jq '.[].message // empty' 2>/dev/null) || continue
-    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
-  done <<<"$jobs"
-}
-
-# The dispatched run for exactly this commit: the newest workflow_dispatch run
-# on the branch whose head SHA is ours. Empty while none is listed yet.
+# The dispatched run for exactly this commit: the newest run on the branch
+# whose head SHA is ours. Empty while none is listed yet.
 find_run() { find_run_on "$CI_BRANCH" "$CI_SHA"; }
-find_run_on() { # branch sha
-  gh run list -R "$CI_REPO" --workflow "$CI_WF" --branch "$1" --event workflow_dispatch \
-    --limit 20 --json databaseId,headSha,status,conclusion,url 2>/dev/null \
-    | jq -c --arg sha "$2" '[.[] | select(.headSha == $sha)] | first // empty' 2>/dev/null || true
-}
+find_run_on() { ci find-run "$1" "$2" 2>/dev/null || true; }
 
 # skippable PATH PATTERN...: 0 when the allowlist lets a change to PATH go
 # without CI: the last pattern to match decides, and "!" denies.
@@ -423,43 +388,13 @@ skippable() {
 # an ancestor of the candidate, as the run's JSON; empty when there is none.
 green_ancestor() {
   local runs="" sha=""
-  runs=$(gh run list -R "$CI_REPO" --workflow "$CI_WF" --limit 50 \
-    --json databaseId,headSha,status,conclusion,url 2>/dev/null) || return 0
+  runs=$(ci list-runs --limit 50 2>/dev/null) || return 0
   for sha in $(jq -r '.[] | select(.conclusion == "success") | .headSha' <<<"$runs" 2>/dev/null); do
     if git -C "$CI_DIR" merge-base --is-ancestor "$sha" "$CI_SHA" 2>/dev/null; then
       jq -c --arg sha "$sha" '[.[] | select(.conclusion == "success" and .headSha == $sha)] | first' <<<"$runs"
       return 0
     fi
   done
-}
-
-# dispatch_defaults: the workflow file on stdin's workflow_dispatch inputs,
-# one "name=default" line each (default empty when it gives none). Reads the
-# block YAML a workflow file uses: an input is a key one level under inputs:,
-# its default the default: key under it, quotes taken off.
-dispatch_defaults() {
-  awk -v q="'" '
-    function flush() { if (have) print name "=" def; have = 0 }
-    function unquote(v) {
-      sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
-      if (length(v) >= 2 && ((substr(v, 1, 1) == "\"" && substr(v, length(v)) == "\"") || (substr(v, 1, 1) == q && substr(v, length(v)) == q)))
-        v = substr(v, 2, length(v) - 2)
-      return v
-    }
-    /^[ \t]*(#.*)?$/ { next }
-    {
-      match($0, /^ */); i = RLENGTH; l = substr($0, i + 1); sub(/[ \t]+#.*$/, "", l)
-      if (st >= 2 && i <= ii) { flush(); st = 1 }
-      if (st >= 1 && i <= wd) st = 0
-      if (st == 0) { if (l ~ /^workflow_dispatch:[ \t]*$/) { st = 1; wd = i }; next }
-      if (st == 1) { if (l ~ /^inputs:[ \t]*$/) { st = 2; ii = i; ki = -1 }; next }
-      if (ki < 0 || i <= ki) {
-        if (l ~ /^[A-Za-z_][A-Za-z0-9_-]*:[ \t]*$/) { flush(); ki = i; name = l; sub(/:.*/, "", name); def = ""; have = 1 }
-        next
-      }
-      if (l ~ /^default:/) { def = l; sub(/^default:/, "", def); def = unquote(def) }
-    }
-    END { flush() }'
 }
 
 # reusable_run run-id sha: the run's JSON when the merge gate may count it as
@@ -470,30 +405,21 @@ dispatch_defaults() {
 # it shows at the default the workflow file declares, as the gate's own
 # dispatch (no inputs) runs.
 reusable_run() {
-  local id="$1" w="$2" t="" run="" title="" wf_file="" src="" defaults="" tokens="" tok="" key="" val="" def=""
+  local id="$1" w="$2" t="" run="" params="" defaults="" key="" val="" def=""
   t=$(git -C "$CI_DIR" rev-parse -q --verify "$w^{tree}" 2>/dev/null) || { echo "${w:0:12} is not in $CI_DIR"; return 1; }
   [ "$t" = "$(git -C "$CI_DIR" rev-parse "$CI_SHA^{tree}")" ] || { echo "the merge's tree is not the tree of ${w:0:12}"; return 1; }
-  run=$(gh run view "$id" -R "$CI_REPO" --json databaseId,headSha,headBranch,event,displayTitle,status,conclusion,url,jobs 2>/dev/null) \
+  run=$(ci view "$id" databaseId,headSha,status,conclusion,url,jobs 2>/dev/null) \
     || { echo "gh run view could not read it"; return 1; }
   jq -e --arg w "$w" '.headSha == $w and .conclusion == "success"' <<<"$run" >/dev/null 2>&1 \
     || { echo "it is not green for ${w:0:12}"; return 1; }
-  [ "$(jq -r '.event // ""' <<<"$run")" = workflow_dispatch ] || { echo "it was not a workflow_dispatch run"; return 1; }
-  gh run list -R "$CI_REPO" --workflow "$CI_WF" --branch "$(jq -r '.headBranch // ""' <<<"$run")" --event workflow_dispatch \
-      --limit 50 --json databaseId 2>/dev/null \
-    | jq -e --argjson id "$id" 'any(.[]; .databaseId == $id)' >/dev/null 2>&1 \
-    || { echo "it is not a run of $CI_WF"; return 1; }
-  case "$CI_WF" in */*) wf_file=$CI_WF ;; *) wf_file=.github/workflows/$CI_WF ;; esac
-  src=$(git -C "$CI_DIR" show "$w:$wf_file" 2>/dev/null) || { echo "${w:0:12} has no $wf_file to read its inputs from"; return 1; }
-  defaults=$(printf '%s\n' "$src" | dispatch_defaults)
-  title=$(jq -r '.displayTitle // ""' <<<"$run")
-  tokens=$(printf '%s\n' "$title" | grep -oE '[A-Za-z_][A-Za-z0-9_-]*=[^ ,;()]*' || true)
-  [ -n "$tokens" ] || { echo "its name ($title) carries no inputs, so it can't show the run was in full"; return 1; }
-  while IFS= read -r tok; do
-    key=${tok%%=*} val=${tok#*=}
-    def=$(printf '%s\n' "$defaults" | awk -v k="$key" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); f = 1; exit } END { exit !f }') \
-      || { echo "its name shows $key, which $wf_file does not declare as an input"; return 1; }
+  params=$(ci run-params "$id") || { echo "$params"; return 1; }
+  defaults=$(ci param-defaults "$CI_DIR" "$w") || { echo "$defaults"; return 1; }
+  while IFS=$'\t' read -r key val; do
+    [ -n "$key" ] || continue
+    def=$(jq -er --arg k "$key" '.defaults | if has($k) then .[$k] else error end' <<<"$defaults" 2>/dev/null) \
+      || { echo "its name shows $key, which $(jq -r .source <<<"$defaults") does not declare as an input"; return 1; }
     [ "$val" = "$def" ] || { echo "its name shows $key=$val, not the default ($def), so it left jobs out"; return 1; }
-  done <<<"$tokens"
+  done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$params")
   printf '%s\n' "$run"
 }
 
@@ -536,18 +462,7 @@ try_skip() {
 # each cancelled with the "not acquired by Runner" annotation, every other
 # job success, skipped or neutral. Fails otherwise (a real failure, a cancel
 # for any other reason, or annotations it could not read): judged as before.
-no_runner_jobs() {
-  local view="$1" jid="" ann=""
-  jq -e '(.jobs // []) as $j | any($j[]; .conclusion == "cancelled")
-      and all($j[]; .conclusion == "cancelled" or .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")' \
-    <<<"$view" >/dev/null 2>&1 || return 1
-  for jid in $(jq -r '.jobs[] | select(.conclusion == "cancelled") | .databaseId // "none"' <<<"$view"); do
-    case "$jid" in '' | *[!0-9]*) return 1 ;; esac
-    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" 2>/dev/null) || return 1
-    jq -e 'any(.[]?; (.message // "") | test("not acquired by runner"; "i"))' <<<"$ann" >/dev/null 2>&1 || return 1
-  done
-  jq -c '[.jobs[] | select(.conclusion == "cancelled") | .name]' <<<"$view"
-}
+no_runner_jobs() { ci runner-shortage <<<"$1" 2>/dev/null; }
 
 # runner_retry run-id run-view window: a run short of runners (#258) is
 # rerun, its cancelled jobs only, after each of CI_RUNNER_WAITS minutes, and
@@ -565,7 +480,7 @@ runner_retry() {
     waited="${waited:+$waited, }$wait"
     att=$(jq -r '.attempt // 1' <<<"$view")
     case "$att" in '' | *[!0-9]*) att=1 ;; esac
-    if ! gh run rerun "$id" -R "$CI_REPO" --failed >/dev/null 2>&1; then
+    if ! ci rerun-failed "$id" >/dev/null 2>&1; then
       why="the rerun did not start (gh run rerun failed)"
       break
     fi
@@ -611,15 +526,13 @@ run_started() {
 run_taken() {
   run_started "$1" && return 0
   [ -n "$1" ] || return 1
-  local view=""
-  view=$(gh run view "$(jq -r .databaseId <<<"$1")" -R "$CI_REPO" --json jobs 2>/dev/null) || return 0
-  ! jq -e 'all(.jobs[]?; .status | IN("queued", "waiting", "requested", "pending"))' <<<"$view" >/dev/null 2>&1
+  ci started "$(jq -r .databaseId <<<"$1")" 2>/dev/null
 }
 
 # cancel_queued run-json: cancel a run no runner took, so none starts it
 # after the gate has given up on it.
 cancel_queued() {
-  [ "$1" = '{}' ] || [ -z "$1" ] || gh run cancel "$(jq -r .databaseId <<<"$1")" -R "$CI_REPO" >/dev/null 2>&1 || true
+  [ "$1" = '{}' ] || [ -z "$1" ] || ci cancel "$(jq -r .databaseId <<<"$1")" >/dev/null 2>&1 || true
 }
 
 # no_runner why: CI gave no verdict because no runner took the run: the
@@ -636,12 +549,9 @@ rate_limited_out() {
   no_runner "$1"
 }
 
-# is_rate_limit_error text: gh's error for the API limit (HTTP 403 or 429).
-is_rate_limit_error() { printf '%s' "$1" | grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests'; }
-
 CI_BASE=
 cmd_ci() {
-  local derr="" timeout=30 run="" id="" view="" deadline=0 poll=0 poll_start=0 conclusion="" resume=0 allowed=""
+  local drc=0 timeout=30 run="" id="" view="" deadline=0 poll=0 poll_start=0 conclusion="" resume=0 allowed=""
   local reuse_run="" reuse_sha=""
   local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
@@ -664,6 +574,7 @@ cmd_ci() {
       --start-minutes) [ $# -ge 2 ] || usage; start_minutes=$2; shift 2 ;;
       --poll-seconds) [ $# -ge 2 ] || usage; CI_POLL=$2; shift 2 ;;
       --rate-threshold) [ $# -ge 2 ] || usage; CI_RATE_MIN=$2; shift 2 ;;
+      --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -697,11 +608,13 @@ cmd_ci() {
       rate_limited_out "$RATE_WHY; $CI_WF was not dispatched on $CI_BRANCH for $CI_SHA"
       return $?
     fi
-    if ! derr=$(gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$CI_BRANCH" 2>&1 >/dev/null); then
+    drc=0
+    ci start "$CI_BRANCH" 2>/dev/null || drc=$?
+    if [ "$drc" -ne 0 ]; then
       delete_branch
-      # A dispatch GitHub refused for the API limit is no verdict because of
-      # the limit, never "no runner started" (#460).
-      if is_rate_limit_error "$derr"; then
+      # A dispatch the provider refused for the API limit (exit 75) is no
+      # verdict because of the limit, never "no runner started" (#460).
+      if [ "$drc" -eq 75 ]; then
         rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded)"
       else
         no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
@@ -819,28 +732,7 @@ cmd_ci() {
 # is judged as before. Never fails the
 # gate: annotations it cannot read leave the error null.
 # A network drop or a lost runner: the run may pass when run again (#458).
-FLAKY_ERR='ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|getaddrinfo|could not resolve host|connection (was )?(reset|refused|timed out)|network (is )?(error|unreachable|connection)|healthy network connection|runner.{0,40}(lost communication|shutdown|received a shutdown)|lost communication with the server'
-INFRA_STEP='^(set up job|complete job|post )|^(run )?actions/(checkout|cache|upload-artifact|download-artifact|setup-[a-z0-9-]+)|^(set ?up|upload|download|checkout|restore|save|cache)\b'
-infra_failure() {
-  local view="$1" jid="" ann="" line="" lines=""
-  for jid in $(jq -r '.jobs[]? | select(.conclusion == "failure") | .databaseId // "none"' <<<"$view"); do
-    case "$jid" in '' | *[!0-9]*) continue ;; esac
-    ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" 2>/dev/null) || ann='[]'
-    line=$(jq -c --arg j "$jid" '{j: $j, m: ((map(select(.annotation_level == "failure")) | first // first // null) | .message? // null)}' <<<"$ann" 2>/dev/null) || line=""
-    [ -z "$line" ] || lines="$lines$line"$'\n'
-  done
-  # The view and each job's error go in on stdin: they grow with the run.
-  { printf '%s\n' "$view"; printf '%s' "$lines"; } | jq -cs --arg re "$INFRA_STEP" --arg fre "$FLAKY_ERR" '
-    .[0] as $v | ((.[1:] | map({(.j): .m}) | add) // {}) as $e
-    | [$v.jobs[]? | select(.conclusion == "failure") | . as $j
-      | ([($j.steps // [])[] | select(.conclusion == "failure")]) as $f
-      | (if $f == [] then [{name: (([($j.steps // [])[] | select(.conclusion != "success" and .conclusion != "skipped")] | first | .name) // null), none: true}] else $f end)[]
-      | {job: $j.name, step: .name, error: ($e[($j.databaseId | tostring)] // null),
-         flaky: (($e[($j.databaseId | tostring)] // "") | test($fre; "i")),
-         infra: (if .none then (($e[($j.databaseId | tostring)] // "") | test("runner"; "i")) else ((.name // "") | test($re; "i")) end)}] as $s
-    | {infrastructure: ($s != [] and all($s[]; .infra)), flaky: any($s[]; .flaky),
-       failed_steps: [$s[] | {job, step, error}]}'
-}
+infra_failure() { ci infra-failure <<<"$1"; }
 
 # cmd_infra_failure: merge-gate.sh infra-failure --repo O/N --run-id ID
 cmd_infra_failure() {
@@ -853,24 +745,16 @@ cmd_infra_failure() {
     esac
   done
   [ -n "$CI_REPO" ] && [ -n "$id" ] || usage
-  infra_failure "$(gh run view "$id" -R "$CI_REPO" --json jobs)" || die "could not read run $id's jobs (gh run view)"
+  local view=""
+  view=$(ci view "$id" jobs) || die "could not read run $id's jobs (gh run view)"
+  infra_failure "$view"
 }
 
 # failed_step_summary run-id: {failed_steps: [{job, step, error}], flaky} for
 # a red run whose log names no test, so its park can say which step failed
 # and whether a network or runner error caused it (#458). Flaky also when
 # the failed jobs' log shows a network error. {} when the run cannot be read.
-failed_step_summary() {
-  local view="" inf="" log=""
-  view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null) || { echo '{}'; return 0; }
-  inf=$(infra_failure "$view") || { echo '{}'; return 0; }
-  log=$(run_failed_log "$1" 2>/dev/null) || log=""
-  if printf '%s' "$log" | grep -Eiq "$FLAKY_ERR"; then
-    jq -c '.flaky = true | {failed_steps, flaky}' <<<"$inf"
-  else
-    jq -c '{failed_steps, flaky}' <<<"$inf"
-  fi
-}
+failed_step_summary() { ci step-summary "$1" 2>/dev/null || echo '{}'; }
 
 # base_runner_retry base-run window: a base run that concluded with only
 # runner-less jobs (#261, no_runner_jobs) is rerun once, its cancelled jobs
@@ -892,7 +776,7 @@ base_runner_retry() {
   for wait in $CI_RUNNER_WAITS; do sleep $((wait * 60)); break; done
   att=$(jq -r '.attempt // 1' <<<"$view")
   case "$att" in '' | *[!0-9]*) att=1 ;; esac
-  gh run rerun "$bid" -R "$CI_REPO" --failed >/dev/null 2>&1 || return 0
+  ci rerun-failed "$bid" >/dev/null 2>&1 || return 0
   end=$(($(date +%s) + window))
   while :; do
     rr=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || rr=""
@@ -920,13 +804,13 @@ base_check() {
     att0=$(($4 - 1)) rdone=2 rconc=$5
     [ "$rconc" != success ] || bdone=1
   else
-    att0=$(run_attempt "$id") || att0=1
+    att0=$(ci view "$id" databaseId 2>/dev/null | jq -r '.attempt // empty') || att0=1
     case "$att0" in '' | *[!0-9]*) att0=1 ;; esac
-    gh run rerun "$id" -R "$CI_REPO" --failed >/dev/null 2>&1 || rdone=1
+    ci rerun-failed "$id" >/dev/null 2>&1 || rdone=1
   fi
   if [ "$bdone" -ne 0 ]; then :
   elif ! git -C "$CI_DIR" push -q "$CI_REMOTE" "$CI_BASE:refs/heads/$bbranch" >/dev/null 2>&1; then bdone=1
-  elif ! gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$bbranch" >/dev/null 2>&1; then bdone=1
+  elif ! ci start "$bbranch" >/dev/null 2>&1; then bdone=1
   fi
   end=$(($(date +%s) + window))
   while :; do
@@ -1230,7 +1114,7 @@ cmd_minutes() {
     esac
   done
   [ -n "$repo" ] && [ -n "$wf" ] || usage
-  runs=$(gh run list -R "$repo" --workflow "$wf" --limit "$limit" --json status,conclusion,createdAt,updatedAt) \
+  runs=$(CI_REPO=$repo CI_WF=$wf ci list-runs --limit "$limit") \
     || die "could not list the runs of $wf on $repo"
   jq -c '
     def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
