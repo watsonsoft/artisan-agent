@@ -268,3 +268,15 @@ test_c_setup_writes_an_old_runs_locally_answer_as_needs() {
   merge_setup_pr
   assert_contains "$(cat "$P/CODING_STANDARDS.md")" "breaking: wrote a wrong value (needs: ci)"
 }
+
+test_c_setup_refuses_a_needs_answer_the_reader_would_reject() {
+  seed_checks
+  git -C "$P" push -q origin main
+  local bad= out= rc=
+  for bad in 'a,,b' 'mac os' '-x'; do
+    answers '{"checks":[{"command":"./test.sh","break_cmd":"echo broken >value","break":"wrote a wrong value","needs":"'"$bad"'"}]}'
+    rc=0
+    out=$(run_setup 2>&1) || rc=$?
+    assert_contains "$out" "must be capability names" "$bad"
+  done
+}

@@ -500,8 +500,11 @@ EOT
           *) die "runs_locally for $check must be always, mac or never, got: $runs_locally" ;;
         esac
       fi
-      case "$needs" in *[!a-z0-9_,\ -]*) die "needs for $check must be capability names, got: $needs" ;; esac
-      [ -z "$needs" ] || needs=" (needs: $needs)"
+      if [ -n "$needs" ]; then
+        printf '%s\n' "$needs" | grep -Eq '^[a-z0-9][a-z0-9_-]*( *, *[a-z0-9][a-z0-9_-]*)*$' \
+          || die "needs for $check must be capability names separated by commas, got: $needs"
+        needs=" (needs: $needs)"
+      fi
       set -- "$@" "- \`$check\`: proven to fail on $(date +%Y-%m-%d), breaking: $break_desc$needs"
     fi
     printf '%s\n' "${outcome%%$'\n'*}"
