@@ -4,6 +4,7 @@
 
 CL="$PLUGIN_ROOT/skills/setup/scripts/ci-checklist.sh"
 FIX="$TESTS_DIR/fixtures/ci-checklist"
+. "$TESTS_DIR/helpers/run-state.sh"
 
 ITEMS="Shard the slow suite
 Cache dependencies and browsers
@@ -133,4 +134,17 @@ test_realistic_spellings_are_read_the_way_a_person_reads_them() {
   assert_eq present "$(status_of "$out" "Cancel superseded runs")" "an expression is not false"
   assert_eq missing "$(status_of "$out" "Cache dependencies and browsers")" "cache: false is no cache"
   assert_contains "$out" "retries are set but no quarantine list"
+}
+
+test_skip_paths_from_the_agent_standards_repo_count_as_set() {
+  local d="$TEST_TMPDIR/c" src="$TEST_TMPDIR/teamsrc/acme/standards" out=
+  export ARTISAN_TEAM_CACHE="$TEST_TMPDIR/teamcache" ARTISAN_TEAM_URL_BASE="$TEST_TMPDIR/teamsrc/"
+  mkdir -p "$d" "$src/.artisan-agent" && cp -R "$FIX/claudia/." "$d/"
+  printf 'merge_gate_skip_paths: [docs/*]\n' >"$src/.artisan-agent/config.yml"
+  git_quiet -C "$src" init
+  git_quiet -C "$src" add -A
+  git_quiet -C "$src" commit -m standards
+  printf 'agent_standards_repo: acme/standards\n' >"$d/.artisan-agent/config.yml"
+  out=$("$CL" "$d")
+  assert_eq present "$(status_of "$out" "Docs-only changes run nothing")"
 }

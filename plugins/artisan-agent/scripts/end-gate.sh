@@ -162,7 +162,7 @@ boundary_in() { grep -E '^- `pr-boundaries`: one PR per (slice|plan|ticket|run)'
 team_repo() {
   local f="$MAIN/.artisan-agent/config.yml"
   [ -f "$f" ] || return 0
-  "$SCRIPT_DIR/config.sh" get team_guardrails_repo --file "$f" 2>/dev/null | jq -r '. // empty' 2>/dev/null || true
+  "$SCRIPT_DIR/config.sh" get agent_standards_repo --file "$f" 2>/dev/null | jq -r '. // empty' 2>/dev/null || true
 }
 
 guardrail_boundary() { # -> {value, level, source} or nothing

@@ -13,7 +13,32 @@ config_yaml_json() {
   python3 -I "$CONFIG_LIB_DIR/yaml-subset.py" "$1"
 }
 
+# The Agent standards repo (#545): a cached clone, shared with guardrails.sh.
+STANDARDS_CACHE=${ARTISAN_TEAM_CACHE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent-team}
+STANDARDS_URL_BASE=${ARTISAN_TEAM_URL_BASE:-https://github.com/}
+
+# standards_dir owner/name: where its clone is cached.
+standards_dir() { printf '%s/%s\n' "$STANDARDS_CACHE" "$(printf %s "$1" | tr / _)"; }
+
+# standards_clone owner/name: clone it into the cache unless it is there. Built
+# aside and moved into place, so a concurrent reader never sees half a clone.
+standards_clone() {
+  local dir= tmp=
+  dir=$(standards_dir "$1")
+  [ ! -d "$dir/.git" ] || return 0
+  mkdir -p "$STANDARDS_CACHE" || return 1
+  tmp=$(mktemp -d "$STANDARDS_CACHE/.clone.XXXXXX") || return 1
+  if GIT_TERMINAL_PROMPT=0 git clone -q "$STANDARDS_URL_BASE$1" "$tmp/repo" 2>/dev/null; then
+    [ -d "$dir/.git" ] || mv "$tmp/repo" "$dir"
+  fi
+  rm -rf "$tmp"
+  [ -d "$dir/.git" ]
+}
+
 # jq definitions shared by every reader and writer of config numbers.
+#   standards_name: the Agent standards repo a config (.) names, or null;
+#     agent_standards_repo, else its alias team_guardrails_repo.
+#   with_standards_name: the config with that name under agent_standards_repo only.
 #   effective($defaults): the project config (.) merged over the defaults.
 #     A missing or empty key falls back to its default; a value of the wrong
 #     type is an error naming the key.
@@ -71,6 +96,10 @@ CONFIG_JQ_DEFS='
       elif ($v | type) == "number" and $v < 0 then
         error("\($path | join(".")) must not be negative")
       else . end;
+  def standards_name: .agent_standards_repo // .team_guardrails_repo;
+  def with_standards_name:
+    standards_name as $n | del(.team_guardrails_repo)
+    | if $n == null then . else .agent_standards_repo = $n end;
   def effective($defaults): ($defaults * (. // {} | strip_nulls)) | check_against($defaults; []);
   def parse_value:
     if test("^-?([0-9]+|[0-9]*\\.[0-9]+)$") then tonumber

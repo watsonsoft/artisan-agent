@@ -568,7 +568,7 @@ test_init_drafts_a_team_design_file_and_says_where_to_land_it_by_pr() {
   assert_contains "$(cat "$d")" "Team level"
   assert_not_contains "$(cat "$d")" "## Personas"
   assert_contains "$out" "$d"
-  assert_contains "$out" "team guardrails repo"
+  assert_contains "$out" "Agent standards repo"
   assert_contains "$out" "by PR"
   # a rerun neither overwrites the draft nor repeats the offer
   echo "edited draft" >"$d"
