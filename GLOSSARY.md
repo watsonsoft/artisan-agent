@@ -303,6 +303,10 @@ _Avoid_: CI check (a check is a test), CI review
 A check that runs on main on a timer rather than at a merge, and files a ticket when it goes red instead of blocking.
 _Avoid_: nightly, cron check
 
+**Results ledger**:
+A run's record of check results, each keyed by tree, command and environment and written only by the check runner from a fresh checkout, never by an agent. A later stage reuses a green entry for the same key instead of running the check again. The merge gate reuses only results the CI provider confirms.
+_Avoid_: cache, check cache
+
 **Architecture sketch**:
 A product's components, one row each, with the stack, the I/O it owns, the user journeys it serves and where it deploys. The Artisan corrects it, and it decides which test levels and check categories apply.
 _Avoid_: architecture diagram, system map
