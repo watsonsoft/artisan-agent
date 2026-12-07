@@ -168,14 +168,16 @@ EOF
   local tmp=
   tmp=$(mktemp "${TMPDIR:-/tmp}/checks.XXXXXX")
   for cmd in ${run[@]+"${run[@]}"}; do
-    if [ -n "$suite" ] && [ "$cmd" = "$suite" ]; then
-      skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" '. + [$c + ": not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)"]')
-      continue
-    fi
+    # Before the suite match: a lone check is the suite command too, and the
+    # reason it can't run here is what the reader needs.
     local where=""
     where=$(printf '%s' "$ci" | jq -r --arg c "$cmd" '.[] | select(.command == $c) | "needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", "))"')
     if [ -n "$where" ]; then
       skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" --arg w "$where" '. + ["\($c): runs on CI on the branch (\($w))"]')
+      continue
+    fi
+    if [ -n "$suite" ] && [ "$cmd" = "$suite" ]; then
+      skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" '. + [$c + ": not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)"]')
       continue
     fi
     i=$((i + 1))

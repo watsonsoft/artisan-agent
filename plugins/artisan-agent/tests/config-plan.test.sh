@@ -931,6 +931,7 @@ MD
   view=$(plan render "$TEST_TMPDIR/plan.json")
   assert_contains "$view" "sh e2e.sh"
   assert_contains "$view" "needs: ci"
+  assert_contains "$view" "runs locally, and this machine can"
   assert_contains "$view" "this machine's host.json"
   # On a CI gate those checks run, so there is nothing to warn of.
   set_host_gate ci
