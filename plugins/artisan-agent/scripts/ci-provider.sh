@@ -32,7 +32,8 @@
 #                              object; fails, with why on stdout, when it
 #                              can't show them
 #   param-defaults DIR SHA     the workflow's declared parameters at SHA in
-#                              the checkout DIR, {name: default}
+#                              the checkout DIR, {source, defaults: {name:
+#                              default}}
 #   capabilities               {provider, rerun_failed, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #

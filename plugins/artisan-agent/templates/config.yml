@@ -208,8 +208,11 @@ merge_gate:
 # dispatch failed. rate_limit_threshold: with fewer API calls left than this
 # (default 300) the gate waits for the reset and logs a rate-limited event
 # that wave.sh status shows; a dispatch that fails for the limit parks the
-# run (reason ci).
+# run (reason ci). provider (ADR 0007, #539) names the CI provider the merge
+# gate talks to through scripts/ci-provider.sh; a project that names none is
+# on github-actions, the one adapter so far.
 ci_gate:
+  provider: github-actions
   workflow:
   timeout_minutes: 30
   worker_inputs: {}

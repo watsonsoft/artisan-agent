@@ -73,3 +73,20 @@ test_ci_provider_a_provider_with_no_adapter_fails_naming_it() {
   assert_eq 2 "$rc"
   assert_contains "$err" "jenkins"
 }
+
+# --------------------------------------------------- the merge gate's calls
+
+test_ci_provider_the_merge_gate_makes_no_direct_github_call() {
+  # whole-tree rule: merge-gate.sh reaches CI only through ci-provider.sh
+  local hits=""
+  hits=$(grep -nE '(^|[;&|(`$[:space:]])gh[[:space:]]+(api|run|workflow|pr|repo|release)\b' "$PLUGIN_ROOT/scripts/merge-gate.sh" \
+    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE '"[^"]*gh (run|workflow) [a-z]+[^"]*"' || true)
+  assert_eq "" "$hits" "direct gh calls in merge-gate.sh"
+}
+
+test_ci_provider_the_merge_gate_reaches_ci_through_the_projects_provider() {
+  cp_project $'ci_gate:\n  workflow: ci.yml\n  provider: jenkins\n'
+  local err=""
+  err=$(cd "$P" && "$PLUGIN_ROOT/scripts/merge-gate.sh" minutes --repo a/b --workflow ci.yml 2>&1 >/dev/null) || true
+  assert_contains "$err" 'no adapter for CI provider "jenkins"'
+}

@@ -125,7 +125,8 @@ op_run_params() {
 }
 
 # param-defaults dir sha: the workflow's declared parameters at sha in the
-# git checkout dir, {name: default} (default "" when it gives none). Fails,
+# git checkout dir, {source: the file, defaults: {name: default}} (default ""
+# when it gives none). Fails,
 # with why on stdout, when sha has no workflow file. Reads the block YAML a
 # workflow file uses: an input is a key one level under
 # workflow_dispatch.inputs, its default the default: key under it.
@@ -154,7 +155,7 @@ op_param_defaults() {
       }
       if (l ~ /^default:/) { def = l; sub(/^default:/, "", def); def = unquote(def) }
     }
-    END { flush() }' | jq -Rnc '[inputs | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add // {}'
+    END { flush() }' | jq -Rnc --arg src "$wf_file" '{source: $src, defaults: ([inputs | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add // {})}'
 }
 
 # runner-shortage < run-view: the jobs GitHub found no runner for (#258), as
