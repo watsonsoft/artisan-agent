@@ -699,7 +699,7 @@ test_mg_auto_is_ci_with_a_recorded_gate_workflow_and_local_without_on_every_os()
   unset ARTISAN_MERGE_GATE
   export ARTISAN_HOME="$TEST_TMPDIR/home"
   git init -q "$TEST_TMPDIR/p" && mkdir -p "$TEST_TMPDIR/p/.artisan-agent" && cd "$TEST_TMPDIR/p"
-  local os
+  local os=
   for os in linux macos; do
     rm -f .artisan-agent/config.yml
     assert_eq local "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, no project config"
