@@ -1790,6 +1790,8 @@ launch_gate() {
     args+=(--start-minutes "$(ci_start_minutes)")
     # Stay under the GitHub API limit (#460).
     args+=(--poll-seconds "$(ci_gate_number poll_seconds 60)" --rate-threshold "$(ci_gate_number rate_limit_threshold 300)")
+    # The CI provider (ADR 0007, #539): ci_gate.provider, else github-actions.
+    args+=(--provider "$(ci_provider)")
   else
     args=(local --dir "$(integration_worktree)" --command "$suite"
           --log "$RUN_DIR/$suite_log")
@@ -2470,6 +2472,10 @@ ci_setting() { # key
   [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) | jq -r --arg k "$1" '.ci_gate[$k] // empty')
   printf '%s\n' "$v"
 }
+
+# The project's CI provider (ADR 0007, #539): ci_gate.provider, the plan's,
+# else the project's; a project that names none is on github-actions.
+ci_provider() { local v=""; v=$(ci_setting provider); printf '%s\n' "${v:-github-actions}"; }
 
 # The minutes a gate run may wait for a runner to start it (#461):
 # ci_gate.start_wait_minutes, the plan's, else the project's, default 10.
