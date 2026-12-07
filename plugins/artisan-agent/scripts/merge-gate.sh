@@ -41,6 +41,9 @@
 #       stderr when a priority tool is missing). Prints {mode: "local",
 #       command, passed}. Exit 0 green, 7 red, 1 a bad local_suite_priority
 #       (start refuses a local gate with one before it starts).
+#   ci, find, failed-tests, infra-failure and minutes reach CI through
+#   ci-provider.sh (ADR 0007) and take [--provider P]; without it the
+#   dispatcher reads ci_gate.provider from the project's config.
 #   merge-gate.sh find --repo O/N --workflow FILE --branch B --sha SHA
 #       the gate workflow's dispatched run on B for SHA, as JSON (any status);
 #       exit 1 when there is none, so a gate cut off before its dispatch has
@@ -329,7 +332,7 @@ record() { # run-json why
   jq -nc --argjson r "$1" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
     --argjson rr "$RUNNER_RERUNS" --argjson rl "$RATE_LIMITED" --arg kind "$RATE_KIND" '
     {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha,
-     run_id: ($r.databaseId // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
+     run_id: ($r.id // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
      jobs: [($r.jobs // [])[] | {name, conclusion}]}
     + (if $rr == [] then {} else {runner_reruns: $rr} end)
     + (if $rl == [] then {} else {rate_limited: $rl} end)
@@ -374,8 +377,8 @@ delete_branch() { # [branch], default the gate's
     || echo "merge-gate.sh: could not delete $b on $CI_REMOTE; the next gate's sweep will" >&2
 }
 
-# run_view_json run-id fields: the run as one line of JSON, with `attempt`.
-run_view_json() { ci view "$1" "$2"; }
+# run_view_json run-id: the run as one line of JSON, with jobs and `attempt`.
+run_view_json() { ci view "$1"; }
 
 # run_failed_log run-id: the failed jobs' log, "<job>\t<step>\t<line>".
 run_failed_log() { ci log "$1"; }
@@ -408,9 +411,9 @@ skippable() {
 green_ancestor() {
   local runs="" sha=""
   runs=$(ci list-runs --limit 50 2>/dev/null) || return 0
-  for sha in $(jq -r '.[] | select(.conclusion == "success") | .headSha' <<<"$runs" 2>/dev/null); do
+  for sha in $(jq -r '.[] | select(.conclusion == "success") | .sha' <<<"$runs" 2>/dev/null); do
     if git -C "$CI_DIR" merge-base --is-ancestor "$sha" "$CI_SHA" 2>/dev/null; then
-      jq -c --arg sha "$sha" '[.[] | select(.conclusion == "success" and .headSha == $sha)] | first' <<<"$runs"
+      jq -c --arg sha "$sha" '[.[] | select(.conclusion == "success" and .sha == $sha)] | first' <<<"$runs"
       return 0
     fi
   done
@@ -427,9 +430,9 @@ reusable_run() {
   local id="$1" w="$2" t="" run="" params="" defaults="" key="" val="" def=""
   t=$(git -C "$CI_DIR" rev-parse -q --verify "$w^{tree}" 2>/dev/null) || { echo "${w:0:12} is not in $CI_DIR"; return 1; }
   [ "$t" = "$(git -C "$CI_DIR" rev-parse "$CI_SHA^{tree}")" ] || { echo "the merge's tree is not the tree of ${w:0:12}"; return 1; }
-  run=$(ci view "$id" databaseId,headSha,status,conclusion,url,jobs 2>/dev/null) \
+  run=$(ci view "$id" 2>/dev/null) \
     || { echo "gh run view could not read it"; return 1; }
-  jq -e --arg w "$w" '.headSha == $w and .conclusion == "success"' <<<"$run" >/dev/null 2>&1 \
+  jq -e --arg w "$w" '.sha == $w and .conclusion == "success"' <<<"$run" >/dev/null 2>&1 \
     || { echo "it is not green for ${w:0:12}"; return 1; }
   params=$(ci run-params "$id") || { echo "$params"; return 1; }
   defaults=$(ci param-defaults "$CI_DIR" "$w") || { echo "$defaults"; return 1; }
@@ -452,7 +455,7 @@ try_reuse() {
     return 1
   fi
   record "$run" "CI not dispatched: the merge's tree is the tree of ${w:0:12}, which run $id passed" \
-    | jq -c --argjson r "$run" --arg sha "$CI_SHA" '.sha = $sha | . + {reused: $r.databaseId, relied_on: {run_id: $r.databaseId, url: $r.url, sha: $r.headSha}}'
+    | jq -c --argjson r "$run" --arg sha "$CI_SHA" '.sha = $sha | . + {reused: $r.id, relied_on: {run_id: $r.id, url: $r.url, sha: $r.sha}}'
 }
 
 # try_skip PATTERN...: when only allowlisted paths changed since the last
@@ -462,7 +465,7 @@ try_skip() {
   [ $# -gt 0 ] || return 1
   green=$(green_ancestor)
   [ -n "$green" ] || return 1
-  base=$(jq -r .headSha <<<"$green")
+  base=$(jq -r .sha <<<"$green")
   changed=$(git -C "$CI_DIR" -c core.quotepath=off diff --name-only --no-renames "$base" "$CI_SHA" 2>/dev/null) || return 1
   while IFS= read -r path; do
     [ -n "$path" ] || continue
@@ -470,10 +473,10 @@ try_skip() {
     n=$((n + 1))
   done <<<"$changed"
   jq -nc --argjson g "$green" --argjson n "$n" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" '
-    {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha, run_id: $g.databaseId, url: $g.url,
+    {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha, run_id: $g.id, url: $g.url,
      conclusion: "success", jobs: [], skipped: true,
-     relied_on: {run_id: $g.databaseId, url: $g.url, sha: $g.headSha},
-     why: "CI not dispatched: only release paths changed (\($n) file\(if $n == 1 then "" else "s" end)) since \($g.headSha[0:12]), which run \($g.databaseId) passed"}'
+     relied_on: {run_id: $g.id, url: $g.url, sha: $g.sha},
+     why: "CI not dispatched: only release paths changed (\($n) file\(if $n == 1 then "" else "s" end)) since \($g.sha[0:12]), which run \($g.id) passed"}'
 }
 
 # no_runner_jobs run-view: the jobs GitHub found no runner for (#258), as a
@@ -505,7 +508,7 @@ runner_retry() {
     fi
     end=$(($(date +%s) + window))
     while :; do
-      rr=$(run_view_json "$id" "databaseId,headSha,status,conclusion,url,jobs") || rr=""
+      rr=$(run_view_json "$id") || rr=""
       if [ -n "$rr" ] && jq -e --argjson a "$att" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then break; fi
       if [ "$(date +%s)" -ge "$end" ]; then rr=""; break; fi
       sleep "$poll"
@@ -545,13 +548,13 @@ run_started() {
 run_taken() {
   run_started "$1" && return 0
   [ -n "$1" ] || return 1
-  ci started "$(jq -r .databaseId <<<"$1")" 2>/dev/null
+  ci started "$(jq -r .id <<<"$1")" 2>/dev/null
 }
 
 # cancel_queued run-json: cancel a run no runner took, so none starts it
 # after the gate has given up on it.
 cancel_queued() {
-  [ "$1" = '{}' ] || [ -z "$1" ] || ci cancel "$(jq -r .databaseId <<<"$1")" >/dev/null 2>&1 || true
+  [ "$1" = '{}' ] || [ -z "$1" ] || ci cancel "$(jq -r .id <<<"$1")" >/dev/null 2>&1 || true
 }
 
 # no_runner why: CI gave no verdict because no runner took the run: the
@@ -627,8 +630,9 @@ cmd_ci() {
       rate_limited_out "$RATE_WHY; $CI_WF was not dispatched on $CI_BRANCH for $CI_SHA"
       return $?
     fi
+    # start returns the run's handle; a resumed gate finds its run instead.
     drc=0
-    ci start "$CI_BRANCH" 2>/dev/null || drc=$?
+    id=$(ci start "$CI_BRANCH" 2>/dev/null) || drc=$?
     if [ "$drc" -ne 0 ]; then
       delete_branch
       # A dispatch the provider refused for the API limit (exit 75) is no
@@ -658,7 +662,12 @@ cmd_ci() {
       record "$seen_run" "$RATE_WHY; no conclusion from $CI_WF for $CI_SHA"
       return 19
     fi
-    run=$(find_run)
+    # A run start handed back counts only for exactly this commit, as
+    # find-run's does.
+    if [ -n "$id" ]; then
+      run=$(ci view "$id" 2>/dev/null || true)
+      jq -e --arg sha "$CI_SHA" '.sha == $sha' <<<"$run" >/dev/null 2>&1 || run=""
+    else run=$(find_run); fi
     # A run listed before and missing now is a failed or short poll, not a
     # run that vanished: keep the last listing (#455).
     if [ -n "$run" ]; then seen_run=$run; else run=$seen_run; fi
@@ -683,10 +692,10 @@ cmd_ci() {
     poll=$((poll + poll / 2))
     [ "$poll" -le $((poll_start * 4)) ] || poll=$((poll_start * 4))
   done
-  id=$(jq -r .databaseId <<<"$run")
+  id=$(jq -r .id <<<"$run")
   # The jobs, and the head SHA once more, from the run itself.
-  view=$(run_view_json "$id" "databaseId,headSha,status,conclusion,url,jobs") || view=$run
-  jq -e --arg sha "$CI_SHA" '.headSha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
+  view=$(run_view_json "$id") || view=$run
+  jq -e --arg sha "$CI_SHA" '.sha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
   conclusion=$(jq -r '.conclusion // ""' <<<"$view")
   # Only a failed or hung suite is red; any other conclusion means CI never
   # judged the commit, which is not the ticket's fault.
@@ -760,12 +769,13 @@ cmd_infra_failure() {
     case "$1" in
       --repo) [ $# -ge 2 ] || usage; CI_REPO=$2; shift 2 ;;
       --run-id) [ $# -ge 2 ] || usage; id=$2; shift 2 ;;
+      --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
       *) usage ;;
     esac
   done
   [ -n "$CI_REPO" ] && [ -n "$id" ] || usage
   local view=""
-  view=$(ci view "$id" jobs) || die "could not read run $id's jobs (gh run view)"
+  view=$(ci view "$id") || die "could not read run $id's jobs (gh run view)"
   infra_failure "$view"
 }
 
@@ -786,9 +796,9 @@ BASE_RUNNER= BASE_RUNNER_VIEW=
 base_runner_retry() {
   local brun="$1" window="$2" bid="" view="" rr="" att=1 end=0 wait="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
   BASE_RUNNER= BASE_RUNNER_VIEW=
-  bid=$(jq -r '.databaseId // empty' <<<"$brun")
+  bid=$(jq -r '.id // empty' <<<"$brun")
   [ -n "$bid" ] || return 0
-  view=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || return 0
+  view=$(run_view_json "$bid") || return 0
   jq -e '(.conclusion // "") | IN("failure", "timed_out", "cancelled")' <<<"$view" >/dev/null 2>&1 || return 0
   no_runner_jobs "$view" >/dev/null || return 0
   BASE_RUNNER=unjudged
@@ -798,7 +808,7 @@ base_runner_retry() {
   ci rerun-failed "$bid" >/dev/null 2>&1 || return 0
   end=$(($(date +%s) + window))
   while :; do
-    rr=$(run_view_json "$bid" "databaseId,status,conclusion,url,jobs") || rr=""
+    rr=$(run_view_json "$bid") || rr=""
     if [ -n "$rr" ] && jq -e --argjson a "$att" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then break; fi
     if [ "$(date +%s)" -ge "$end" ]; then return 0; fi
     sleep "$poll"
@@ -816,31 +826,32 @@ base_runner_retry() {
 # passes the rerun it already has: no second rerun, and no base run when it
 # passed.
 base_check() {
-  local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" btests='null' bbranch="$CI_BRANCH-base"
+  local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" bid="" btests='null' bbranch="$CI_BRANCH-base"
   local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
     [ "$rconc" != success ] || bdone=1
   else
-    att0=$(ci view "$id" databaseId 2>/dev/null | jq -r '.attempt // empty') || att0=1
+    att0=$(ci view "$id" 2>/dev/null | jq -r '.attempt // empty') || att0=1
     case "$att0" in '' | *[!0-9]*) att0=1 ;; esac
     ci rerun-failed "$id" >/dev/null 2>&1 || rdone=1
   fi
   if [ "$bdone" -ne 0 ]; then :
   elif ! git -C "$CI_DIR" push -q "$CI_REMOTE" "$CI_BASE:refs/heads/$bbranch" >/dev/null 2>&1; then bdone=1
-  elif ! ci start "$bbranch" >/dev/null 2>&1; then bdone=1
+  elif ! bid=$(ci start "$bbranch" 2>/dev/null) || [ -z "$bid" ]; then bdone=1
   fi
   end=$(($(date +%s) + window))
   while :; do
     if [ "$rdone" -eq 0 ]; then
-      rr=$(run_view_json "$id" "databaseId,status,conclusion,url,jobs") || rr=""
+      rr=$(run_view_json "$id") || rr=""
       if [ -n "$rr" ] && jq -e --argjson a "$att0" '(.attempt // 0) > $a and .status == "completed"' <<<"$rr" >/dev/null 2>&1; then
         rdone=2 rconc=$(jq -r '.conclusion // ""' <<<"$rr")
       fi
     fi
     if [ "$bdone" -eq 0 ]; then
-      brun=$(find_run_on "$bbranch" "$CI_BASE")
+      brun=$(ci view "$bid" 2>/dev/null || true)
+      jq -e --arg sha "$CI_BASE" '.sha == $sha' <<<"$brun" >/dev/null 2>&1 || brun=""
       if [ -n "$brun" ] && [ "$(jq -r .status <<<"$brun")" = completed ]; then
         bdone=2 bconc=$(jq -r '.conclusion // ""' <<<"$brun")
       fi
@@ -866,9 +877,9 @@ base_check() {
   [ -n "$brun" ] || brun='{}'
   case "$bconc" in
     failure | timed_out)
-      btests=$(failed_tests "$(jq -r .databaseId <<<"$brun")" 50)
+      btests=$(failed_tests "$(jq -r .id <<<"$brun")" 50)
       # A test named in the log is a real failure, never marked flaky (#458).
-      bsteps=$(failed_step_summary "$(jq -r .databaseId <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
+      bsteps=$(failed_step_summary "$(jq -r .id <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
@@ -883,7 +894,7 @@ base_check() {
        else "unchecked" end) as $v
     | . + {base_check: {verdict: $v,
             rerun: {attempt: (if $rc == "" then null else $ra end), conclusion: (if $rc == "" then null else $rc end)},
-            base: ({sha: $bsha, branch: $bb, run_id: ($b.databaseId // null), url: ($b.url // null),
+            base: ({sha: $bsha, branch: $bb, run_id: ($b.id // null), url: ($b.url // null),
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
                    + $bs
                    + (if $bu then {unjudged: "no runner: its jobs were not acquired by Runner, even on a rerun"} else {} end))}}
@@ -904,6 +915,7 @@ cmd_find() {
       --workflow) [ $# -ge 2 ] || usage; CI_WF=$2; shift 2 ;;
       --branch) [ $# -ge 2 ] || usage; CI_BRANCH=$2; shift 2 ;;
       --sha) [ $# -ge 2 ] || usage; CI_SHA=$2; shift 2 ;;
+      --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -1024,6 +1036,7 @@ cmd_failed_tests() {
       --repo) [ $# -ge 2 ] || usage; CI_REPO=$2; shift 2 ;;
       --run-id) [ $# -ge 2 ] || usage; id=$2; shift 2 ;;
       --max) [ $# -ge 2 ] || usage; max=$2; shift 2 ;;
+      --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -1129,6 +1142,7 @@ cmd_minutes() {
       --repo) [ $# -ge 2 ] || usage; repo=$2; shift 2 ;;
       --workflow) [ $# -ge 2 ] || usage; wf=$2; shift 2 ;;
       --limit) [ $# -ge 2 ] || usage; limit=$2; shift 2 ;;
+      --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -1137,8 +1151,8 @@ cmd_minutes() {
     || die "could not list the runs of $wf on $repo"
   jq -c '
     def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    [.[] | select(.status == "completed" and .createdAt and .updatedAt)
-         | (.updatedAt | secs) - (.createdAt | secs)] as $d
+    [.[] | select(.status == "completed" and .created_at and .updated_at)
+         | (.updated_at | secs) - (.created_at | secs)] as $d
     | {runs: ($d | length),
        minutes: (if ($d | length) == 0 then null else (($d | add) / ($d | length) / 60 * 10 | ceil) / 10 end),
        slowest: (if ($d | length) == 0 then null else (($d | max) / 60 * 10 | ceil) / 10 end)}' <<<"$runs"

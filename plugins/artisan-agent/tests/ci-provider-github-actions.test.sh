@@ -1,7 +1,7 @@
 # The GitHub Actions adapter behind scripts/ci-provider.sh (#539) passes the
 # provider contract (ci-provider-contract.sh) against the fake gh, and the
 # dispatcher picks the provider from ci_gate.provider, github-actions when a
-# project names none.
+# project names none, and errors out when it can't read the config.
 
 CONTRACT_PROVIDER=github-actions
 
@@ -19,7 +19,7 @@ fixture_setup() {
   CONTRACT_SHA=$(git -C "$p" rev-parse HEAD)
   export FAKE_GH_REMOTE="$origin"
   PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
-  export PATH
+  export PATH ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=5
   CONTRACT_ARGS=(--provider github-actions --repo local/sample --workflow ci.yml)
   printf '%s\t\t%s\n' "bash 5.2" "not ok 1 contract test fails" >"$FAKE_GH_DIR/ci-log-failed"
 }
@@ -47,6 +47,44 @@ fixture_log_text() { echo "not ok 1 contract test fails"; }
 # shellcheck source=ci-provider-contract.sh
 source "$TESTS_DIR/ci-provider-contract.sh"
 
+# --------------------------------------------------- the GitHub adapter's start
+
+test_ci_provider_github_start_fails_when_no_new_run_is_listed_after_dispatch() {
+  fixture_setup
+  fixture_outcome green
+  echo 0 >"$FAKE_GH_DIR/ci-list-blank-after"
+  local rc=0 out="" err=""
+  err=$(ARTISAN_CI_START_FIND_SECONDS=1 "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>&1 >/dev/null) || rc=$?
+  out=$(ARTISAN_CI_START_FIND_SECONDS=1 "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>/dev/null) || true
+  assert_eq 1 "$rc"
+  assert_eq "" "$out" "no handle"
+  assert_contains "$err" "listed no new run"
+}
+
+test_ci_provider_github_start_dispatches_nothing_when_it_cannot_list_the_refs_runs_first() {
+  fixture_setup
+  contract_start green >/dev/null
+  # A gh whose run list fails: start can't tell the old run from a new one.
+  local wrap="$TEST_TMPDIR/gh-list-fails"
+  mkdir -p "$wrap"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "run list" ] || exit 1\nexec "%s" "$@"\n' "$TESTS_DIR/fixtures/fake-gh/gh" >"$wrap/gh"
+  chmod +x "$wrap/gh"
+  local rc=0 out=""
+  out=$(PATH="$wrap:$PATH" "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>/dev/null) || rc=$?
+  assert_eq 1 "$rc"
+  assert_eq "" "$out" "no handle, least of all the old run's"
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/run-*.json | wc -l | tr -d ' ')" "no second dispatch"
+}
+
+test_ci_provider_github_start_skips_a_run_already_on_the_ref() {
+  fixture_setup
+  local a="" b=""
+  a=$(contract_start green)
+  b=$(contract_start red)
+  assert_eq failure "$(cp_ view "$b" | jq -r .conclusion)"
+  assert_eq success "$(cp_ view "$a" | jq -r .conclusion)"
+}
+
 # --------------------------------------------------- choosing the provider
 
 cp_project() { # config.yml body
@@ -64,6 +102,30 @@ test_ci_provider_a_project_with_a_workflow_and_no_provider_is_github_actions() {
 test_ci_provider_reads_ci_gate_provider_from_the_config() {
   cp_project $'ci_gate:\n  workflow: ci.yml\n  provider: github-actions\n'
   assert_eq github-actions "$(cd "$P" && "$PLUGIN_ROOT/scripts/ci-provider.sh" provider)"
+}
+
+test_ci_provider_a_project_with_no_config_file_is_github_actions() {
+  P="$TEST_TMPDIR/project"
+  mkdir -p "$P"
+  git -C "$P" init -q -b main
+  assert_eq github-actions "$(cd "$P" && "$PLUGIN_ROOT/scripts/ci-provider.sh" provider)"
+}
+
+test_ci_provider_a_config_it_cannot_read_is_an_error_not_github_actions() {
+  cp_project $'ci_gate: [unclosed\n'
+  local rc=0 out="" err=""
+  err=$(cd "$P" && "$PLUGIN_ROOT/scripts/ci-provider.sh" provider 2>&1 >/dev/null) || rc=$?
+  out=$(cd "$P" && "$PLUGIN_ROOT/scripts/ci-provider.sh" provider 2>/dev/null) || true
+  assert_eq 2 "$rc"
+  assert_eq "" "$out" "no provider printed"
+  assert_contains "$err" "could not read the project's config"
+}
+
+test_ci_provider_an_operation_with_an_unreadable_config_fails_before_reaching_ci() {
+  cp_project $'ci_gate: [unclosed\n'
+  local rc=0
+  (cd "$P" && "$PLUGIN_ROOT/scripts/ci-provider.sh" --repo a/b --workflow ci.yml capabilities >/dev/null 2>&1) || rc=$?
+  assert_eq 2 "$rc"
 }
 
 test_ci_provider_a_provider_with_no_adapter_fails_naming_it() {

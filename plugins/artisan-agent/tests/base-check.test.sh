@@ -354,7 +354,7 @@ resumed_gate() { # conclusion of attempt 2
       updatedAt: "2026-11-14T10:05:00Z", jobs: [{name: "bash 5.2", status: "completed", conclusion: $c}]}' \
     >"$FAKE_GH_DIR/run-9001.json"
   RESUMED_STATUS=0
-  RESUMED=$("$MG" ci --repo local/sample --workflow ci.yml --branch ci/r1-x --sha "$sha" --dir "$PROJECT" \
+  RESUMED=$("$MG" ci --provider github-actions --repo local/sample --workflow ci.yml --branch ci/r1-x --sha "$sha" --dir "$PROJECT" \
     --timeout-minutes 1 --resume --base "$sha" 2>/dev/null) || RESUMED_STATUS=$?
 }
 
