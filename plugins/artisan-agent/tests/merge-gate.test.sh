@@ -70,6 +70,20 @@ test_mg_a_green_ci_run_for_the_merge_commit_records_the_merge_and_no_suite_runs_
   assert_eq null "$(state_get '.ci_gate')" "no gate left in progress"
 }
 
+test_mg_auto_follows_the_runs_project_when_a_merge_is_called_from_outside_it() {
+  setup_ci
+  unset ARTISAN_MERGE_GATE
+  rm "$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  verified_ticket
+  cd "$TEST_TMPDIR"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq ci "$(state_get '.tickets["1"].suite.mode')"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran on this machine"
+}
+
 # A red CI run whose failed jobs' log is the canned Playwright and run.sh
 # output in fixtures/ci-logs (gh run view --log-failed). Red because of the
 # ticket's hello.txt, so the base (#195) stays green and the rerun red.
@@ -681,18 +695,40 @@ test_mg_cutting_off_a_ci_gate_waits_on_the_same_run_with_no_new_dispatch() {
 
 # ---- merge-gate.sh on its own
 
-test_mg_the_machine_chooses_the_mode_auto_by_os_and_host_json_overrides() {
+test_mg_auto_is_ci_with_a_recorded_gate_workflow_and_local_without_on_every_os() {
+  unset ARTISAN_MERGE_GATE
+  export ARTISAN_HOME="$TEST_TMPDIR/home"
+  git init -q "$TEST_TMPDIR/p" && mkdir -p "$TEST_TMPDIR/p/.artisan-agent" && cd "$TEST_TMPDIR/p"
+  local os=
+  for os in linux macos; do
+    rm -f .artisan-agent/config.yml
+    assert_eq local "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, no project config"
+    printf 'ci_gate:\n  workflow:\n' >.artisan-agent/config.yml
+    assert_eq local "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, no gate workflow"
+    printf 'ci_gate:\n  workflow: ci.yml\n' >.artisan-agent/config.yml
+    assert_eq ci "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, a gate workflow"
+    assert_eq "auto default" "$(ARTISAN_HOST_OS=$os "$MG" show | jq -r '"\(.setting) \(.source)"')"
+  done
+}
+
+test_mg_a_machine_pin_and_a_project_setting_beat_auto_the_project_first() {
   unset ARTISAN_MERGE_GATE
   export ARTISAN_HOME="$TEST_TMPDIR/home"
   mkdir -p "$ARTISAN_HOME"
-  assert_eq ci "$(ARTISAN_HOST_OS=linux "$MG" mode)" "auto on Linux"
-  assert_eq local "$(ARTISAN_HOST_OS=macos "$MG" mode)" "auto on macOS"
+  git init -q "$TEST_TMPDIR/p" && mkdir -p "$TEST_TMPDIR/p/.artisan-agent" && cd "$TEST_TMPDIR/p"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >.artisan-agent/config.yml
   echo '{"merge_gate": "local"}' >"$ARTISAN_HOME/host.json"
-  assert_eq local "$(ARTISAN_HOST_OS=linux "$MG" mode)" "a Linux laptop set to local"
-  assert_eq "$ARTISAN_HOME/host.json" "$(ARTISAN_HOST_OS=linux "$MG" show | jq -r .source)"
+  assert_eq local "$("$MG" mode)" "pinned local beats a gate workflow"
+  assert_eq "$ARTISAN_HOME/host.json" "$("$MG" show | jq -r .source)"
+  echo '{"merge_gate": "auto"}' >"$ARTISAN_HOME/host.json"
+  assert_eq ci "$("$MG" mode)" "pinned auto still follows the project"
+  rm .artisan-agent/config.yml
   echo '{"merge_gate": "ci"}' >"$ARTISAN_HOME/host.json"
-  assert_eq ci "$(ARTISAN_HOST_OS=macos "$MG" mode)"
+  assert_eq ci "$("$MG" mode)" "pinned ci with no gate workflow"
+  printf 'merge_gate: local\nci_gate:\n  workflow: ci.yml\n' >.artisan-agent/config.yml
+  assert_eq local "$("$MG" mode)" "the project beats the pin"
   echo '{"merge_gate": "cloud"}' >"$ARTISAN_HOME/host.json"
+  rm .artisan-agent/config.yml
   assert_status 1 "$MG" mode
   assert_eq local "$(ARTISAN_MERGE_GATE=local "$MG" mode)" "the environment wins, for tests and trials"
 }

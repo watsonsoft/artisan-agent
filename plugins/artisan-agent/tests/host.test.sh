@@ -305,7 +305,7 @@ test_machine_setup_records_the_merge_gate_and_it_does_not_make_a_host_or_a_legac
   fake_host linux
   unset ARTISAN_MERGE_GATE
   local M="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" L="$PLUGIN_ROOT/scripts/login-check.sh"
-  assert_eq ci "$("$M" merge-gate | jq -r .mode)" "auto on Linux, with no host.json"
+  assert_eq "local auto" "$("$M" merge-gate | jq -r '"\(.mode) \(.setting)"')" "auto with no gate workflow, with no host.json"
   assert_contains "$("$M" merge-gate local)" "changed: merge_gate is local"
   assert_contains "$("$M" merge-gate local)" "unchanged:"
   assert_eq local "$("$PLUGIN_ROOT/scripts/merge-gate.sh" mode)" "a Linux laptop gating locally"

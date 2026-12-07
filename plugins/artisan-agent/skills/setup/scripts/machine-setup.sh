@@ -8,8 +8,10 @@
 #   machine-setup.sh merge-gate [auto|local|ci]
 #                                   this machine's merge gate (#139), in host.json in the individual
 #                                   home: with no argument, print it as merge-gate.sh resolves it; with
-#                                   one, record it (other keys kept). auto (the default) is local on
-#                                   macOS and ci on Linux: where the full suite runs after each merge
+#                                   one, record it (other keys kept): where the full suite runs after
+#                                   each merge. auto (the default) is ci in a project that records a
+#                                   gate workflow and local in one that records none; local or ci
+#                                   pins it, unless the project's own merge_gate says otherwise
 #   machine-setup.sh merge-batch [on|off]
 #                                   whether ready tickets merge as one batch (#167, #180), merge_batch
 #                                   in host.json beside merge_gate: with no argument, print the

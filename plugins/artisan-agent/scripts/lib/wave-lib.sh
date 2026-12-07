@@ -52,6 +52,11 @@ open_run() { # run-dir
   WT_ROOT="$(dirname "$MAIN")/$(basename "$MAIN")-wt"
 }
 
+# run_gate_mode: local or ci, the merge gate of the run's project. Asked from
+# its main checkout: auto reads that project's config (#544), so a call made
+# from elsewhere must not answer for wherever it stands.
+run_gate_mode() { (cd "$MAIN" && "$SCRIPT_DIR/merge-gate.sh" mode); }
+
 get() { jq -r "$@" "$FILE"; }
 # fields name... -- filter [jq args...]: several values in one read (state_fields).
 fields() { state_fields "$FILE" "$@"; }

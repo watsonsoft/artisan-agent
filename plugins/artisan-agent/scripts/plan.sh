@@ -706,17 +706,17 @@ cmd_render() {
           if .source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"
           elif (.source | endswith("/config.yml")) then "the project config (`merge_gate: \(.setting)` in `.artisan-agent/config.yml`)"
           elif (.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \(.setting)`)"
-          else "the default (`auto`: local on macOS, CI on Linux)" end).",
+          else "the default (`auto`: CI with a recorded gate workflow, else local)" end).",
         "" end ),
       ( ($p.local_gate_skipped_checks // []) | if length == 0 then empty else
         ( .[] | "**The merge gate runs locally, and this machine can'"'"'t run `\(.command)` (`needs: \(.needs | join(", "))`).** If the suite command includes it, the gate runs it here anyway. If not, only a worker'"'"'s CI run on its branch covers it, so a break a merge causes reaches the slice gate. The mode comes from \(
           if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"
           elif ($p.merge_gate_mode.source | endswith("/config.yml")) then "the project config (`merge_gate: \($p.merge_gate_mode.setting)` in `.artisan-agent/config.yml`)"
           elif ($p.merge_gate_mode.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \($p.merge_gate_mode.setting)`)"
-          else "the default (`auto`: local on macOS, CI on Linux)" end). \(
-          if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "Set `ARTISAN_MERGE_GATE=ci` to run it on CI."
-          elif ($p.merge_gate_mode.source | endswith("/config.yml")) or ($p.merge_gate_mode.source | endswith("host.json")) then "Set `merge_gate: ci` there to run it on CI."
-          else "Set `merge_gate: ci` in `.artisan-agent/config.yml` or this machine'"'"'s host.json to run it on CI." end) A warning only: it does not block approval.",
+          else "the default (`auto`: CI with a recorded gate workflow, else local)" end). \(
+          if $p.merge_gate_mode.setting == "auto" then "Record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`) to run it on CI."
+          elif $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "Set `ARTISAN_MERGE_GATE=ci` to run it on CI."
+          else "Set `merge_gate: ci` there to run it on CI." end) A warning only: it does not block approval.",
           "" ) end ),
       ( $p.merge_gate // null | if . == null or .mode != "ci" then empty else
         "### Merge gate: on CI",

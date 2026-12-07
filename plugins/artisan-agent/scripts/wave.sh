@@ -292,7 +292,7 @@ orchestrator_config() {
 orchestrator_max_turns() {
   local cfg="" mode="" ci=0
   cfg=$(orchestrator_config) || exit 1
-  mode=$("$SCRIPT_DIR/merge-gate.sh" mode 2>/dev/null) || mode=local
+  mode=$(run_gate_mode 2>/dev/null) || mode=local
   [ "$mode" != ci ] || ci=1
   get --argjson c "$cfg" --argjson ci "$ci" "$CONFIG_JQ_DEFS"'
     ([.plan.scope[] as $t | .tickets[$t].status // "queued"
@@ -311,7 +311,7 @@ gate_allowance_seconds() {
   local merges="" mins="" src="default" wf="" repo="" m=""
   merges=$(get '[.tickets[]? | select(.status == "queued" or .status == "in_flight" or .status == "returned")] | length')
   mins=$DEFAULT_GATE_MINUTES
-  if [ "$("$SCRIPT_DIR/merge-gate.sh" mode 2>/dev/null)" = ci ]; then
+  if [ "$(run_gate_mode 2>/dev/null)" = ci ]; then
     wf=$(get '.plan.config.ci_gate.workflow // empty')
     repo=$(get -r '.repo // empty')
     if [ -n "$wf" ] && [ -n "$repo" ] \
@@ -1725,7 +1725,7 @@ merge_one() {
 # verdict undoes it and parks the run (19) (finish_gate).
 finish_merge() {
   local t="$1" n="$2" wt="$3" pre="$4" wait="$5" mode= sha= k= key= ci='{}'
-  mode=$("$SCRIPT_DIR/merge-gate.sh" mode) || {
+  mode=$(run_gate_mode) || {
     git -C "$wt" reset -q --hard "$pre"
     die "could not tell this machine's merge gate mode (merge-gate.sh show); #$t not merged"
   }
@@ -2115,7 +2115,7 @@ batch_gate() {
   sha=$(get --argjson p "$p" '.merge_batch.commits[$p - 1]')
   tickets=$(get -c --argjson p "$p" '.merge_batch.order[:$p]')
   git -C "$wt" reset -q --hard "$sha"
-  mode=$("$SCRIPT_DIR/merge-gate.sh" mode) || {
+  mode=$(run_gate_mode) || {
     git -C "$wt" reset -q --hard "$pre"
     die "could not tell this machine's merge gate mode (merge-gate.sh show); merge batch $id not gated"
   }
