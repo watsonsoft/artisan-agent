@@ -30,14 +30,16 @@ ga_dispatched() {
 # first new one, polling every ARTISAN_CI_START_POLL_SECONDS (default 3) for
 # up to ARTISAN_CI_START_FIND_SECONDS (default 90). gh's error goes to
 # stderr; exit 75 when GitHub refused it for the API limit, 1 when the
-# dispatch failed or no new run was listed in time.
+# runs could not be listed first (nothing dispatched), the dispatch failed
+# or no new run was listed in time.
 op_start() {
   local ref="$1" kv="" err="" before="" id="" end=0
   shift
   local -a f=()
   for kv in "$@"; do f+=(-f "$kv"); done
-  before=$(ga_dispatched "$ref" | jq '[.[].databaseId] | max // 0' 2>/dev/null) || before=0
-  [ -n "$before" ] || before=0
+  # Without the list before, an older run would pass for the new one.
+  before=$(ga_dispatched "$ref" | jq -e '[.[].databaseId] | max // 0' 2>/dev/null) \
+    || { echo "could not list the dispatched runs of $CI_WF on $ref, so nothing was dispatched" >&2; return 1; }
   if ! err=$(gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$ref" ${f[@]+"${f[@]}"} 2>&1 >/dev/null); then
     printf '%s\n' "$err" >&2
     if printf '%s' "$err" | grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests'; then return 75; fi

@@ -61,6 +61,21 @@ test_ci_provider_github_start_fails_when_no_new_run_is_listed_after_dispatch() {
   assert_contains "$err" "listed no new run"
 }
 
+test_ci_provider_github_start_dispatches_nothing_when_it_cannot_list_the_refs_runs_first() {
+  fixture_setup
+  contract_start green >/dev/null
+  # A gh whose run list fails: start can't tell the old run from a new one.
+  local wrap="$TEST_TMPDIR/gh-list-fails"
+  mkdir -p "$wrap"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "run list" ] || exit 1\nexec "%s" "$@"\n' "$TESTS_DIR/fixtures/fake-gh/gh" >"$wrap/gh"
+  chmod +x "$wrap/gh"
+  local rc=0 out=""
+  out=$(PATH="$wrap:$PATH" "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>/dev/null) || rc=$?
+  assert_eq 1 "$rc"
+  assert_eq "" "$out" "no handle, least of all the old run's"
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/run-*.json | wc -l | tr -d ' ')" "no second dispatch"
+}
+
 test_ci_provider_github_start_skips_a_run_already_on_the_ref() {
   fixture_setup
   local a="" b=""
