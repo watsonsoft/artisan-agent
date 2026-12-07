@@ -352,7 +352,7 @@ test_team_repo_must_be_owner_name() {
   assert_eq 1 "$rc"
   answers '{"team_repo":"acme/guardrails"}'
   "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null
-  assert_contains "$(cat "$wt/.artisan-agent/config.yml")" "team_guardrails_repo: acme/guardrails"
+  assert_contains "$(cat "$wt/.artisan-agent/config.yml")" "agent_standards_repo: acme/guardrails"
 }
 
 test_prove_check_proves_a_real_check_in_a_throwaway_worktree() {

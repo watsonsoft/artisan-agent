@@ -6,7 +6,7 @@ A guardrail holds at one of three levels, each with one home. Skills read them a
 |---|---|---|---|
 | Product | the repo: checks, `CODING_STANDARDS.md`, `PRODUCT_STANDARDS.md`, glossary, ADRs, `.artisan-agent/config.yml`, `.artisan-agent/guardrails.jsonl` | PR | the repo's `main` |
 | Individual | the Artisan's individual home (`~/.claude/artisan-agent/`, or `ARTISAN_HOME`), its own git repo, `guardrails.jsonl` | a commit straight to its `main`, optionally pushed to a private remote | the home's committed `HEAD` (uncommitted edits are ignored and reported) |
-| Team | a separate repo named by `team_guardrails_repo` in config, `guardrails.jsonl` | PR | that repo's `main`, no pin |
+| Team | a separate repo named by `agent_standards_repo` in config (`team_guardrails_repo` is an alias), `guardrails.jsonl` | PR | that repo's `main`, no pin |
 
 ## The ledger
 

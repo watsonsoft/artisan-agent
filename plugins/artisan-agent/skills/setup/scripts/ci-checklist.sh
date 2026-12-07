@@ -139,14 +139,10 @@ EOF2
   filter=0
   has "$wf" '(paths-ignore:|^[[:space:]]+paths:)' && filter=1
   skip=0
+  # The effective list: the project's own, else its Agent standards repo's.
   if [ -f "$config" ]; then
-    awk '/^merge_gate_skip_paths:/ {
-           v=$0; sub(/^merge_gate_skip_paths:[[:space:]]*/, "", v)
-           if (v ~ /^\[[^]]/) {found=1; exit}
-           on=1; next }
-         on && /^[[:space:]]*-[[:space:]]/ {found=1; exit}
-         on && /^[^[:space:]-]/ {exit}
-         END {exit found ? 0 : 1}' "$config" && skip=1
+    n=$("$(cd "$(dirname "$0")" && pwd)/../../../scripts/config.sh" get merge_gate_skip_paths --file "$config" | jq length 2>/dev/null) || n=0
+    [ "${n:-0}" -gt 0 ] && skip=1
   fi
   if [ $filter = 1 ] && [ $skip = 1 ]; then
     add "Docs-only changes run nothing" present "a workflow path filter and merge_gate_skip_paths are both set" docs-only
