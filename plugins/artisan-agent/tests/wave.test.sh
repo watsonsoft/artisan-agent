@@ -1116,6 +1116,13 @@ test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
   "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60 >"$TEST_TMPDIR/wait.out" &
   local waiter=$!
   wait_for "$RUN_DIR/waiter.pid" 10
+  # The injected write takes no lock, so wait out the orchestrator's own writes:
+  # after the dispatch it writes nothing until the worker ends.
+  local n=0
+  until jq -e 'any(.events[]; .event == "dispatch")' "$RUN_DIR/state.json" >/dev/null 2>&1; do
+    sleep 1; n=$((n + 1)); [ "$n" -lt 15 ] || fail "ticket 1 was never dispatched"
+  done
+  sleep 1
   jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-red", ticket: "1",
       tests: "merge-gate: test_a_red_one", next: "queued for attempt 2 with the failing tests in its notes"}]' \
     "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
