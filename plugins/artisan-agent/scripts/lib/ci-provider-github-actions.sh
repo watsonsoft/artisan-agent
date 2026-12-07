@@ -1,8 +1,9 @@
 # The GitHub Actions adapter for ci-provider.sh (ADR 0007, #539). Sourced by
 # the dispatcher, which sets CI_REPO (owner/name) and CI_WF (the workflow
 # file) and calls op_<operation> with the operation's arguments. Every gh call
-# the merge gate makes lives here: annotations, step names, inputs read from
-# the run name, the attempt counter and the ci/* branch lookup stay inside.
+# the merge gate and a worker's CI run make lives here: annotations, step
+# names, inputs read from the run name, the attempt counter, the ci/* branch
+# lookup, branch pushes and the github.com remote URL stay inside.
 # shellcheck shell=bash
 
 op_capabilities() {
@@ -74,11 +75,14 @@ ga_attempt() {
   printf '%s\n' "$a"
 }
 
-# view run-id: the run (id, sha, status, conclusion, url, jobs) with
-# `attempt`, which grows on each rerun.
+# view run-id [--no-attempt]: the run (id, sha, status, conclusion, url,
+# created_at, updated_at, jobs) with `attempt`, which grows on each rerun.
+# --no-attempt leaves it out and spares its API call, so a caller that doesn't
+# count reruns can't fail on it.
 op_view() {
   local v="" a=""
-  v=$(gh run view "$1" -R "$CI_REPO" --json databaseId,headSha,status,conclusion,url,jobs 2>/dev/null) || return 1
+  v=$(gh run view "$1" -R "$CI_REPO" --json databaseId,headSha,status,conclusion,url,jobs,createdAt,updatedAt 2>/dev/null) || return 1
+  if [ "${2:-}" = --no-attempt ]; then ga_run <<<"$v"; return; fi
   a=$(ga_attempt "$1") || return 1
   ga_run <<<"$v" | jq -c --argjson a "$a" '. + {attempt: $a}'
 }
@@ -135,6 +139,35 @@ op_list_runs() {
   runs=$(gh run list -R "$CI_REPO" --workflow "$CI_WF" --limit "$limit" \
     --json databaseId,headSha,status,conclusion,url,createdAt,updatedAt 2>/dev/null) || return 1
   jq -c "map($GA_RUN)" <<<"$runs"
+}
+
+# push-branch dir remote sha branch [--force]: sha, from the checkout dir, as
+# branch on remote.
+op_push_branch() {
+  local -a force=()
+  [ "${5:-}" != --force ] || force=(--force)
+  git -C "$1" push -q ${force[@]+"${force[@]}"} "$2" "$3:refs/heads/$4" >/dev/null 2>&1
+}
+
+# delete-branch dir remote branch: fails when it could not be deleted.
+op_delete_branch() { git -C "$1" push -q "$2" --delete "$3" >/dev/null 2>&1; }
+
+# repo-id dir remote: the repo the checkout's remote names, owner/name from its
+# github.com URL.
+op_repo_id() {
+  local url=""
+  url=$(git -C "$1" remote get-url "$2" 2>/dev/null) || return 1
+  printf '%s\n' "$url" | sed -E 's#.*github.com[:/]##; s#\.git$##'
+}
+
+# manual-start-check file: whether the workflow file can be started by hand (a
+# workflow_dispatch trigger). Fails, with why on stdout, when it can't.
+op_manual_start_check() {
+  [ -f "$1" ] || { echo "no gate workflow at $1"; return 1; }
+  # A trigger key or a list entry, never a comment.
+  if sed 's/#.*//' "$1" | grep -Eq '(^|[^A-Za-z0-9_-])workflow_dispatch([^A-Za-z0-9_-]|$)'; then return 0; fi
+  echo "the gate workflow $1 has no workflow_dispatch trigger, so the merge gate cannot start it; add workflow_dispatch to its on: triggers"
+  return 1
 }
 
 # run-params run-id: the parameters a dispatched run of CI_WF ran with, as a

@@ -29,8 +29,9 @@
 #   find-run REF SHA           the newest run on REF for exactly SHA, for a
 #                              gate resumed after its start; empty while none
 #                              is listed
-#   view ID                    the run, with jobs and `attempt` (grows on
-#                              each rerun)
+#   view ID [--no-attempt]     the run, with jobs, created_at, updated_at and
+#                              `attempt` (grows on each rerun) unless
+#                              --no-attempt
 #   started ID                 0 when a runner has taken the run
 #   cancel ID                  stop a run that has not finished
 #   failed-jobs ID             "<job id>\t<name>" per failed job
@@ -43,6 +44,15 @@
 #   param-defaults DIR SHA     the workflow's declared parameters at SHA in
 #                              the checkout DIR, {source, defaults: {name:
 #                              default}}
+#   push-branch DIR REMOTE SHA BRANCH [--force]
+#                              put SHA, from the checkout DIR, on REMOTE as
+#                              BRANCH
+#   delete-branch DIR REMOTE BRANCH
+#                              delete BRANCH on REMOTE
+#   repo-id DIR REMOTE         the repo identity REMOTE names, as --repo takes
+#                              it
+#   manual-start-check FILE    0 when the workflow definition FILE can be
+#                              started by hand; 1, with why on stdout, when not
 #   capabilities               {provider, rerun_failed, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #

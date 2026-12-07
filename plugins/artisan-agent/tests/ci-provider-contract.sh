@@ -7,7 +7,13 @@
 #   fixture_setup            a fresh provider and a git remote with a branch
 #                            CONTRACT_REF at commit CONTRACT_SHA; exports what
 #                            the dispatcher needs and sets CONTRACT_ARGS (the
-#                            dispatcher's --provider/--repo/--workflow args)
+#                            dispatcher's --provider/--repo/--workflow args),
+#                            CONTRACT_DIR (a checkout holding CONTRACT_SHA)
+#                            and CONTRACT_REMOTE (its remote, by name)
+#   fixture_repo_url         points CONTRACT_REMOTE at a URL of the provider's
+#                            and prints the repo identity it names
+#   fixture_workflow KIND    writes a workflow definition and prints its path:
+#                            startable (can be started by hand) or not
 #   fixture_outcome O        the next started run concludes O: green, red,
 #                            or never (it stays running)
 #   fixture_params K...      the provider shows the named parameters of a run
@@ -88,6 +94,13 @@ test_contract_view_reads_a_green_run_as_completed_success() {
   assert_eq "$CONTRACT_SHA" "$(jq -r .sha <<<"$v")"
 }
 
+test_contract_view_without_the_attempt_still_reads_the_run() {
+  fixture_setup
+  local id=""
+  id=$(contract_start green)
+  assert_eq success "$(cp_ view "$id" --no-attempt | jq -r .conclusion)"
+}
+
 test_contract_view_reads_a_red_run_as_completed_failure() {
   fixture_setup
   local id=""
@@ -146,6 +159,45 @@ test_contract_run_params_reads_the_parameters_a_run_was_started_with() {
   local id=""
   id=$(contract_start green macos=false )
   assert_eq false "$(cp_ run-params "$id" | jq -r .macos)"
+}
+
+contract_tip() { git -C "$CONTRACT_DIR" ls-remote "$CONTRACT_REMOTE" "refs/heads/$1" | cut -f1; }
+
+test_contract_push_branch_puts_the_commit_on_the_remote_and_delete_branch_removes_it() {
+  fixture_setup
+  assert_status 0 cp_ push-branch "$CONTRACT_DIR" "$CONTRACT_REMOTE" "$CONTRACT_SHA" ci/pushed
+  assert_eq "$CONTRACT_SHA" "$(contract_tip ci/pushed)"
+  assert_status 0 cp_ delete-branch "$CONTRACT_DIR" "$CONTRACT_REMOTE" ci/pushed
+  assert_eq "" "$(contract_tip ci/pushed)"
+  assert_status 1 cp_ delete-branch "$CONTRACT_DIR" "$CONTRACT_REMOTE" ci/pushed
+}
+
+test_contract_push_branch_moves_a_diverged_branch_only_with_force() {
+  fixture_setup
+  local other=""
+  other=$(git -C "$CONTRACT_DIR" -c user.name=t -c user.email=t@t commit-tree "$CONTRACT_SHA^{tree}" -m other)
+  assert_status 1 cp_ push-branch "$CONTRACT_DIR" "$CONTRACT_REMOTE" "$other" "$CONTRACT_REF"
+  assert_eq "$CONTRACT_SHA" "$(contract_tip "$CONTRACT_REF")"
+  assert_status 0 cp_ push-branch "$CONTRACT_DIR" "$CONTRACT_REMOTE" "$other" "$CONTRACT_REF" --force
+  assert_eq "$other" "$(contract_tip "$CONTRACT_REF")"
+}
+
+test_contract_repo_id_reads_the_repo_a_remote_names() {
+  fixture_setup
+  local want=""
+  want=$(fixture_repo_url)
+  assert_eq "$want" "$(cp_ repo-id "$CONTRACT_DIR" "$CONTRACT_REMOTE")"
+  assert_status 1 cp_ repo-id "$CONTRACT_DIR" no-such-remote
+}
+
+test_contract_manual_start_check_passes_only_a_workflow_that_can_be_started_by_hand() {
+  fixture_setup
+  assert_status 0 cp_ manual-start-check "$(fixture_workflow startable)"
+  local f="" why="" rc=0
+  f=$(fixture_workflow not)
+  why=$(cp_ manual-start-check "$f") || rc=$?
+  assert_eq 1 "$rc"
+  assert_contains "$why" "$f"
 }
 
 test_contract_an_unknown_operation_fails_as_unsupported() {

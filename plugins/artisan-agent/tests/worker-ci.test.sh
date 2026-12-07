@@ -164,3 +164,15 @@ test_wci_wait_run_waits_on_exactly_that_run() {
   worker_run --wait-run 9000 --timeout-minutes 0
   assert_eq "19 null" "$RC $(jq -r .run_id <<<"$OUT")"
 }
+
+test_wci_check_reads_a_green_run_when_the_runs_attempt_cannot_be_read() {
+  setup_worker
+  worker_run
+  assert_eq 0 "$RC" "$(cat "$TEST_TMPDIR/err")"
+  # The REST API refuses (a rate limit, say): the check needs no attempt count.
+  mkdir -p "$TEST_TMPDIR/no-api"
+  printf '#!/bin/sh\n[ "$1" != api ] || exit 1\nexec "%s" "$@"\n' "$TESTS_DIR/fixtures/fake-gh/gh" >"$TEST_TMPDIR/no-api/gh"
+  chmod +x "$TEST_TMPDIR/no-api/gh"
+  PATH="$TEST_TMPDIR/no-api:$PATH" "$WCI" check --repo local/sample --run-id "$(jq -r .run_id <<<"$OUT")" \
+    --sha "$(git -C "$P" rev-parse HEAD)" >/dev/null || fail "a green run did not pass"
+}
