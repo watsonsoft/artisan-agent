@@ -331,7 +331,7 @@ cmd_apply() {
     echo "changed: created .artisan-agent/config.yml"
   else
     echo "unchanged: .artisan-agent/config.yml"
-    if [ -n "$team" ] && ! grep -qxE "(agent_standards_repo|team_guardrails_repo): $team" "$f"; then
+    if [ -n "$team" ] && ! grep -qxE "(agent_standards_repo|team_guardrails_repo): ${team//./[.]}" "$f"; then
       echo "kept: .artisan-agent/config.yml exists; set agent_standards_repo: $team in it by hand if you want it"
     fi
   fi
@@ -501,7 +501,7 @@ EOT
         esac
       fi
       if [ -n "$needs" ]; then
-        printf '%s\n' "$needs" | grep -Eq '^[a-z0-9][a-z0-9_-]*( *, *[a-z0-9][a-z0-9_-]*)*$' \
+        printf '%s\n' "$needs" | LC_ALL=C grep -Eq '^[a-z0-9][a-z0-9_-]*( *, *[a-z0-9][a-z0-9_-]*)*$' \
           || die "needs for $check must be capability names separated by commas, got: $needs"
         needs=" (needs: $needs)"
       fi

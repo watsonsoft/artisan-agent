@@ -181,23 +181,28 @@ cmd_merge_batch() {
 }
 
 cmd_capabilities() {
-  local f="$HOME_DIR/host.json" tmp= name= list='[]'
+  # The file merge-gate.sh reads them from, which ARTISAN_HOME moves.
+  local f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp= name= list='[]'
+  # Spelled out: Apple's bash 3.2 reads [a-z] by the locale, capitals included.
+  local ok='abcdefghijklmnopqrstuvwxyz0123456789'
   if [ $# -eq 0 ]; then
     "$HERE/../../../scripts/merge-gate.sh" show | jq -c '{os, declared: (.capabilities - [.os]), capabilities}'
     return
   fi
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
   if [ "$*" != none ]; then
+    set -f # the names are split on spaces, never matched against files
     for name in $(printf '%s ' "$@" | tr ',' ' '); do
       case "$name" in
         ci) echo "ci is never a machine's capability: a check that needs it runs only on CI" >&2; return 2 ;;
         macos | linux | windows) echo "$name is detected, not declared" >&2; return 2 ;;
-        -* | _* | *[!a-z0-9_-]*) echo "a capability is lower-case letters, digits, - or _, not \"$name\"" >&2; return 2 ;;
+        -* | _* | *[!${ok}_-]*) echo "a capability is lower-case letters, digits, - or _, not \"$name\"" >&2; return 2 ;;
       esac
       list=$(jq -nc --argjson l "$list" --arg n "$name" 'if $l | index($n) then $l else $l + [$n] end')
     done
+    set +f
   fi
-  mkdir -p "$HOME_DIR"
+  mkdir -p "$(dirname "$f")"
   if [ -f "$f" ] && [ "$(jq -c '.capabilities' "$f")" = "$list" ]; then
     echo "unchanged: capabilities are $list in $f"
     return 0

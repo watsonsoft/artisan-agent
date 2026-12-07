@@ -1107,6 +1107,18 @@ test_wait_returns_once_the_orchestrator_has_ended() {
   [ -f "$ORCH_EXIT" ] || fail "wait returned before the orchestrator ended"
 }
 
+# wait_for_dispatch: the orchestrator has recorded its worker. It then writes
+# nothing while the worker sleeps, so a test can edit state.json without its
+# write replacing, or being replaced by, one of the orchestrator's.
+wait_for_dispatch() {
+  local i=0
+  until jq -e 'any(.events[]?; .event == "dispatch")' "$RUN_DIR/state.json" >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -le 600 ] || fail "the orchestrator never dispatched"
+    sleep 0.1
+  done
+}
+
 # #447: a red merge gate wakes the waiter while the orchestrator still runs,
 # naming the ticket and the failing test.
 test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
@@ -1116,13 +1128,7 @@ test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
   "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60 >"$TEST_TMPDIR/wait.out" &
   local waiter=$!
   wait_for "$RUN_DIR/waiter.pid" 10
-  # The injected write takes no lock, so wait out the orchestrator's own writes:
-  # after the dispatch it writes nothing until the worker ends.
-  local n=0
-  until jq -e 'any(.events[]; .event == "dispatch")' "$RUN_DIR/state.json" >/dev/null 2>&1; do
-    sleep 1; n=$((n + 1)); [ "$n" -lt 15 ] || fail "ticket 1 was never dispatched"
-  done
-  sleep 1
+  wait_for_dispatch
   jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-red", ticket: "1",
       tests: "merge-gate: test_a_red_one", next: "queued for attempt 2 with the failing tests in its notes"}]' \
     "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
@@ -1141,6 +1147,7 @@ test_wait_reports_unreadable_and_parked_gates_once() {
   setup_wave
   export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1
   start_and_launch
+  wait_for_dispatch
   "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
   jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-unnamed", ticket: "1",
         run_id: 7, url: "https://ci/7", next: "blocked, with an exception decision"},
