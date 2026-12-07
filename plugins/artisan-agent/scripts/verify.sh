@@ -463,7 +463,7 @@ cmd_start() {
 # ci_cost {runs, minutes}.
 # A red entry makes the criteria unmet as a red recorded check does.
 ci_only_results() {
-  local t="$1" ck="$2" res="$3" commit="" rec="" id="" out="" ok=false why="" run='null' cost="null"
+  local t="$1" ck="$2" res="$3" commit="" rec="" id="" out="" ok=false why="" run='null' cost="null" prov=""
   [ "$(printf '%s' "$ck" | jq '(.ci_only // []) | length')" -gt 0 ] || { printf '%s\n' "$res"; return 0; }
   commit=$(get --arg t "$t" '.tickets[$t].verifications[-1].commit')
   rec="$RUN_DIR/$(get --arg t "$t" '.tickets[$t].result.file // ""')"
@@ -481,7 +481,9 @@ ci_only_results() {
     run=null
   else
     id=$(printf '%s' "$run" | jq -r .run_id)
-    if out=$("$SCRIPT_DIR/worker-ci.sh" check --repo "$(run_repo)" --run-id "$id" --sha "$commit"); then
+    # The CI provider: the plan's, else the one $MAIN's config names.
+    prov=$(get '.plan.config.ci_gate.provider // empty')
+    if out=$(cd "$MAIN" && "$SCRIPT_DIR/worker-ci.sh" check --repo "$(run_repo)" --run-id "$id" --sha "$commit" ${prov:+--provider "$prov"}); then
       ok=true why="green on CI: run $id"
     else
       why="no green CI run for $commit: $(printf '%s' "$out" | jq -r '.why // "run \($id) could not be read"' 2>/dev/null || echo "run $id could not be read")"

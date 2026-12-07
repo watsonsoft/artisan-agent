@@ -5,7 +5,8 @@
 # merge gate mode (#542). The worker (/artisan-agent:implement) calls
 # `run`, fixes and calls it again until it is green, and puts every record in
 # its evidence's ci_runs; the verifier calls `check` on the green one. It
-# opens no PR. Rules: ${CLAUDE_PLUGIN_ROOT}/references/checks.md, "A worker's
+# opens no PR. It reaches CI, the branch push and the repo's identity only
+# through ci-provider.sh (ADR 0007, #540). Rules: ${CLAUDE_PLUGIN_ROOT}/references/checks.md, "A worker's
 # CI run".
 #
 # Usage:
@@ -13,11 +14,11 @@
 #                    [--timeout-minutes M] [--wait-run ID]
 #       push B (default: D's current branch; D defaults to the top of the
 #       checkout holding the current directory) at its tip to R (default
-#       origin), dispatch the gate workflow (ci_gate.workflow in the project
-#       config) there with the inputs in ci_gate.worker_inputs (gh workflow
-#       run -f key=value each), and wait, in this one call, for that
-#       dispatch's run (a workflow_dispatch run on B for the tip, newer than
-#       any before the dispatch). --wait-run ID waits on run ID, which an
+#       origin), start the gate workflow (ci_gate.workflow in the project
+#       config) there with the inputs in ci_gate.worker_inputs, on the
+#       project's CI provider (ci_gate.provider), and wait, in this one call, for that
+#       dispatch's run (a run started on B for the tip, newer than any before
+#       the dispatch). --wait-run ID waits on run ID, which an
 #       earlier call dispatched for the same tip and gave up waiting on (19,
 #       no conclusion in time): no push and no new dispatch. Prints the
 #       record as JSON:
@@ -38,8 +39,9 @@
 #       nothing to run on CI: every check runs
 #       here (prints {checks: [], why}, dispatches nothing), 1 no gate
 #       workflow recorded.
-#   worker-ci.sh check --repo O/N --run-id ID --sha SHA
-#       whether run ID is green for exactly SHA (gh run view): prints
+#   worker-ci.sh check --repo O/N --run-id ID --sha SHA [--provider P]
+#       whether run ID is green for exactly SHA, read from provider P (default:
+#       the project's, from the current directory's config): prints
 #       {run_id, url, conclusion, sha, ok, why}. Exit 0 ok, 7 not (red, for
 #       another commit, or not found).
 #
@@ -49,7 +51,8 @@
 # Exit status: 0 ok, 1 error, 2 usage, 7 red, 16 nothing to run, 19 no
 # verdict (scripts/README.md, "Exit status").
 #
-# Portable to bash 3.2 (macOS) and Linux. Needs git, jq and gh.
+# Portable to bash 3.2 (macOS) and Linux. Needs git, jq and the provider's CLI
+# (gh for github-actions).
 
 set -euo pipefail
 
@@ -62,18 +65,22 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-# The workflow_dispatch runs of WF on BRANCH (the newest 20, any commit), as a
-# JSON list; [] when there are none.
-runs_on() { # repo wf branch
-  gh run list -R "$1" --workflow "$2" --branch "$3" --event workflow_dispatch --limit 20 \
-    --json databaseId,headSha,status,conclusion,url,createdAt,updatedAt 2>/dev/null || echo '[]'
+# ci OPERATION [ARGS]: the operation on the CI provider; the dispatcher reads
+# the project's provider when CI_PROVIDER is empty.
+CI_PROVIDER= CI_REPO= CI_WF=
+ci() { "$SCRIPT_DIR/ci-provider.sh" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --repo "$CI_REPO" --workflow "$CI_WF" "$@"; }
+
+# The runs started on BRANCH (the newest 20, any commit), as a JSON list; []
+# when there are none.
+runs_on() { # branch
+  ci list-runs --ref "$1" --limit 20 || echo '[]'
 }
 
 cmd_run() {
   local dir="" branch="" repo="" remote=origin timeout="" cfg="" wf="" inputs="" ci="" sha="" tree=""
   local before=0 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-60} conclusion="" started="" f=""
   local wait_run=""
-  local -a fields=()
+  local -a params=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --dir) [ $# -ge 2 ] || usage; dir=$2; shift 2 ;;
@@ -100,13 +107,17 @@ cmd_run() {
   [ -n "$timeout" ] || timeout=$(jq -r '.ci_gate.timeout_minutes // 30' <<<"$cfg")
   case "$timeout" in '' | *[!0-9]*) die "--timeout-minutes must be a whole number" ;; esac
   case "$wait_run" in *[!0-9]*) die "--wait-run must be a run id" ;; esac
+  CI_PROVIDER=$(jq -r '.ci_gate.provider // "github-actions"' <<<"$cfg")
+  CI_WF=$wf
+  ci capabilities >/dev/null || die "could not reach CI provider $CI_PROVIDER"
   if [ -z "$repo" ]; then
-    repo=$(git -C "$dir" remote get-url "$remote" 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\.git$##') || true
-    [ -n "$repo" ] || die "could not tell the GitHub repo from $remote; pass --repo"
+    repo=$(ci repo-id "$dir" "$remote") || true
+    [ -n "$repo" ] || die "could not tell the repo from $remote; pass --repo"
   fi
+  CI_REPO=$repo
   sha=$(git -C "$dir" rev-parse --verify "refs/heads/$branch^{commit}") || die "no branch $branch in $dir"
   tree=$(git -C "$dir" rev-parse "$sha^{tree}")
-  while IFS= read -r f; do [ -z "$f" ] || fields+=(-f "$f"); done < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$inputs")
+  while IFS= read -r f; do [ -z "$f" ] || params+=("$f"); done < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$inputs")
 
   # record run-json why: the run's record.
   record() {
@@ -128,8 +139,8 @@ cmd_run() {
     before=$((wait_run - 1))
   else
     # The newest run before the dispatch: only a newer one is this dispatch's.
-    before=$(runs_on "$repo" "$wf" "$branch" | jq '[.[].databaseId] | max // 0')
-    if ! git -C "$dir" push -q --force "$remote" "$sha:refs/heads/$branch" >/dev/null 2>&1; then
+    before=$(runs_on "$branch" | jq '[.[].databaseId] | max // 0')
+    if ! ci push-branch "$dir" "$remote" "$sha" "$branch" --force; then
       record '{}' "could not push $branch to $remote"
       return 19
     fi
@@ -139,14 +150,14 @@ cmd_run() {
       "$SCRIPT_DIR/pushed.sh" note "$ARTISAN_RUN_DIR" "$branch" "$sha" --remote "$remote" --by worker-ci \
         || echo "worker-ci.sh: could not note the push of $branch in $ARTISAN_RUN_DIR; the run will not delete it" >&2
     fi
-    if ! gh workflow run "$wf" -R "$repo" --ref "$branch" ${fields[@]+"${fields[@]}"} >/dev/null 2>&1; then
-      record '{}' "could not dispatch $wf on $branch (gh workflow run failed)"
+    if ! ci start "$branch" ${params[@]+"${params[@]}"} >/dev/null 2>&1; then
+      record '{}' "could not dispatch $wf on $branch (CI refused the start)"
       return 19
     fi
   fi
   deadline=$(($(date +%s) + timeout * 60))
   while :; do
-    run=$(runs_on "$repo" "$wf" "$branch" | jq -c --arg sha "$sha" --argjson b "$before" --arg w "$wait_run" '
+    run=$(runs_on "$branch" | jq -c --arg sha "$sha" --argjson b "$before" --arg w "$wait_run" '
       [.[] | select(.headSha == $sha and (if $w != "" then .databaseId == ($w | tonumber) else .databaseId > $b end))]
       | sort_by(.databaseId) | first // empty')
     if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then break; fi
@@ -158,13 +169,13 @@ cmd_run() {
     sleep "$poll"
   done
   id=$(jq -r .databaseId <<<"$run")
-  view=$(gh run view "$id" -R "$repo" --json databaseId,headSha,status,conclusion,url,jobs,createdAt,updatedAt 2>/dev/null) || view=$run
+  view=$(ci view "$id" databaseId,headSha,status,conclusion,url,jobs,createdAt,updatedAt) || view=$run
   jq -e --arg sha "$sha" '.headSha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
   conclusion=$(jq -r '.conclusion // ""' <<<"$view")
   case "$conclusion" in
     success) record "$view" "" ;;
     failure | timed_out)
-      record "$view" "" | jq -c --argjson f "$("$SCRIPT_DIR/merge-gate.sh" failed-tests --repo "$repo" --run-id "$id" 2>/dev/null || echo null)" \
+      record "$view" "" | jq -c --argjson f "$( (cd "$dir" && "$SCRIPT_DIR/merge-gate.sh" failed-tests --repo "$repo" --run-id "$id") 2>/dev/null || echo null)" \
         '. + {failing_tests: $f}'
       return 7 ;;
     *)
@@ -180,11 +191,13 @@ cmd_check() {
       --repo) [ $# -ge 2 ] || usage; repo=$2; shift 2 ;;
       --run-id) [ $# -ge 2 ] || usage; id=$2; shift 2 ;;
       --sha) [ $# -ge 2 ] || usage; sha=$2; shift 2 ;;
+      --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
       *) usage ;;
     esac
   done
   [ -n "$repo" ] && [ -n "$id" ] && [ -n "$sha" ] || usage
-  view=$(gh run view "$id" -R "$repo" --json databaseId,headSha,status,conclusion,url 2>/dev/null) || view=""
+  CI_REPO=$repo
+  view=$(ci view "$id" databaseId,headSha,status,conclusion,url) || view=""
   if [ -z "$view" ]; then
     why="no run $id on $repo"
     view='{}'

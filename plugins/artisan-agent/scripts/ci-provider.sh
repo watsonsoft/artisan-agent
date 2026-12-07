@@ -26,14 +26,24 @@
 #   cancel ID                  stop a run that has not finished
 #   failed-jobs ID             "<job id>\t<name>" per failed job
 #   log ID                     the failed jobs' log, "<job>\t<step>\t<line>"
-#   list-runs [--limit N]      recent runs, newest first, each with
-#                              createdAt and updatedAt
+#   list-runs [--ref REF] [--limit N]
+#                              recent runs, newest first, each with createdAt
+#                              and updatedAt; --ref: only those started on REF
 #   run-params ID              the parameters the run started with, as a JSON
 #                              object; fails, with why on stdout, when it
 #                              can't show them
 #   param-defaults DIR SHA     the workflow's declared parameters at SHA in
 #                              the checkout DIR, {source, defaults: {name:
 #                              default}}
+#   push-branch DIR REMOTE SHA BRANCH [--force]
+#                              put SHA, from the checkout DIR, on REMOTE as
+#                              BRANCH
+#   delete-branch DIR REMOTE BRANCH
+#                              delete BRANCH on REMOTE
+#   repo-id DIR REMOTE         the repo identity REMOTE names, as --repo takes
+#                              it
+#   manual-start-check FILE    0 when the workflow definition FILE can be
+#                              started by hand; 1, with why on stdout, when not
 #   capabilities               {provider, rerun_failed, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #

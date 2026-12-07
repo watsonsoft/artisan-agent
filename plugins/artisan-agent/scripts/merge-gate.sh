@@ -370,7 +370,7 @@ rate_guard() {
 
 delete_branch() { # [branch], default the gate's
   local b="${1:-$CI_BRANCH}"
-  git -C "$CI_DIR" push -q "$CI_REMOTE" --delete "$b" >/dev/null 2>&1 \
+  ci delete-branch "$CI_DIR" "$CI_REMOTE" "$b" >/dev/null 2>&1 \
     || echo "merge-gate.sh: could not delete $b on $CI_REMOTE; the next gate's sweep will" >&2
 }
 
@@ -616,7 +616,7 @@ cmd_ci() {
   if [ "$resume" -eq 0 ]; then
     if try_reuse "$reuse_run" "$reuse_sha"; then return 0; fi
     if try_skip ${skip[@]+"${skip[@]}"}; then return 0; fi
-    if ! git -C "$CI_DIR" push -q "$CI_REMOTE" "$CI_SHA:refs/heads/$CI_BRANCH" >/dev/null 2>&1; then
+    if ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_SHA" "$CI_BRANCH" >/dev/null 2>&1; then
       no_runner "could not push $CI_BRANCH to $CI_REMOTE for $CI_SHA"
       return $?
     fi
@@ -828,7 +828,7 @@ base_check() {
     ci rerun-failed "$id" >/dev/null 2>&1 || rdone=1
   fi
   if [ "$bdone" -ne 0 ]; then :
-  elif ! git -C "$CI_DIR" push -q "$CI_REMOTE" "$CI_BASE:refs/heads/$bbranch" >/dev/null 2>&1; then bdone=1
+  elif ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_BASE" "$bbranch" >/dev/null 2>&1; then bdone=1
   elif ! ci start "$bbranch" >/dev/null 2>&1; then bdone=1
   fi
   end=$(($(date +%s) + window))
@@ -1116,7 +1116,7 @@ cmd_sweep() {
   git -C "$dir" remote get-url "$CI_REMOTE" >/dev/null 2>&1 || return 0
   for b in $(git -C "$dir" ls-remote --heads "$CI_REMOTE" "$prefix*" 2>/dev/null | awk '{ sub("^refs/heads/", "", $2); print $2 }'); do
     case "$b" in "$prefix"*) ;; *) continue ;; esac
-    if git -C "$dir" push -q "$CI_REMOTE" --delete "$b" >/dev/null 2>&1; then echo "deleted $b"; fi
+    if ci delete-branch "$dir" "$CI_REMOTE" "$b" >/dev/null 2>&1; then echo "deleted $b"; fi
   done
 }
 
@@ -1147,12 +1147,10 @@ cmd_minutes() {
 # ----------------------------------------------------------- workflow-check
 
 cmd_workflow_check() {
-  local f="${1:-}"
+  local f="${1:-}" why=""
   [ -n "$f" ] || usage
-  [ -f "$f" ] || { echo "merge-gate.sh: no gate workflow at $f" >&2; return 1; }
-  # A trigger key or a list entry, never a comment.
-  if sed 's/#.*//' "$f" | grep -Eq '(^|[^A-Za-z0-9_-])workflow_dispatch([^A-Za-z0-9_-]|$)'; then return 0; fi
-  echo "merge-gate.sh: the gate workflow $f has no workflow_dispatch trigger, so the merge gate cannot start it; add workflow_dispatch to its on: triggers" >&2
+  why=$(ci manual-start-check "$f") && return 0
+  [ -z "$why" ] || echo "merge-gate.sh: $why" >&2
   return 1
 }
 
