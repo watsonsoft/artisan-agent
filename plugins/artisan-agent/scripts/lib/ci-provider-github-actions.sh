@@ -43,12 +43,14 @@ ga_attempt() {
   printf '%s\n' "$a"
 }
 
-# view run-id [fields]: the run as one line of JSON (databaseId, headSha,
-# status, conclusion, url, jobs by default), with `attempt`, which grows on
-# each rerun.
+# view run-id [fields] [--no-attempt]: the run as one line of JSON (databaseId,
+# headSha, status, conclusion, url, jobs by default), with `attempt`, which
+# grows on each rerun. --no-attempt leaves it out and spares its API call, so a
+# caller that doesn't count reruns can't fail on it.
 op_view() {
   local v="" a=""
   v=$(gh run view "$1" -R "$CI_REPO" --json "${2:-databaseId,headSha,status,conclusion,url,jobs}" 2>/dev/null) || return 1
+  if [ "${3:-}" = --no-attempt ]; then jq -c . <<<"$v"; return; fi
   a=$(ga_attempt "$1") || return 1
   jq -c --argjson a "$a" '. + {attempt: $a}' <<<"$v"
 }

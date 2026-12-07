@@ -96,6 +96,14 @@ test_ci_provider_repo_id_reads_an_https_github_url() {
   assert_eq local/sample "$(cp_ repo-id "$CONTRACT_DIR" origin)"
 }
 
+test_ci_provider_a_sweep_takes_the_provider_of_the_checkout_it_sweeps() {
+  fixture_setup
+  git -C "$CONTRACT_DIR" push -q origin "HEAD:refs/heads/ci/run1-left"
+  cp_project $'ci_gate:\n  workflow: ci.yml\n  provider: jenkins\n'
+  assert_eq "deleted ci/run1-left" \
+    "$(cd "$P" && "$PLUGIN_ROOT/scripts/merge-gate.sh" sweep --prefix ci/run1- --dir "$CONTRACT_DIR")"
+}
+
 # --------------------------------------------------- the merge gate's calls
 
 test_ci_provider_the_merge_gate_makes_no_direct_github_call() {

@@ -1114,6 +1114,9 @@ cmd_sweep() {
   case "$prefix" in ci/?*) ;; *) die "--prefix must start ci/ and name more than ci/ itself" ;; esac
   [ -n "$dir" ] || dir=$PWD
   git -C "$dir" remote get-url "$CI_REMOTE" >/dev/null 2>&1 || return 0
+  # The provider is the swept checkout's, whatever directory the call came from.
+  cd "$dir" || die "could not enter $dir"
+  dir=$PWD
   for b in $(git -C "$dir" ls-remote --heads "$CI_REMOTE" "$prefix*" 2>/dev/null | awk '{ sub("^refs/heads/", "", $2); print $2 }'); do
     case "$b" in "$prefix"*) ;; *) continue ;; esac
     if ci delete-branch "$dir" "$CI_REMOTE" "$b" >/dev/null 2>&1; then echo "deleted $b"; fi

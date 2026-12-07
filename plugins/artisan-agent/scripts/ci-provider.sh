@@ -21,7 +21,9 @@
 #                              (exit 75: refused for the provider's API limit)
 #   find-run REF SHA           the newest run on REF for exactly SHA: the
 #                              run's handle; empty while none is listed
-#   view ID [FIELDS]           the run, with `attempt` (grows on each rerun)
+#   view ID [FIELDS] [--no-attempt]
+#                              the run, with `attempt` (grows on each rerun)
+#                              unless --no-attempt
 #   started ID                 0 when a runner has taken the run
 #   cancel ID                  stop a run that has not finished
 #   failed-jobs ID             "<job id>\t<name>" per failed job

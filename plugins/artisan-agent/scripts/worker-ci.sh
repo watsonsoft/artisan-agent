@@ -169,7 +169,7 @@ cmd_run() {
     sleep "$poll"
   done
   id=$(jq -r .databaseId <<<"$run")
-  view=$(ci view "$id" databaseId,headSha,status,conclusion,url,jobs,createdAt,updatedAt) || view=$run
+  view=$(ci view "$id" databaseId,headSha,status,conclusion,url,jobs,createdAt,updatedAt --no-attempt) || view=$run
   jq -e --arg sha "$sha" '.headSha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
   conclusion=$(jq -r '.conclusion // ""' <<<"$view")
   case "$conclusion" in
@@ -197,7 +197,7 @@ cmd_check() {
   done
   [ -n "$repo" ] && [ -n "$id" ] && [ -n "$sha" ] || usage
   CI_REPO=$repo
-  view=$(ci view "$id" databaseId,headSha,status,conclusion,url) || view=""
+  view=$(ci view "$id" databaseId,headSha,status,conclusion,url --no-attempt) || view=""
   if [ -z "$view" ]; then
     why="no run $id on $repo"
     view='{}'

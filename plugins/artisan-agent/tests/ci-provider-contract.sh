@@ -72,6 +72,13 @@ test_contract_view_reads_a_green_run_as_completed_success() {
   assert_eq "$CONTRACT_SHA" "$(jq -r .headSha <<<"$v")"
 }
 
+test_contract_view_without_the_attempt_still_reads_the_run() {
+  fixture_setup
+  local id=""
+  id=$(contract_start green | jq -r .databaseId)
+  assert_eq success "$(cp_ view "$id" databaseId,conclusion --no-attempt | jq -r .conclusion)"
+}
+
 test_contract_view_reads_a_red_run_as_completed_failure() {
   fixture_setup
   local id=""
