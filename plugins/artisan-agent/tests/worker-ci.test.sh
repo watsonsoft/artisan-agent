@@ -111,12 +111,16 @@ test_wci_worker_inputs_are_passed_and_the_run_is_marked_partial() {
   assert_eq '{"macos":false} false' "$(jq -c '.inputs, .full' <<<"$OUT" | tr '\n' ' ' | sed 's/ $//')"
 }
 
-test_wci_with_a_local_merge_gate_or_every_check_always_nothing_is_dispatched() {
+# #542: a check's needs decide, whatever the machine's merge gate.
+test_wci_a_local_merge_gate_still_sends_an_unmet_check_to_ci() {
   setup_worker
   ARTISAN_MERGE_GATE=local worker_run
-  assert_eq 16 "$RC"
-  assert_eq '[]' "$(jq -c .checks <<<"$OUT")"
-  [ ! -e "$FAKE_GH_DIR/calls" ] || ! grep -q 'workflow run' "$FAKE_GH_DIR/calls" || fail "CI was dispatched on a local machine"
+  assert_eq 0 "$RC" "$(cat "$TEST_TMPDIR/err")"
+  assert_eq '["npx playwright test"]' "$(jq -c .checks <<<"$OUT")"
+}
+
+test_wci_with_every_check_met_nothing_is_dispatched() {
+  setup_worker
   sed -i.bak 's/ (runs_locally: never)//' "$P/CODING_STANDARDS.md"
   worker_run
   assert_eq 16 "$RC"
