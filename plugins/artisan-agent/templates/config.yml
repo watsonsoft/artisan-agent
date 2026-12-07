@@ -171,7 +171,8 @@ tracker:
 host_configured: false
 
 # Where this project's merge gate runs (#343): local or ci. Left empty, the
-# machine's merge_gate (host.json in the individual home) decides. For a
+# machine's merge_gate (host.json in the individual home) decides; unpinned
+# (auto), it is ci when ci_gate.workflow is recorded, else local. For a
 # project that needs something the CI runners lack (a build only one machine
 # has), set local; with ci, ci_gate.workflow must be recorded.
 merge_gate:
@@ -180,8 +181,8 @@ merge_gate:
 # individual home) resolves to ci runs no suite after a merge: it pushes the
 # merge commit to a throwaway ci/* branch and dispatches this workflow there.
 # workflow is its file name under .github/workflows (project setup records it
-# and refuses one without a workflow_dispatch trigger); none means a CI
-# machine can't merge for this project. With no conclusion after
+# and refuses one without a workflow_dispatch trigger); with none, auto gates
+# locally, and a merge_gate pinned to ci can't merge for this project. With no conclusion after
 # timeout_minutes, the run parks (reason ci) until the Artisan clears it.
 # worker_inputs (#194) are the workflow inputs a worker's run on its own
 # branch passes (gh workflow run -f key=value), for a project whose runs

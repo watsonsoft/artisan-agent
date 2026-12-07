@@ -953,6 +953,19 @@ test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {
   assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "The merge gate runs on CI, set by this machine's host.json"
 }
 
+test_the_plan_says_what_auto_chose_and_how_to_get_ci_without_a_gate_workflow() {
+  make_project
+  record_checks
+  printf -- '- `sh e2e.sh`: x (needs: ci)\n' >>"$PROJECT/CODING_STANDARDS.md"
+  write_draft "$TEST_TMPDIR/draft.json"
+  rm -f "$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  local view=
+  view=$(plan render "$TEST_TMPDIR/plan.json")
+  assert_contains "$view" 'The merge gate runs locally, set by the default (`auto`: CI with a recorded gate workflow, else local).'
+  assert_contains "$view" 'Record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`) to run it on CI.'
+}
+
 test_a_project_that_gates_on_ci_with_no_gate_workflow_is_refused_at_the_plan_step() {
   make_project
   write_draft "$TEST_TMPDIR/draft.json"

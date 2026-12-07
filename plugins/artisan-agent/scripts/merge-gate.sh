@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The merge gate's two modes (#139): where the full suite runs after a merge.
 # The project may choose (#343): merge_gate: local | ci in its
-# .artisan-agent/config.yml, read first; left out, the machine chooses:
+# .artisan-agent/config.yml, read first; left out, the machine may pin one:
 # host.json in the individual home holds merge_gate: auto | local | ci
-# (machine-setup.sh merge-gate writes it); auto,
-# the default, is local on macOS and ci on Linux. local runs the plan's suite
+# (machine-setup.sh merge-gate writes it). auto, the default, follows the
+# project on every OS (#544): ci when its config records a gate workflow
+# (ci_gate.workflow), local when it records none. local runs the plan's suite
 # in the integration worktree, as always (wave.sh). ci pushes the merge commit
 # to a throwaway ci/* branch, dispatches the project's gate workflow there and
 # gates on that run's overall conclusion, for that exact commit; it never runs
@@ -250,21 +251,30 @@ batch_setting() {
 
 cmd_batch() { batch_setting | cut -d' ' -f1; }
 
-# project_gate: the project's own merge_gate (#343), in PROJECT_GATE and
-# PROJECT_GATE_FILE; fails when this directory is in no git checkout, the
-# project has no config file or leaves merge_gate out or empty. The file is
+# project_config: the project's effective config as JSON, in PROJECT_CFG, read
+# once, and its file in PROJECT_CFG_FILE; fails when this directory is in no
+# git checkout or the project has no config file. The file is
 # <main checkout>/.artisan-agent/config.yml, as config.sh reads it; one that
 # can't be read ends the script, as a bad setting does.
-PROJECT_GATE= PROJECT_GATE_FILE=
-project_gate() {
-  local common="" file="" v=""
+PROJECT_CFG= PROJECT_CFG_FILE=
+project_config() {
+  local common="" file=""
+  [ -z "$PROJECT_CFG" ] || return 0
   common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
   file="$(dirname "$common")/.artisan-agent/config.yml"
   [ -f "$file" ] || return 1
-  v=$("$(cd "$(dirname "$0")" && pwd)/config.sh" show --file "$file") || exit 1
-  v=$(jq -r '.merge_gate // empty' <<<"$v")
+  PROJECT_CFG=$("$(cd "$(dirname "$0")" && pwd)/config.sh" show --file "$file") || exit 1
+  PROJECT_CFG_FILE=$file
+}
+
+# project_value FILTER: that value of the project's config; fails when the
+# project has no config or leaves the value out or empty.
+project_value() {
+  local v=""
+  project_config || return 1
+  v=$(jq -r "$1 // empty" <<<"$PROJECT_CFG")
   [ -n "$v" ] || return 1
-  PROJECT_GATE=$v PROJECT_GATE_FILE=$file
+  printf '%s\n' "$v"
 }
 
 # mode_choose: how the mode was chosen, in MODE (and MODE_SETTING,
@@ -274,8 +284,8 @@ mode_choose() {
   local setting="" source="" os="" mode=""
   if [ -n "${ARTISAN_MERGE_GATE:-}" ]; then
     setting=$ARTISAN_MERGE_GATE source=ARTISAN_MERGE_GATE
-  elif project_gate; then
-    setting=$PROJECT_GATE source=$PROJECT_GATE_FILE
+  elif project_config && setting=$(project_value .merge_gate); then
+    source=$PROJECT_CFG_FILE
   elif [ -f "$HOST_FILE" ] && setting=$(jq -er '.merge_gate // empty' "$HOST_FILE" 2>/dev/null); then
     source=$HOST_FILE
   else
@@ -284,7 +294,8 @@ mode_choose() {
   os=$(host_os)
   case "$setting" in
     local | ci) mode=$setting ;;
-    auto) if [ "$os" = macos ]; then mode=local; else mode=ci; fi ;;
+    # project_config first, here: project_value's $(...) would not keep it.
+    auto) if project_config && project_value .ci_gate.workflow >/dev/null; then mode=ci; else mode=local; fi ;;
     *) die "merge_gate must be auto, local or ci, not \"$setting\" ($source)" ;;
   esac
   MODE=$mode MODE_SETTING=$setting MODE_SOURCE=$source MODE_OS=$os

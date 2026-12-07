@@ -90,7 +90,7 @@ jq -nc --argjson t "$(date +%s)" '{schema_version: 1, written_at: $t,
                 seven_day: {used_percentage: 20, resets_at: ($t + 86400)}}}' >"$ARTISAN_USAGE_FILE"
 
 # The merge gate runs locally in every test (merge-gate.sh), whatever the
-# machine: auto would mean CI on Linux. Said the way a machine says it, in a
+# project: auto would mean CI in one that records a gate workflow. Said the way a machine says it, in a
 # host.json, here in the test's own config folder, so no ARTISAN_* variable
 # reaches a test (run.sh) and never the machine's own host.json. Beside the
 # test's folder, not in it; run.sh removes it. A test that places its own
