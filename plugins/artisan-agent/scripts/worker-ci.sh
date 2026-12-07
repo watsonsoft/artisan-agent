@@ -70,15 +70,9 @@ now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 CI_PROVIDER= CI_REPO= CI_WF=
 ci() { "$SCRIPT_DIR/ci-provider.sh" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --repo "$CI_REPO" --workflow "$CI_WF" "$@"; }
 
-# The runs started on BRANCH (the newest 20, any commit), as a JSON list; []
-# when there are none.
-runs_on() { # branch
-  ci list-runs --ref "$1" --limit 20 || echo '[]'
-}
-
 cmd_run() {
   local dir="" branch="" repo="" remote=origin timeout="" cfg="" wf="" inputs="" ci="" sha="" tree=""
-  local before=0 run="" id="" view="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-60} conclusion="" started="" f=""
+  local run="" id="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-60} conclusion="" started="" f=""
   local wait_run=""
   local -a params=()
   while [ $# -gt 0 ]; do
@@ -125,21 +119,19 @@ cmd_run() {
       --argjson in "$inputs" --argjson ci "$ci" --arg s "$started" --arg f "$(now_iso)" '
       def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
       {workflow: $wf, branch: $b, sha: $sha, tree: $tree,
-       run_id: ($r.databaseId // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
+       run_id: ($r.id // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
        jobs: [($r.jobs // [])[] | {name, conclusion}],
        inputs: $in, full: ($in == {}), checks: $ci, started_at: $s, finished_at: $f,
-       minutes: (if $r.createdAt and $r.updatedAt
-                 then ((($r.updatedAt | secs) - ($r.createdAt | secs)) / 60 * 10 | ceil) / 10 else null end)}
+       minutes: (if $r.created_at and $r.updated_at
+                 then ((($r.updated_at | secs) - ($r.created_at | secs)) / 60 * 10 | ceil) / 10 else null end)}
       + (if $why == "" then {} else {why: $why} end)'
   }
 
   started=$(now_iso)
   if [ -n "$wait_run" ]; then
     # Waiting on a run an earlier call dispatched: no push, no new dispatch.
-    before=$((wait_run - 1))
+    id=$wait_run
   else
-    # The newest run before the dispatch: only a newer one is this dispatch's.
-    before=$(runs_on "$branch" | jq '[.[].databaseId] | max // 0')
     if ! ci push-branch "$dir" "$remote" "$sha" "$branch" --force; then
       record '{}' "could not push $branch to $remote"
       return 19
@@ -150,36 +142,33 @@ cmd_run() {
       "$SCRIPT_DIR/pushed.sh" note "$ARTISAN_RUN_DIR" "$branch" "$sha" --remote "$remote" --by worker-ci \
         || echo "worker-ci.sh: could not note the push of $branch in $ARTISAN_RUN_DIR; the run will not delete it" >&2
     fi
-    if ! ci start "$branch" ${params[@]+"${params[@]}"} >/dev/null 2>&1; then
-      record '{}' "could not dispatch $wf on $branch (CI refused the start)"
+    if ! id=$(ci start "$branch" ${params[@]+"${params[@]}"} 2>/dev/null) || [ -z "$id" ]; then
+      record '{}' "could not dispatch $wf on $branch (the provider's start gave no run)"
       return 19
     fi
   fi
   deadline=$(($(date +%s) + timeout * 60))
   while :; do
-    run=$(runs_on "$branch" | jq -c --arg sha "$sha" --argjson b "$before" --arg w "$wait_run" '
-      [.[] | select(.headSha == $sha and (if $w != "" then .databaseId == ($w | tonumber) else .databaseId > $b end))]
-      | sort_by(.databaseId) | first // empty')
+    # Only a run for exactly the tip counts.
+    run=$(ci view "$id" --no-attempt | jq -c --arg sha "$sha" 'select(.sha == $sha)') || run=""
     if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then break; fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
-      [ -n "$run" ] || run='{}'
+      # A run this call started keeps its handle even when it can't be read.
+      [ -n "$run" ] || { [ -n "$wait_run" ] && run='{}' || run=$(jq -nc --arg id "$id" '{id: ($id | tonumber? // $id)}'); }
       record "$run" "no conclusion from $wf for $sha within $timeout minutes"
       return 19
     fi
     sleep "$poll"
   done
-  id=$(jq -r .databaseId <<<"$run")
-  view=$(ci view "$id" databaseId,headSha,status,conclusion,url,jobs,createdAt,updatedAt --no-attempt) || view=$run
-  jq -e --arg sha "$sha" '.headSha == $sha' <<<"$view" >/dev/null 2>&1 || view=$run
-  conclusion=$(jq -r '.conclusion // ""' <<<"$view")
+  conclusion=$(jq -r '.conclusion // ""' <<<"$run")
   case "$conclusion" in
-    success) record "$view" "" ;;
+    success) record "$run" "" ;;
     failure | timed_out)
-      record "$view" "" | jq -c --argjson f "$( (cd "$dir" && "$SCRIPT_DIR/merge-gate.sh" failed-tests --repo "$repo" --run-id "$id") 2>/dev/null || echo null)" \
+      record "$run" "" | jq -c --argjson f "$( (cd "$dir" && "$SCRIPT_DIR/merge-gate.sh" failed-tests --repo "$repo" --run-id "$id") 2>/dev/null || echo null)" \
         '. + {failing_tests: $f}'
       return 7 ;;
     *)
-      record "$view" "$wf concluded ${conclusion:-nothing} for $sha, so CI did not judge it"
+      record "$run" "$wf concluded ${conclusion:-nothing} for $sha, so CI did not judge it"
       return 19 ;;
   esac
 }
@@ -197,18 +186,21 @@ cmd_check() {
   done
   [ -n "$repo" ] && [ -n "$id" ] && [ -n "$sha" ] || usage
   CI_REPO=$repo
-  view=$(ci view "$id" databaseId,headSha,status,conclusion,url --no-attempt) || view=""
+  # Outside any checkout there is no project to name a provider (ADR 0007: a
+  # project that names none is on github-actions).
+  [ -n "$CI_PROVIDER" ] || git rev-parse --git-dir >/dev/null 2>&1 || CI_PROVIDER=github-actions
+  view=$(ci view "$id" --no-attempt) || view=""
   if [ -z "$view" ]; then
     why="no run $id on $repo"
     view='{}'
-  elif [ "$(jq -r .headSha <<<"$view")" != "$sha" ]; then
-    why="run $id ran $(jq -r .headSha <<<"$view"), not $sha"
+  elif [ "$(jq -r .sha <<<"$view")" != "$sha" ]; then
+    why="run $id ran $(jq -r .sha <<<"$view"), not $sha"
   elif [ "$(jq -r '.conclusion // ""' <<<"$view")" != success ]; then
     why="run $id concluded $(jq -r '.conclusion // "nothing yet"' <<<"$view"), not success"
   fi
   jq -nc --argjson r "$view" --arg id "$id" --arg why "$why" '
-    {run_id: ($r.databaseId // ($id | tonumber? // $id)), url: ($r.url // null), conclusion: ($r.conclusion // null),
-     sha: ($r.headSha // null), ok: ($why == "")} + (if $why == "" then {} else {why: $why} end)'
+    {run_id: ($r.id // ($id | tonumber? // $id)), url: ($r.url // null), conclusion: ($r.conclusion // null),
+     sha: ($r.sha // null), ok: ($why == "")} + (if $why == "" then {} else {why: $why} end)'
   [ -z "$why" ] || return 7
 }
 
