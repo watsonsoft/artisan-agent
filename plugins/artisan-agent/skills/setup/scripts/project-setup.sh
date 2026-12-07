@@ -481,8 +481,9 @@ EOT
 
   # Question 4: the checks. apply proves each one itself, so only a check shown failing on its
   # break is recorded; any other outcome is reported and the check is not trusted.
-  # A check's runs_locally (#194: always, mac or never) ends its line when it isn't always.
-  set -- ; while IFS=$'\037' read -r check break_cmd break_desc prepare runs_locally; do
+  # What a check needs (#542) ends its line; nothing means it runs anywhere. An answer still
+  # saying runs_locally (#194) is written as its needs.
+  set -- ; while IFS=$'\037' read -r check break_cmd break_desc prepare needs runs_locally; do
     [ -n "$check" ] || continue
     if [ -z "$break_cmd" ]; then printf 'no-break\t%s\t(no break_cmd given: not proven, not recorded)\n' "$check"; continue; fi
     if [ -n "$prepare" ]; then
@@ -491,16 +492,21 @@ EOT
       outcome=$(cd "$wt" && cmd_prove_check --break "$break_cmd" -- "$check" 2>/dev/null) && proven=1 || proven=0
     fi
     if [ "$proven" = 1 ]; then
-      case "$runs_locally" in
-        always | '') runs_locally="" ;;
-        mac | never) runs_locally=" (runs_locally: $runs_locally)" ;;
-        *) die "runs_locally for $check must be always, mac or never, got: $runs_locally" ;;
-      esac
-      set -- "$@" "- \`$check\`: proven to fail on $(date +%Y-%m-%d), breaking: $break_desc$runs_locally"
+      if [ -z "$needs" ]; then
+        case "$runs_locally" in
+          always | '') ;;
+          mac) needs=macos ;;
+          never) needs=ci ;;
+          *) die "runs_locally for $check must be always, mac or never, got: $runs_locally" ;;
+        esac
+      fi
+      case "$needs" in *[!a-z0-9_,\ -]*) die "needs for $check must be capability names, got: $needs" ;; esac
+      [ -z "$needs" ] || needs=" (needs: $needs)"
+      set -- "$@" "- \`$check\`: proven to fail on $(date +%Y-%m-%d), breaking: $break_desc$needs"
     fi
     printf '%s\n' "${outcome%%$'\n'*}"
   done <<EOT
-$(jq -r '.checks // [] | .[] | [.command, (.break_cmd // ""), (.break // .break_cmd // ""), (.prepare // ""), (.runs_locally // "")] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' "$answers")
+$(jq -r '.checks // [] | .[] | [.command, (.break_cmd // ""), (.break // .break_cmd // ""), (.prepare // ""), (.needs // "" | if type == "array" then join(", ") else . end), (.runs_locally // "")] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' "$answers")
 EOT
   if [ $# -gt 0 ]; then edit section "$wt/CODING_STANDARDS.md" "Checks" "$@"; fi
 

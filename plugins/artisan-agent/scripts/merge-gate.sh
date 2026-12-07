@@ -185,7 +185,7 @@
 #
 # Environment: ARTISAN_MERGE_GATE (auto|local|ci, ahead of the project's) and ARTISAN_MERGE_BATCH
 # (on|off) and ARTISAN_LOCAL_SUITE_PRIORITY (background|normal) override
-# host.json, for tests and trials; ARTISAN_HOST_OS (macos|linux) stands in for uname;
+# host.json, for tests and trials; ARTISAN_HOST_OS (macos|linux|windows) stands in for uname;
 # ARTISAN_HOME, CLAUDE_CONFIG_DIR place host.json (as login-check.sh);
 # ARTISAN_CI_POLL_SECONDS, the wait between readings (default 60, from ci_gate.poll_seconds; it grows by half each poll up to four times that).
 #
@@ -212,7 +212,25 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 host_os() {
   if [ -n "${ARTISAN_HOST_OS:-}" ]; then printf '%s\n' "$ARTISAN_HOST_OS"
-  elif [ "$(uname -s)" = Darwin ]; then echo macos; else echo linux; fi
+  else
+    case "$(uname -s)" in
+      Darwin) echo macos ;;
+      MINGW* | MSYS* | CYGWIN*) echo windows ;;
+      *) echo linux ;;
+    esac
+  fi
+}
+
+# capabilities_json OS: what this machine has (#542): its detected OS, then
+# host.json's declared capabilities. ci is no machine's, and an OS name is
+# only ever detected, so both are dropped from what is declared.
+capabilities_json() {
+  local declared='[]'
+  if [ -f "$HOST_FILE" ]; then
+    declared=$(jq -ce '.capabilities // [] | if type == "array" and all(type == "string") then . else false end' "$HOST_FILE" 2>/dev/null) \
+      || die "capabilities must be a list of names ($HOST_FILE)"
+  fi
+  jq -nc --arg os "$1" --argjson d "$declared" '[$os] + ($d - ["ci", "macos", "linux", "windows"])'
 }
 
 # batch_setting: "<on|off> <source>", from ARTISAN_MERGE_BATCH, else
@@ -280,12 +298,13 @@ mode_json() {
 }
 
 cmd_show() {
-  local m="" batch="" prio=""
+  local m="" batch="" prio="" caps=""
   m=$(mode_json)
+  caps=$(capabilities_json "$(host_os)") || exit 1
   batch=$(batch_setting)
   prio=$(priority_setting) || exit 1
-  jq -c --arg b "${batch%% *}" --arg bsrc "${batch#* }" --arg p "${prio%% *}" --arg psrc "${prio#* }" \
-    '. + {batch: $b, batch_source: $bsrc, priority: $p, priority_source: $psrc}' <<<"$m"
+  jq -c --arg b "${batch%% *}" --arg bsrc "${batch#* }" --arg p "${prio%% *}" --arg psrc "${prio#* }" --argjson c "$caps" \
+    '. + {capabilities: $c, batch: $b, batch_source: $bsrc, priority: $p, priority_source: $psrc}' <<<"$m"
 }
 
 # The mode alone needs no JSON made and read back (#185).

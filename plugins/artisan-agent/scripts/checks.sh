@@ -9,21 +9,21 @@
 # Usage:
 #   checks.sh json  [--file F | --dir D]
 #       the recorded checks as JSON: {recorded, file, checks: [{command,
-#       proven_on, break, runs_locally}], reason (when none)}. runs_locally
-#       is always, mac or never (#194; always when the line doesn't say).
-#       Exit 0, or 1 for a runs_locally not one of those.
+#       proven_on, break, needs}], reason (when none)}. needs lists the
+#       capabilities of "(needs: a, b)" (#542; [] when the line doesn't say;
+#       an old runs_locally mac reads as macos, never as ci).
+#       Exit 0, or 1 for a needs or runs_locally that can't be read.
 #   checks.sh list  [--file F | --dir D]
 #       one recorded command per line. 16 when none (the reason on stderr).
 #   checks.sh suite [--file F | --dir D]
 #       one command for `sh -c` that runs every recorded check in order and
 #       fails if any fails: the plan's suite_command. 16 when none.
 #   checks.sh ci-only [--file F | --dir D]
-#       one line per recorded check this machine leaves to CI (#194): only
-#       when its merge gate runs on CI (merge-gate.sh mode), a check whose
-#       runs_locally is never, or mac on a machine that isn't macOS. Prints
-#       nothing when there is none, on a local merge gate, or with none
-#       recorded. Exit 0.
-#   checks.sh run   [--file F | --dir D] [--in DIR] [--out FILE] [--worker [--suite CMD]] [-- FOUND...]
+#       one line per recorded check this machine leaves to CI (#194, #542):
+#       one that needs a capability this machine lacks (merge-gate.sh show's
+#       capabilities; no machine has ci), whatever its merge gate mode.
+#       Prints nothing when there is none or with none recorded. Exit 0.
+#   checks.sh run   [--file F | --dir D] [--in DIR] [--out FILE] [--worker [--suite CMD] | --leave-ci] [-- FOUND...]
 #       runs every recorded check (sh -c, in DIR), all of them, in order, and
 #       prints the results as JSON (the evidence record's "checks"):
 #         {recorded: true, file, results: [{command, passed, exit_code,
@@ -39,12 +39,14 @@
 #       "<command>: not run here (it is the run's suite command: the merge
 #       gate runs it, and a worker runs it through worker-suite.sh)". A check ci-only lists is not
 #       run either: it is listed in not_run, "<command>: runs on CI on the
-#       branch (runs_locally: <value>)", and in ci_only (present only when
+#       branch (needs: <needs>; this machine lacks <missing>)", and in ci_only (present only when
 #       there is one), for the worker's CI run on its branch (worker-ci.sh).
 #       The merge gate never passes
 #       --worker; the verifier passes it (with --suite) only on a machine whose
 #       merge gate runs on CI (merge-gate.sh), otherwise it runs the suite
 #       too. A check is the suite when its command equals that command exactly.
+#       --leave-ci leaves out only the ci-only checks, listed the same way, and
+#       runs the suite: the verifier's, on a local merge gate.
 #       Each check runs at background priority unless host.json says
 #       local_suite_priority: normal (lib/priority-lib.sh, #248); a bad value
 #       is refused (exit 1) before any check runs.
@@ -73,7 +75,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 SUITE=
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE=
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -84,6 +86,7 @@ parse() { # the options shared by every command
       --in) [ $# -ge 2 ] || usage; IN=$2; shift 2 ;;
       --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
       --worker) WORKER=1; shift ;;
+      --leave-ci) LEAVE_CI=1; shift ;;
       --suite) [ $# -ge 2 ] || usage; SUITE=$2; shift 2 ;;
       --) shift; FOUND=("$@"); break ;;
       *) usage ;;
@@ -91,6 +94,7 @@ parse() { # the options shared by every command
   done
   [ -z "$FILE" ] || [ -z "$dir" ] || usage
   [ -z "$SUITE" ] || [ "$WORKER" = 1 ] || usage
+  [ "$LEAVE_CI" = 0 ] || [ "$WORKER" = 0 ] || usage
   [ -n "$dir" ] || dir=$(top)
   [ -n "$FILE" ] || FILE="$dir/CODING_STANDARDS.md"
   case "$FILE" in /*) ;; *) FILE="$(pwd)/$FILE" ;; esac
@@ -120,16 +124,14 @@ cmd_suite() {
 }
 
 # ci_only_json json: the recorded checks this machine leaves to CI, as
-# [{command, runs_locally}]: none unless the merge gate runs on CI.
+# [{command, needs, missing}]: those needing a capability it lacks.
 ci_only_json() {
-  local show="" mode="" os=""
-  if [ "$(printf '%s' "$1" | jq -r .recorded)" != true ]; then echo '[]'; return 0; fi
-  show=$("$SCRIPT_DIR/merge-gate.sh" show) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
-  mode=$(printf '%s' "$show" | jq -r .mode) os=$(printf '%s' "$show" | jq -r .os)
-  printf '%s' "$1" | jq -c --arg mode "$mode" --arg os "$os" '
-    if $mode != "ci" then [] else
-      [.checks[] | select(.runs_locally == "never" or (.runs_locally == "mac" and $os != "macos"))
-       | {command, runs_locally}] end'
+  local show="" caps=""
+  if [ "$(printf '%s' "$1" | jq -r '.recorded and any(.checks[]; .needs != [])')" != true ]; then echo '[]'; return 0; fi
+  show=$("$SCRIPT_DIR/merge-gate.sh" show) || die "could not tell this machine's capabilities (merge-gate.sh show)"
+  caps=$(printf '%s' "$show" | jq -c .capabilities)
+  printf '%s' "$1" | jq -c --argjson caps "$caps" '
+    [.checks[] | {command, needs, missing: (.needs - $caps)} | select(.missing != [])]'
 }
 
 cmd_ci_only() {
@@ -155,6 +157,8 @@ EOF
   if [ -n "${run[*]+x}" ]; then priority_init || exit 1; fi
   if [ "$WORKER" = 1 ] && [ "$recorded" = true ]; then
     suite=${SUITE:-$(cmd_suite)}
+  fi
+  if [ "$WORKER$LEAVE_CI" != 00 ] && [ "$recorded" = true ]; then
     ci=$(ci_only_json "$json")
   fi
   if [ -n "$OUT" ]; then
@@ -169,9 +173,9 @@ EOF
       continue
     fi
     local where=""
-    where=$(printf '%s' "$ci" | jq -r --arg c "$cmd" '.[] | select(.command == $c) | .runs_locally')
+    where=$(printf '%s' "$ci" | jq -r --arg c "$cmd" '.[] | select(.command == $c) | "needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", "))"')
     if [ -n "$where" ]; then
-      skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" --arg w "$where" '. + ["\($c): runs on CI on the branch (runs_locally: \($w))"]')
+      skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" --arg w "$where" '. + ["\($c): runs on CI on the branch (\($w))"]')
       continue
     fi
     i=$((i + 1))

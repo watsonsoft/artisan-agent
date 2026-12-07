@@ -1327,11 +1327,11 @@ You are the worker for ticket $t, attempt $n, in run $RUN_ID.
 - Expected output: $expected
 - Plugin version this wave: $plugin_version. Guardrails in force for this wave, with their versions: run $SCRIPT_DIR/guardrails.sh resolve --run-dir $RUN_DIR --ticket $t (an area-scoped guardrail is listed only if this ticket touches its area; plugin version and source commits are in the state file's latest wave). Follow them; product beats team beats individual.
 - Write the evidence record to the result file named below, as in $PLUGIN_DIR/references/evidence-record.md.
-- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when the recorded checks include one with runs_locally: never (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/$t branch and waits for the gate workflow. Make no other push.
+- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when a recorded check needs something your machine lacks (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/$t branch and waits for the gate workflow. Make no other push.
 - The one merge you make: before hand-in, merge the current integration branch ($([ "$urgent" = true ] && main_branch || echo "$ib")) into your branch if it moved since your base, then rerun your covering tests, guard tests and checks on the result; name the integration commit you merged in the record's integration_merge (null when it had not moved).
 - Dependencies (such as node_modules) are installed by the project's worktree_setup before you start. If a tool is "not found" or a module is missing, that is a setup failure, not a code failure: say so in your notes and don't change the code to work around it.
 EOF
-  # The checks this machine leaves to CI on the branch (runs_locally: never, or mac off macOS):
+  # The checks this machine leaves to CI on the branch (a need it lacks, #542):
   # the brief names each and requires worker-ci.sh for them (#476).
   local ci_checks=
   ci_checks=$( (cd "$MAIN" && "$SCRIPT_DIR/checks.sh" ci-only) 2>/dev/null | sed 's/^/  - /') || ci_checks=

@@ -300,7 +300,7 @@ test_the_worker_brief_allows_only_worker_ci_to_push() {
   assert_contains "$brief" "Do not close the ticket, edit the tracker or merge."
   assert_contains "$brief" "before hand-in, merge the current integration branch (run/r1) into your branch if it moved since your base"
   assert_contains "$brief" "worker-ci.sh"
-  assert_contains "$brief" "runs_locally"
+  assert_contains "$brief" "needs something your machine lacks"
   assert_contains "$brief" "Make no other push"
 }
 
