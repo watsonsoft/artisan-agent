@@ -226,9 +226,9 @@ cmd_build() {
   [ -f "$prices" ] || die "no price table: $prices"
 
   if [ -n "$config" ]; then
-    cfg=$("$SCRIPT_DIR/config.sh" show --file "$config") || exit 1
+    cfg=$("$SCRIPT_DIR/config.sh" show --fetch --file "$config") || exit 1
   elif git rev-parse --git-common-dir >/dev/null 2>&1; then
-    cfg=$("$SCRIPT_DIR/config.sh" show) || exit 1
+    cfg=$("$SCRIPT_DIR/config.sh" show --fetch) || exit 1
   else
     cfg=$("$SCRIPT_DIR/config.sh" defaults) || exit 1 # outside a repository: no project config
   fi
