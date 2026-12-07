@@ -70,6 +70,20 @@ test_mg_a_green_ci_run_for_the_merge_commit_records_the_merge_and_no_suite_runs_
   assert_eq null "$(state_get '.ci_gate')" "no gate left in progress"
 }
 
+test_mg_auto_follows_the_runs_project_when_a_merge_is_called_from_outside_it() {
+  setup_ci
+  unset ARTISAN_MERGE_GATE
+  rm "$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  verified_ticket
+  cd "$TEST_TMPDIR"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq ci "$(state_get '.tickets["1"].suite.mode')"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran on this machine"
+}
+
 # A red CI run whose failed jobs' log is the canned Playwright and run.sh
 # output in fixtures/ci-logs (gh run view --log-failed). Red because of the
 # ticket's hello.txt, so the base (#195) stays green and the rerun red.

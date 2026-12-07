@@ -329,7 +329,7 @@ cmd_start() {
   # On a machine whose merge gate runs on CI (merge-gate.sh), the verifier
   # leaves a recorded check that is the run's suite command to that gate, as a
   # worker does (checks.sh run --worker); it runs every other recorded check.
-  gate=$("$SCRIPT_DIR/merge-gate.sh" mode) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
+  gate=$(run_gate_mode) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
   if [ -n "$suite" ] && [ "$gate" = ci ]; then leave=$suite; fi
   # And a recorded check this machine can't run (needs, #542) is the
   # worker's CI run on its branch: judge checks that run instead.
