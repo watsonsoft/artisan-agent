@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# The CI provider dispatcher (ADR 0007, #539): the one way the pipeline talks
+# to CI. It picks the project's provider and hands each operation to that
+# provider's adapter, scripts/lib/ci-provider-<provider>.sh. GitHub Actions is
+# the first adapter. tests/ci-provider-contract.sh is the contract every
+# adapter passes.
+#
+# Usage:
+#   ci-provider.sh provider
+#       The provider this project names: ci_gate.provider in
+#       .artisan-agent/config.yml, github-actions when it names none.
+#   ci-provider.sh [--provider P] --repo O/N --workflow FILE OPERATION [ARGS]
+#       Runs OPERATION on provider P (default: as `provider` prints it).
+#
+# The run shape: a run is JSON {databaseId, headSha, status, conclusion, url}.
+# status is "completed" once the run has a conclusion: "success" is green,
+# "failure" or "timed_out" red, anything else (cancelled, null) no verdict.
+#
+# Run operations, required of every provider:
+#   start REF [KEY=VALUE...]   start a run on REF with those parameters
+#                              (exit 75: refused for the provider's API limit)
+#   find-run REF SHA           the newest run on REF for exactly SHA: the
+#                              run's handle; empty while none is listed
+#   view ID [FIELDS]           the run, with `attempt` (grows on each rerun)
+#   started ID                 0 when a runner has taken the run
+#   cancel ID                  stop a run that has not finished
+#   failed-jobs ID             "<job id>\t<name>" per failed job
+#   log ID                     the failed jobs' log, "<job>\t<step>\t<line>"
+#   list-runs [--limit N]      recent runs, newest first, each with
+#                              createdAt and updatedAt
+#   run-params ID              the parameters the run started with, as a JSON
+#                              object; fails, with why on stdout, when it
+#                              can't show them
+#   param-defaults DIR SHA     the workflow's declared parameters at SHA in
+#                              the checkout DIR, {name: default}
+#   capabilities               {provider, rerun_failed, test_report,
+#                              infra_signals, runner_signals, api_budget}
+#
+# Optional capabilities; a provider without one exits 64, and the merge gate
+# takes its safe path (no rerun, no test names, no infrastructure verdict, no
+# API wait):
+#   rerun-failed ID            rerun only the failed work on the same run
+#   test-report ID             structured test lines, "<job>\t\t<line>"
+#   infra-failure < VIEW       {infrastructure, flaky, failed_steps}
+#   step-summary ID            {failed_steps, flaky}
+#   runner-shortage < VIEW     the jobs no runner took, when that is all that
+#                              failed (fails otherwise)
+#   api-budget                 "<calls left> <reset epoch second>"
+#
+# Exit: the operation's own; 2 usage or a provider with no adapter; 64 an
+# operation the provider does not support.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "ci-provider.sh: $*" >&2; exit 2; }
+
+# The project's provider: ci_gate.provider, else github-actions (a project
+# with ci_gate.workflow and no provider, or no config at all).
+project_provider() {
+  local v=""
+  v=$("$SCRIPT_DIR/config.sh" show 2>/dev/null | jq -r '.ci_gate.provider // empty' 2>/dev/null) || v=""
+  printf '%s\n' "${v:-github-actions}"
+}
+
+[ $# -gt 0 ] || usage
+if [ "$1" = provider ]; then project_provider; exit 0; fi
+
+PROVIDER= CI_REPO= CI_WF=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --provider) [ $# -ge 2 ] || usage; PROVIDER=$2; shift 2 ;;
+    --repo) [ $# -ge 2 ] || usage; CI_REPO=$2; shift 2 ;;
+    --workflow) [ $# -ge 2 ] || usage; CI_WF=$2; shift 2 ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || usage
+[ -n "$PROVIDER" ] || PROVIDER=$(project_provider)
+case "$PROVIDER" in '' | *[!a-z0-9-]*) die "not a provider name: \"$PROVIDER\"" ;; esac
+ADAPTER="$SCRIPT_DIR/lib/ci-provider-$PROVIDER.sh"
+[ -f "$ADAPTER" ] || die "no adapter for CI provider \"$PROVIDER\" (ci_gate.provider): $ADAPTER does not exist"
+export CI_REPO CI_WF
+# shellcheck source=lib/ci-provider-github-actions.sh
+source "$ADAPTER"
+
+op=$1
+shift
+fn="op_${op//-/_}"
+case "$op" in *[!a-z-]*) fn= ;; esac
+if [ -z "$fn" ] || ! declare -F "$fn" >/dev/null; then
+  echo "ci-provider.sh: $PROVIDER does not support \"$op\"" >&2
+  exit 64
+fi
+set +e
+"$fn" "$@"

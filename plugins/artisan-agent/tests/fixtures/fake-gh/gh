@@ -92,6 +92,7 @@
 #   gh api repos/<repo>/actions/runs/<id>                  the run, with run_attempt
 #   gh api repos/<repo>/actions/runs/<id>/jobs             the failed jobs, one per job name in the log file
 #   gh api repos/<repo>/actions/jobs/<n>/logs              the nth job's raw log lines (no job or step prefix)
+#   gh run cancel <id> [-R repo]  a run not completed concludes cancelled, with its unfinished jobs
 #   gh run rerun <id> [-R repo] [--failed]
 #                         a new attempt of the run (attempt + 1, as GitHub numbers them), concluded
 #                         at once: the file ci-rerun-outcome if the test wrote one, else as the
@@ -331,7 +332,9 @@ case "${1:-} ${2:-}" in
         # The failed jobs, from the log file the test wrote: one job per distinct name, numbered from 1.
         # A run with its own log file numbers its jobs <run id>000 + n, so the logs call below finds that file.
         lf="$FAKE_GH_DIR/ci-log-failed-$n"; base=0; [ -f "$lf" ] && base=$((n * 1000)); [ -f "$lf" ] || lf="$FAKE_GH_DIR/ci-log-failed"
-        if [ -f "$lf" ]; then cut -f1 "$lf" | awk '!s[$0]++' | jq -Rc --slurp --argjson b "$base" 'split("\n")[:-1] | {jobs: (to_entries | map({id: ($b + .key + 1), name: .value, conclusion: "failure"}))}'
+        # A green run has no failed jobs.
+        if [ "$(jq -r .conclusion "$FAKE_GH_DIR/run-$n.json")" = success ]; then echo '{"jobs": []}'
+        elif [ -f "$lf" ]; then cut -f1 "$lf" | awk '!s[$0]++' | jq -Rc --slurp --argjson b "$base" 'split("\n")[:-1] | {jobs: (to_entries | map({id: ($b + .key + 1), name: .value, conclusion: "failure"}))}'
         else echo '{"jobs": []}'; fi ;;
       repos/*/actions/jobs/*/logs)
         n=${path%/logs}; n=${n##*/}
@@ -623,6 +626,23 @@ case "${1:-} ${2:-}" in
           elif (.name | IN($nr[])) then . + {status: "completed", conclusion: "cancelled", no_runner: true}
           else . + {status: $s.status, conclusion: $s.conclusion} | del(.no_runner) end]
       | if .conclusion == "success" and any(.jobs[]; .no_runner) then .conclusion = "failure" else . end' "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
+  "run cancel")
+    # Cancels a run not yet completed: it and its unfinished jobs conclude cancelled.
+    shift 2
+    id=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -R|--repo) check_repo "$2"; shift 2 ;;
+        -*) echo "gh (fake): run cancel: unsupported: $1" >&2; exit 1 ;;
+        *) id=$1; shift ;;
+      esac
+    done
+    f="$FAKE_GH_DIR/run-$id.json"
+    [ -f "$f" ] || { echo "gh: run $id not found (HTTP 404)" >&2; exit 1; }
+    jq -e '.status != "completed"' "$f" >/dev/null || { echo "gh: Cannot cancel a workflow run that is completed (HTTP 409)" >&2; exit 1; }
+    jq '.status = "completed" | .conclusion = "cancelled"
+      | .jobs = [.jobs[] | if .status == "completed" then . else . + {status: "completed", conclusion: "cancelled"} end]' \
+      "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
   "project "*)
     # A GitHub Project board (#146): project-<owner>-<number>.json, which the
     # test writes: {id, fields: [{id, name, type, options?: [{id, name}]}],
