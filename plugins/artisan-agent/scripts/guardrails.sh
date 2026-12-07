@@ -105,8 +105,9 @@ die() { state_die 1 "guardrails.sh: $*"; }
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HOME_DIR=${ARTISAN_HOME:-$CFG/artisan-agent}
-TEAM_CACHE=${ARTISAN_TEAM_CACHE:-$CFG/artisan-agent-team}
-TEAM_URL_BASE=${ARTISAN_TEAM_URL_BASE:-https://github.com/}
+. "$SCRIPT_DIR/lib/config-lib.sh"
+TEAM_CACHE=$STANDARDS_CACHE
+TEAM_URL_BASE=$STANDARDS_URL_BASE
 PRODUCT_FILE=.artisan-agent/guardrails.jsonl
 SHARED_FILE=guardrails.jsonl   # at the root of the team repo and of the individual home
 
@@ -146,9 +147,9 @@ main_ref() { # main checkout -> a ref, or nothing
 team_repo() { # main checkout -> owner/name or nothing
   local f="$1/.artisan-agent/config.yml"
   [ -f "$f" ] || return 0
-  "$SCRIPT_DIR/config.sh" get team_guardrails_repo --file "$f" 2>/dev/null | jq -r '. // empty' || true
+  "$SCRIPT_DIR/config.sh" get agent_standards_repo --file "$f" 2>/dev/null | jq -r '. // empty' || true
 }
-team_dir() { printf '%s/%s\n' "$TEAM_CACHE" "$(printf %s "$1" | tr / _)"; }
+team_dir() { standards_dir "$1"; }
 
 # fetch_team repo -> the clone's directory, at origin/main
 fetch_team() {
@@ -527,7 +528,7 @@ move_guardrail() {
       else
         local repo= tdir=
         repo=$(team_repo "$m")
-        [ -n "$repo" ] || die "no team_guardrails_repo in .artisan-agent/config.yml"
+        [ -n "$repo" ] || die "no agent_standards_repo in .artisan-agent/config.yml"
         tdir=$(fetch_team "$repo")
         dir="$TEAM_CACHE/wt-$(printf %s "$repo" | tr / _)-$id"
         git -C "$tdir" worktree add -q -b "$branch" "$dir" origin/main >/dev/null 2>&1 || die "could not add a worktree for $branch"

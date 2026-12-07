@@ -92,14 +92,19 @@ main_checkout() {
 # BOARD: tracker.board as JSON, or empty when the project sets none.
 BOARD=
 read_board() {
-  local f="" out=""
+  local f="" out="" err=""
   [ -n "$MAIN" ] || return 0
   f="$MAIN/.artisan-agent/config.yml"
-  [ -f "$f" ] && grep -q '^tracker:' "$f" || return 0
-  if ! out=$("$SCRIPT_DIR/config.sh" get tracker.board --file "$f" 2>&1); then
-    warn "cannot read tracker.board from $f ($out); nothing goes on a board"
+  # A board comes from the project's config or its Agent standards repo's.
+  [ -f "$f" ] && grep -Eq '^(tracker|agent_standards_repo|team_guardrails_repo):' "$f" || return 0
+  err=$(mktemp "${TMPDIR:-/tmp}/board-config.XXXXXX")
+  if ! out=$("$SCRIPT_DIR/config.sh" get tracker.board --file "$f" 2>"$err"); then
+    warn "cannot read tracker.board from $f ($(cat "$err")); nothing goes on a board"
+    rm -f "$err"
     return 0
   fi
+  cat "$err" >&2
+  rm -f "$err"
   [ "$(jq -r 'type == "object" and (.owner // "") != "" and (.number // null) != null' <<<"$out")" = true ] || return 0
   BOARD=$(jq -c . <<<"$out")
 }
