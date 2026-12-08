@@ -1,0 +1,1 @@
+{"name": "notes", "dependencies": {"express": "^4.0.0", "redis": "^4.0.0"}}
