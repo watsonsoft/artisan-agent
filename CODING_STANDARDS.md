@@ -33,3 +33,4 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - Code runs on macOS bash 3.2, which CI tests: no `mapfile`, associative arrays, `${x,,}` or `&>>`.
 - `hooks.json` is generated: change the generator, not the file (`main-checkout`).
 - Before hand-in, run `bash plugins/artisan-agent/tests/run.sh --guard` as well as the tests covering your change.
+- Apple's bash 3.2 reads ranges such as `[a-z]` by the locale. Set `LC_ALL=C` where a bash pattern must tell upper case from lower.
