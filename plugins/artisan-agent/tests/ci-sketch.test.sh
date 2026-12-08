@@ -32,6 +32,51 @@ test_a_repo_with_only_a_dockerfile_gets_its_stack_and_nothing_guessed() {
   assert_eq '{"component":"bare","path":".","stack":"Python","io":"","journeys":"","deploy":""}' "$(rows "$R")"
 }
 
+# Deploy cells come only from content that states the target (#553 attempt 3).
+node_repo() { # name
+  R="$TEST_TMPDIR/$1"
+  mkdir -p "$R" && printf '{"name":"%s"}' "$1" >"$R/package.json"
+}
+
+deploy_of() { # dir
+  "$SKETCH" scan --repo "$1" | jq -r '.[0].deploy'
+}
+
+test_an_app_yaml_that_is_not_app_engine_config_leaves_deploy_blank() {
+  node_repo settings
+  printf 'name: my-settings\nlog_level: debug\n' >"$R/app.yaml"
+  assert_eq "" "$(deploy_of "$R")"
+}
+
+test_an_app_yaml_with_a_runtime_is_app_engine() {
+  node_repo gae
+  printf 'runtime: nodejs20\n' >"$R/app.yaml"
+  assert_eq "Google App Engine" "$(deploy_of "$R")"
+}
+
+test_serverless_yml_names_its_provider_or_stays_blank() {
+  node_repo gcf
+  printf 'service: x\nprovider:\n  name: google\n' >"$R/serverless.yml"
+  assert_eq "" "$(deploy_of "$R")"
+  node_repo lam
+  printf 'service: x\nprovider:\n  name: aws\n  runtime: nodejs20.x\n' >"$R/serverless.yml"
+  assert_eq "AWS Lambda" "$(deploy_of "$R")"
+}
+
+test_a_deploy_command_in_a_comment_or_a_dry_run_is_not_a_deploy_target() {
+  node_repo quiet
+  mkdir -p "$R/.github/workflows"
+  printf 'jobs:\n  b:\n    steps:\n      # we do not run fly deploy any more\n      - run: npm publish --dry-run\n' \
+    >"$R/.github/workflows/ci.yml"
+  assert_eq "" "$(deploy_of "$R")"
+}
+
+test_a_dependency_maps_to_io_only_in_its_own_ecosystem() {
+  node_repo rocketish
+  printf '{"name":"rocketish","dependencies":{"rocket":"1.0.0","pg":"8"}}' >"$R/package.json"
+  assert_eq "PostgreSQL" "$("$SKETCH" scan --repo "$R" | jq -r '.[0].io')"
+}
+
 test_a_repo_with_nothing_to_read_has_no_rows() {
   mkdir -p "$TEST_TMPDIR/empty"
   assert_eq '[]' "$("$SKETCH" scan --repo "$TEST_TMPDIR/empty" | jq -c .)"
@@ -128,4 +173,16 @@ test_the_skill_follows_the_journey_step() {
   assert_contains "$text" "ci-sketch.sh write"
   assert_contains "$text" ".artisan-agent/ci.md"
   assert_contains "$text" "Approve the CI plan"
+}
+
+# The journey step reads the sketch from personas, ADRs and the README too:
+# the skill reads them and fills a blank only where one states the cell.
+test_the_skill_reads_personas_adrs_and_the_readme_for_stated_cells() {
+  local text=
+  text=$(cat "$SKILL")
+  assert_contains "$text" "DESIGN_STANDARDS.md"
+  assert_contains "$text" "docs/adr/"
+  assert_contains "$text" "README"
+  assert_contains "$text" "states it outright"
+  assert_not_contains "$text" "Don't fill one from the README"
 }

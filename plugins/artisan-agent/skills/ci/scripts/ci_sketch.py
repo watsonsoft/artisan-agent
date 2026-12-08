@@ -20,22 +20,30 @@ MAX_DEPTH = 3
 BUILD_FILES = ["package.json", "go.mod", "Cargo.toml", "pyproject.toml", "requirements.txt",
                "setup.py", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json"]
 
-# Dependency name -> the I/O it shows a component owns. Exact names only.
+# Dependency -> the I/O it shows a component owns, keyed by ecosystem so a
+# name means the package it names there and nowhere else. Exact names only.
 IO_DEPS = {
-    "PostgreSQL": ["pg", "postgres", "github.com/lib/pq", "github.com/jackc/pgx/v5", "github.com/jackc/pgx/v4",
-                   "psycopg", "psycopg2", "psycopg2-binary", "asyncpg", "tokio-postgres", "postgresql"],
-    "MySQL": ["mysql", "mysql2", "github.com/go-sql-driver/mysql", "pymysql", "mysqlclient"],
-    "SQLite": ["sqlite3", "better-sqlite3", "github.com/mattn/go-sqlite3", "rusqlite"],
-    "Redis": ["redis", "ioredis", "github.com/redis/go-redis/v9", "github.com/go-redis/redis/v8"],
-    "MongoDB": ["mongodb", "mongoose", "pymongo", "go.mongodb.org/mongo-driver", "motor"],
-    "HTTP API": ["express", "fastify", "koa", "@hapi/hapi", "@nestjs/core", "flask", "fastapi", "django",
-                 "github.com/gin-gonic/gin", "github.com/labstack/echo/v4", "github.com/go-chi/chi/v5",
-                 "actix-web", "axum", "rocket", "sinatra", "rails"],
-    "Kafka": ["kafkajs", "github.com/IBM/sarama", "github.com/Shopify/sarama", "confluent-kafka", "rdkafka"],
-    "RabbitMQ": ["amqplib", "pika", "lapin", "github.com/rabbitmq/amqp091-go"],
-    "S3": ["@aws-sdk/client-s3", "aws-sdk-s3"],
+    "PostgreSQL": {"npm": ["pg", "postgres"], "go": ["github.com/lib/pq", "github.com/jackc/pgx/v5", "github.com/jackc/pgx/v4"],
+                   "pypi": ["psycopg", "psycopg2", "psycopg2-binary", "asyncpg"], "cargo": ["tokio-postgres", "postgres"],
+                   "gem": ["pg"]},
+    "MySQL": {"npm": ["mysql", "mysql2"], "go": ["github.com/go-sql-driver/mysql"], "pypi": ["pymysql", "mysqlclient"],
+              "gem": ["mysql2"]},
+    "SQLite": {"npm": ["sqlite3", "better-sqlite3"], "go": ["github.com/mattn/go-sqlite3"], "cargo": ["rusqlite"],
+               "gem": ["sqlite3"]},
+    "Redis": {"npm": ["redis", "ioredis"], "go": ["github.com/redis/go-redis/v9", "github.com/go-redis/redis/v8"],
+              "pypi": ["redis"], "cargo": ["redis"], "gem": ["redis"]},
+    "MongoDB": {"npm": ["mongodb", "mongoose"], "go": ["go.mongodb.org/mongo-driver"], "pypi": ["pymongo", "motor"],
+                "cargo": ["mongodb"]},
+    "HTTP API": {"npm": ["express", "fastify", "koa", "@hapi/hapi", "@nestjs/core"],
+                 "pypi": ["flask", "fastapi", "django"],
+                 "go": ["github.com/gin-gonic/gin", "github.com/labstack/echo/v4", "github.com/go-chi/chi/v5"],
+                 "cargo": ["actix-web", "axum", "rocket"], "gem": ["sinatra", "rails"]},
+    "Kafka": {"npm": ["kafkajs"], "go": ["github.com/IBM/sarama", "github.com/Shopify/sarama"],
+              "pypi": ["confluent-kafka"], "cargo": ["rdkafka"]},
+    "RabbitMQ": {"npm": ["amqplib"], "pypi": ["pika"], "cargo": ["lapin"], "go": ["github.com/rabbitmq/amqp091-go"]},
+    "S3": {"npm": ["@aws-sdk/client-s3"], "cargo": ["aws-sdk-s3"]},
 }
-DEP_IO = {dep: label for label, deps in IO_DEPS.items() for dep in deps}
+DEP_IO = {(eco, dep): label for label, ecos in IO_DEPS.items() for eco, deps in ecos.items() for dep in deps}
 
 # docker-compose image (base name) -> I/O.
 IMAGE_IO = {"postgres": "PostgreSQL", "mysql": "MySQL", "mariadb": "MySQL", "redis": "Redis",
@@ -45,9 +53,16 @@ IMAGE_IO = {"postgres": "PostgreSQL", "mysql": "MySQL", "mariadb": "MySQL", "red
 IMAGE_STACK = {"python": "Python", "node": "Node.js", "golang": "Go", "rust": "Rust", "ruby": "Ruby",
                "php": "PHP", "openjdk": "Java", "eclipse-temurin": "Java", "amazoncorretto": "Java"}
 
+# Deploy config -> target. The file name alone states it for these.
 DEPLOY_FILES = {"vercel.json": "Vercel", "netlify.toml": "Netlify", "fly.toml": "Fly.io",
-                "wrangler.toml": "Cloudflare Workers", "wrangler.json": "Cloudflare Workers",
-                "serverless.yml": "AWS Lambda", "app.yaml": "Google App Engine"}
+                "wrangler.toml": "Cloudflare Workers", "wrangler.json": "Cloudflare Workers"}
+
+# These names are used for other things too, so the content has to state the
+# target: App Engine config has a top-level runtime, a serverless.yml its provider.
+DEPLOY_CONTENT = {
+    "app.yaml": (r"^runtime:\s*\S", "Google App Engine"),
+    "serverless.yml": (r"^provider:\s*(aws\s*$|\n(?:[ \t]+.*\n)*?[ \t]+name:\s*aws\s*$)", "AWS Lambda"),
+}
 
 DEPLOY_COMMANDS = [
     (r"\b(flyctl|fly) deploy\b", "Fly.io"),
@@ -101,7 +116,7 @@ def node_facts(d):
     stack = ["Node.js"]
     if "typescript" in deps | dev or os.path.exists(os.path.join(d, "tsconfig.json")):
         stack.append("TypeScript")
-    return pkg.get("name") or "", stack, deps
+    return pkg.get("name") or "", stack, {("npm", dep) for dep in deps}
 
 
 def go_facts(d):
@@ -112,7 +127,7 @@ def go_facts(d):
     for block in re.findall(r"^require\s*\((.*?)^\)", text, re.M | re.S):
         deps.update(line.split()[0] for line in block.splitlines() if line.strip() and not line.strip().startswith("//"))
     deps.update(re.findall(r"^require\s+([^\s(]+)\s", text, re.M))
-    return name, ["Go"], deps
+    return name, ["Go"], {("go", dep) for dep in deps}
 
 
 def toml_section(text, header):
@@ -128,7 +143,7 @@ def toml_name(text, header):
 def cargo_facts(d):
     text = read_text(os.path.join(d, "Cargo.toml"))
     deps = set(re.findall(r"^([A-Za-z0-9_-]+)\s*=", toml_section(text, "dependencies"), re.M))
-    return toml_name(text, "package"), ["Rust"], deps
+    return toml_name(text, "package"), ["Rust"], {("cargo", dep) for dep in deps}
 
 
 def requirement_names(lines):
@@ -148,7 +163,7 @@ def python_facts(d):
     if m:
         deps |= requirement_names(re.findall(r'"([^"]+)"', m.group(1)))
     deps |= set(k.lower() for k in re.findall(r"^([A-Za-z0-9_.-]+)\s*=", toml_section(text, "tool.poetry.dependencies"), re.M))
-    return name, ["Python"], deps
+    return name, ["Python"], {("pypi", dep) for dep in deps}
 
 
 def maven_facts(d):
@@ -158,7 +173,7 @@ def maven_facts(d):
 
 
 def build_facts(d, files):
-    """(name, stack list, dependency names) from the directory's build files."""
+    """(name, stack list, {(ecosystem, dependency)}) from the directory's build files."""
     name, stack, deps = "", [], set()
     readers = [("package.json", node_facts), ("go.mod", go_facts), ("Cargo.toml", cargo_facts),
                ("pom.xml", maven_facts)]
@@ -175,7 +190,7 @@ def build_facts(d, files):
         stack.append("JVM (Gradle)")
     if "Gemfile" in files:
         stack.append("Ruby")
-        deps |= set(re.findall(r"^\s*gem\s+['\"]([^'\"]+)", read_text(os.path.join(d, "Gemfile")), re.M))
+        deps |= {("gem", g) for g in re.findall(r"^\s*gem\s+['\"]([^'\"]+)", read_text(os.path.join(d, "Gemfile")), re.M)}
     if "composer.json" in files:
         stack.append("PHP")
     if any(f.endswith(".csproj") for f in files):
@@ -196,6 +211,24 @@ def workflow_texts(repo):
         texts += [read_text(os.path.join(wf, f)) for f in sorted(os.listdir(wf)) if f.endswith((".yml", ".yaml"))]
     texts.append(read_text(os.path.join(repo, ".gitlab-ci.yml")))
     return texts
+
+
+def workflow_deploys(text):
+    """Deploy targets a workflow's commands state. A comment or a dry run deploys nothing."""
+    found = []
+    for line in text.splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", line)
+        if "--dry-run" in line:
+            continue
+        found += [label for rx, label in DEPLOY_COMMANDS if re.search(rx, line)]
+    return found
+
+
+def config_deploys(d, files):
+    found = [label for f, label in DEPLOY_FILES.items() if f in files]
+    found += [label for f, (rx, label) in DEPLOY_CONTENT.items()
+              if f in files and re.search(rx, read_text(os.path.join(d, f)), re.M)]
+    return found
 
 
 def compose_io(repo):
@@ -227,7 +260,7 @@ def scan(repo):
     repo = os.path.abspath(repo)
     dirs = component_dirs(repo)
     single = len(dirs) == 1
-    repo_deploy = [label for text in workflow_texts(repo) for rx, label in DEPLOY_COMMANDS if re.search(rx, text)]
+    repo_deploy = [label for text in workflow_texts(repo) for label in workflow_deploys(text)]
     journey_list = journeys(repo)
     rows = []
     for rel in dirs:
@@ -236,7 +269,7 @@ def scan(repo):
         name, stack, deps = build_facts(d, files)
         name = name or os.path.basename(d if rel != "." else repo)
         io = [DEP_IO.get(dep, "") for dep in deps]
-        deploy = [label for f, label in DEPLOY_FILES.items() if f in files]
+        deploy = config_deploys(d, files)
         if single:
             # Repo-wide facts belong to the one component there is.
             io += compose_io(repo)
