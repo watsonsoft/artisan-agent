@@ -30,7 +30,7 @@
 #                     counts: {passed: null, failed: null}, summary, ci_run}
 #                     (ci_run: worker-ci.sh run's record, with failing_tests
 #                     when red; no verdict has ran: false and why). The run
-#                     is the project's gate workflow, not CMD. --repo,
+#                     is the project's gate workflow, not CMD, and command names it. --repo,
 #                     --timeout-minutes and --wait-run go to worker-ci.sh.
 #                     The default branch is never pushed for it.
 #         setup failed: not run, with reason: "setup" and the log, and why
@@ -108,7 +108,7 @@ ci_suite() {
     0|7|19) ;;
     *) not_run "$sha" "$cmd" "no suite host is set and the CI run could not start (worker-ci.sh exit $rc)"; return ;;
   esac
-  jq -nc --arg s "$sha" --arg c "$cmd" --argjson rc "$rc" --argjson r "$rec" '
+  jq -nc --arg s "$sha" --arg c "$wf" --argjson rc "$rc" --argjson r "$rec" '
     {where: "ci", ran: ($rc != 19), commit: $s, command: $c}
     + (if $rc == 19 then {why: $r.why} else
         {passed: ($rc == 0), counts: {passed: null, failed: null},

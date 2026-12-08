@@ -188,14 +188,14 @@ cmd_merge_batch() {
 }
 
 cmd_suite_host() {
-  local want="${1:-}" f="$HOME_DIR/host.json" tmp=
+  local want="${1:-}" f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp=
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
   if [ -z "$want" ]; then
     { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq -c '{suite_host: (.suite_host | if . == "" then null else . end)}'
     return
   fi
   [ "$want" != none ] || want=
-  mkdir -p "$HOME_DIR"
+  mkdir -p "$(dirname "$f")"
   tmp="$f.tmp.$$"
   { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq --arg h "$want" '.suite_host = $h' >"$tmp" && mv -f "$tmp" "$f"
   echo "suite_host is ${want:-none} in $f"

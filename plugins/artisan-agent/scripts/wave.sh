@@ -1345,7 +1345,7 @@ EOF
   suite_host=$(suite_host_setting "$MAIN")
   if [ -z "$suite_host" ]; then
     if (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.workflow 2>/dev/null | jq -e '(. // "") != ""' >/dev/null); then
-      printf -- '- No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/%s. That push is allowed too.\n' "$t" >>"$prompt"
+      printf -- '- No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/%s, pushing it through worker-ci.sh, so that push is allowed. Put its ci_run in ci_runs; it stands for any CI-only check too, so do not run worker-ci.sh again for the same commit.\n' "$t" >>"$prompt"
     fi
   elif suite_host_is_local "$suite_host"; then
     printf -- '- Machine: you are on %s, which is the suite host (%s). There is no ssh hop: worker-suite.sh runs the full suite here, in a fresh clone of your commit. Never ssh to %s.\n' "$me" "$suite_host" "$suite_host" >>"$prompt"

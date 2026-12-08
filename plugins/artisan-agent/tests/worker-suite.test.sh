@@ -155,6 +155,7 @@ test_ws_order_with_no_suite_host_a_gate_workflow_runs_it_as_a_worker_ci_run() {
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "ci true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
   assert_eq "$(git -C "$W" rev-parse HEAD) success ci.yml" "$(jq -r '"\(.commit) \(.ci_run.conclusion) \(.ci_run.workflow)"' <<<"$OUT")"
+  assert_eq ci.yml "$(jq -r .command <<<"$OUT")" "the gate workflow ran, not the recorded command"
   assert_eq "$(git -C "$W" rev-parse HEAD)" "$(git -C "$TEST_TMPDIR/origin.git" rev-parse refs/heads/agent/1)" "the branch was pushed"
   [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called with no suite host"
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran here"

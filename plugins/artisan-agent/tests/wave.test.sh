@@ -1365,3 +1365,14 @@ test_launch_goes_ahead_when_the_suite_host_does_not_answer() {
   start_and_launch
   assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"
 }
+
+# #543: with no suite host, the full suite's CI run is a push the brief allows,
+# said without contradicting "the only push".
+test_the_worker_brief_with_no_suite_host_and_a_gate_workflow_allows_the_ci_run() {
+  setup_wave
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/1, pushing it through worker-ci.sh, so that push is allowed."
+}

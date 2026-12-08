@@ -691,3 +691,9 @@ test_suite_host_is_unset_until_recorded_and_none_clears_it() {
   "$s" suite-host none >/dev/null
   assert_eq '{"suite_host":null}' "$("$s" suite-host)"
 }
+
+test_suite_host_goes_where_the_pipeline_reads_it_with_artisan_home_set() {
+  export ARTISAN_HOME="$TEST_TMPDIR/ahome"
+  "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host build-box >/dev/null
+  assert_eq build-box "$(jq -r .suite_host "$ARTISAN_HOME/host.json")"
+}
