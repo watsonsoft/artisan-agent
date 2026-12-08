@@ -401,6 +401,14 @@ YAML
   printf '%s\n' "$rel"
 }
 
+# gate-jobs DIR W (scripts/ci-provider.sh): W is a path in DIR, or a file name in .github/workflows.
+op_gate_jobs() {
+  local f="$1/.github/workflows/$2"
+  [ -f "$f" ] || f="$1/$2"
+  [ -f "$f" ] || { echo "ci-provider.sh: no gate workflow $2 in $1" >&2; return 1; }
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-gate-jobs.py" "$f"
+}
+
 # checklist [dir]: the CI checklist (#196, references/ci.md). Read-only: reads
 # the repo's workflows, test configs, .artisan-agent/config.yml and
 # CODING_STANDARDS.md `## Checks`, and prints one markdown table, an item per

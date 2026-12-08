@@ -46,9 +46,11 @@ The motivation never goes in the PR: it is committed to the individual home (`mo
    bash "$ps" apply "$wt" answers.json   # proves each check again; records only the proven ones
    bash "$ps" labels "$wt"         # GitHub only; creates just the missing labels
    bash "$ps" pre-commit
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh" unrecorded-jobs --dir "$wt"   # 16: no gate workflow
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh" unwaived --dir "$wt"
    bash "$ps" finish "$wt"         # push and open the PR, or "unchanged" and clean up
    ```
-   `begin` refuses while an earlier setup PR is still open: merge or close it, then rerun. If the motivation was answered: `printf '%s' "<their words>" | bash "$ps" motivation set`. If question 1 chose the individual level: ``bash "$ps" individual Guardrails '- `pr-boundaries`: one PR per <choice> (set at setup).'``.
+   `unrecorded-jobs` names each gate-workflow job that can block a merge and runs no recorded check, `unwaived` each unproven check with no waiver line. Both only name: put every line they print in the step 8 report (`references/checks.md`). `begin` refuses while an earlier setup PR is still open: merge or close it, then rerun. If the motivation was answered: `printf '%s' "<their words>" | bash "$ps" motivation set`. If question 1 chose the individual level: ``bash "$ps" individual Guardrails '- `pr-boundaries`: one PR per <choice> (set at setup).'``.
 8. **Report** in one table: what was created, what was kept (`kept:` lines, such as a plugin the project disabled on purpose, or a foreign pre-commit hook), which checks were proven and which were not trusted, the PR link, and where the motivation went. Under the table, give `apply`'s `tune:` line as it is: the one line saying where to tune the voice.
 
 ## The five questions
