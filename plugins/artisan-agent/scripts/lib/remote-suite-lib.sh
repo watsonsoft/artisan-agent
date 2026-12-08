@@ -4,11 +4,17 @@
 # so nothing on the host has to be set up per project and two runs never
 # share a checkout.
 #
+#   suite_host_setting DIR
+#       The suite host a worker in DIR sends its full suite to (#543), or
+#       nothing: suite_host in this machine's host.json (individual home),
+#       with no default; "" there says none. A machine with no suite_host key
+#       still reads the project's old ci_gate.fallback_host, until a setup
+#       rerun rewrites it. Needs jq and SCRIPT_DIR (for config.sh).
 #   suite_host_is_local HOST
 #       This machine is HOST (#438): its short hostname or full hostname is
 #       HOST, or HOST is one of the space-separated names in
 #       ARTISAN_SUITE_HOST_NAMES (the machine setting for a host whose name
-#       isn't its hostname: the home PC is "home-wsl" to the other machines).
+#       isn't its hostname: an ssh alias the other machines use for it).
 #   remote_host_up HOST
 #       HOST answers ssh within 10 seconds, or is this machine (no ssh then).
 #       Fails for an empty HOST.
@@ -61,6 +67,18 @@ suite_clone_script() {
       "$(suite_timed_command "$setup" "$secs")" "$secs" "$REMOTE_SETUP_FAILED"
   fi
   printf '%s\n' "$cmd"
+}
+
+suite_host_setting() {
+  local f="${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json" h=""
+  if [ -f "$f" ]; then
+    if ! h=$(jq -r 'if has("suite_host") then "=" + (.suite_host // "") else "" end' "$f" 2>/dev/null); then
+      echo "suite host: $f is not readable JSON" >&2; h=""
+    fi
+    case "$h" in =*) printf '%s\n' "${h#=}"; return 0 ;; esac
+  fi
+  h=$(cd "$1" && "$SCRIPT_DIR/config.sh" get ci_gate.fallback_host 2>/dev/null) || return 0
+  jq -r '. // ""' <<<"$h"
 }
 
 suite_host_is_local() {

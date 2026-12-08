@@ -11,7 +11,9 @@
 #
 # Usage:
 #   worker-ci.sh run [--dir D] [--branch B] [--repo O/N] [--remote R]
-#                    [--timeout-minutes M] [--wait-run ID]
+#                    [--timeout-minutes M] [--wait-run ID] [--full-suite]
+#       --full-suite (worker-suite.sh, with no suite host, #543) runs the
+#       gate workflow even when this machine can run every check.
 #       push B (default: D's current branch; D defaults to the top of the
 #       checkout holding the current directory) at its tip to R (default
 #       origin), start the gate workflow (ci_gate.workflow in the project
@@ -73,7 +75,7 @@ ci() { "$SCRIPT_DIR/ci-provider.sh" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --
 cmd_run() {
   local dir="" branch="" repo="" remote=origin timeout="" cfg="" wf="" inputs="" ci="" sha="" tree=""
   local run="" id="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-60} conclusion="" started="" f=""
-  local wait_run=""
+  local wait_run="" full_suite=0
   local -a params=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -82,6 +84,7 @@ cmd_run() {
       --repo) [ $# -ge 2 ] || usage; repo=$2; shift 2 ;;
       --remote) [ $# -ge 2 ] || usage; remote=$2; shift 2 ;;
       --timeout-minutes) [ $# -ge 2 ] || usage; timeout=$2; shift 2 ;;
+      --full-suite) full_suite=1; shift ;;
       --wait-run) [ $# -ge 2 ] || usage; wait_run=$2; shift 2 ;;
       *) usage ;;
     esac
@@ -90,7 +93,7 @@ cmd_run() {
   [ -n "$branch" ] || branch=$(git -C "$dir" symbolic-ref -q --short HEAD) || die "$dir is not on a branch; pass --branch"
   ci=$("$SCRIPT_DIR/checks.sh" ci-only --dir "$dir" | jq -Rsc 'split("\n") | map(select(. != ""))') \
     || die "could not read the recorded checks in $dir"
-  if [ "$ci" = '[]' ]; then
+  if [ "$ci" = '[]' ] && [ "$full_suite" -eq 0 ]; then
     jq -nc '{checks: [], why: "nothing to run on CI: this machine runs every recorded check (checks.sh ci-only)"}'
     return 16
   fi

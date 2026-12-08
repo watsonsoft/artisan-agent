@@ -1,6 +1,7 @@
-# worker-suite.sh (#406): a worker's full suite before hand-in, on the home PC
-# when it answers ssh, against the worker's own commit; else nothing runs and
-# the worker runs the guard and covering tests where it is.
+# worker-suite.sh (#406, #543): a worker's full suite before hand-in, against
+# the worker's own commit: on the suite host (suite_host in host.json) when one
+# is set, else as a worker CI run on its branch when the project has a gate
+# workflow, else nothing runs and the worker runs the guard and covering tests.
 
 WS="$PLUGIN_ROOT/scripts/worker-suite.sh"
 
@@ -98,7 +99,7 @@ test_ws_no_host_configured_falls_back() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   RC=0; OUT=$(cd "$W" && "$WS" run --host "" --log "$TEST_TMPDIR/suite.log" 2>/dev/null) || RC=$?
   assert_eq 17 "$RC" "$OUT"
-  assert_contains "$(jq -r .why <<<"$OUT")" "no host"
+  assert_contains "$(jq -r .why <<<"$OUT")" "no suite host"
   [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called with no host"
 }
 
@@ -119,11 +120,74 @@ test_ws_no_recorded_checks_is_16() {
   assert_eq false "$(jq -r .ran <<<"$OUT")"
 }
 
-test_ws_the_host_defaults_to_the_merge_gates_fallback_host() {
+# #543: the order. 1: the suite host the machine's host.json names.
+suite_host_setting() { # value
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  jq --arg h "$1" '.suite_host = $h' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+ws_default() { RC=0; OUT=$(cd "$W" && "$WS" run --log "$TEST_TMPDIR/suite.log" "$@" 2>"$TEST_TMPDIR/ws.err") || RC=$?; }
+
+# A gate workflow, a bare origin and the fake gh.
+gate_workflow() {
+  mkdir -p "$P/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >"$P/.artisan-agent/config.yml"
+  git clone -q --bare "$P" "$TEST_TMPDIR/origin.git"
+  git -C "$P" remote add origin "$TEST_TMPDIR/origin.git"
+  export FAKE_GH_DIR="$TEST_TMPDIR/gh" FAKE_GH_REMOTE="$TEST_TMPDIR/origin.git" ARTISAN_CI_POLL_SECONDS=0
+  mkdir -p "$FAKE_GH_DIR"
+  export PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+}
+
+test_ws_order_a_suite_host_in_host_json_runs_the_suite_there_even_with_a_gate_workflow() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1; gate_workflow
+  suite_host_setting build-box
+  ws_default
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "build-box true" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
+  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "build-box true"
+  [ ! -e "$FAKE_GH_DIR/calls" ] || fail "CI was called with a suite host set"
+}
+
+test_ws_order_with_no_suite_host_a_gate_workflow_runs_it_as_a_worker_ci_run() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1; gate_workflow
+  ws_default --repo local/sample
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "ci true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+  assert_eq "$(git -C "$W" rev-parse HEAD) success ci.yml" "$(jq -r '"\(.commit) \(.ci_run.conclusion) \(.ci_run.workflow)"' <<<"$OUT")"
+  assert_eq "$(git -C "$W" rev-parse HEAD)" "$(git -C "$TEST_TMPDIR/origin.git" rev-parse refs/heads/agent/1)" "the branch was pushed"
+  [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called with no suite host"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran here"
+}
+
+test_ws_order_with_no_suite_host_and_no_gate_workflow_nothing_runs() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
-  RC=0; OUT=$(cd "$W" && "$WS" run --log "$TEST_TMPDIR/suite.log" 2>/dev/null) || RC=$?
-  assert_eq 0 "$RC" "$OUT"
-  assert_eq home-wsl "$(jq -r .where <<<"$OUT")"
+  ws_default
+  assert_eq 17 "$RC" "$OUT"
+  assert_eq "local false" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "no suite host"
+  assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
+  [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called with no suite host: $(cat "$FAKE_SSH_LOG")"
+}
+
+test_ws_the_default_branch_is_never_pushed_for_a_ci_run() {
+  setup_project; fake_ssh; gate_workflow
+  git -C "$P" merge -q agent/1
+  RC=0; OUT=$(cd "$P" && "$WS" run --repo local/sample --log "$TEST_TMPDIR/suite.log" 2>/dev/null) || RC=$?
+  assert_eq 17 "$RC" "$OUT"
+  assert_contains "$(jq -r .why <<<"$OUT")" "default branch"
+  [ ! -e "$FAKE_GH_DIR/calls" ] || fail "CI was called from the default branch"
+}
+
+test_ws_an_old_fallback_host_in_the_project_config_still_works() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  mkdir -p "$P/.artisan-agent"
+  printf 'ci_gate:\n  fallback_host: old-box\n' >"$P/.artisan-agent/config.yml"
+  ws_default
+  assert_eq old-box "$(jq -r .where <<<"$OUT")"
+  suite_host_setting ""
+  ws_default
+  assert_eq 17 "$RC" "the machine's empty suite_host says none: $OUT"
 }
 
 test_ws_a_silent_suite_that_exits_1_is_red_not_a_fallback() {

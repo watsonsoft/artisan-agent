@@ -771,19 +771,20 @@ cmd_launch() {
     "$SCRIPT_DIR/budget.sh" guard "$RUN_DIR" >&2 || exit $?
   fi
 
-  # The suite host before anyone is dispatched (#423): every worker runs the
+  # The suite host, when one is set (#543), before anyone is dispatched (#423): every worker runs the
   # full suite there before hand-in (worker-suite.sh), so a host whose build
   # is broken fails them all the same way, each attempt. Its suite is
   # started on the integration tip and given a few seconds; failing in them
   # refuses the launch (24). A host that doesn't answer is no refusal: the
   # workers fall back to their guard and covering tests.
   if [ "$handoff" -eq 0 ]; then
-    local pre="" prc=0 ghv=""
+    local pre="" prc=0 ghv="" sh_host=""
     # The gh the merge gate will use (#437): old versions lack JSON fields,
     # so a slow gate is traceable to it.
     ghv=$(gh --version 2>/dev/null | head -n 1) || ghv=""
     echo "wave.sh: preflight: ${ghv:-gh not found}" >&2
-    pre=$("$SCRIPT_DIR/worker-suite.sh" preflight --dir "$wt" 2>/dev/null) || prc=$?
+    sh_host=$(suite_host_setting "$wt")
+    [ -z "$sh_host" ] || pre=$("$SCRIPT_DIR/worker-suite.sh" preflight --dir "$wt" --host "$sh_host" 2>/dev/null) || prc=$?
     if [ "$prc" -eq 7 ]; then
       apply 'event({event: "preflight-failed", wave: $w} + ($p | {host: .where, commit, why, log}); $now)' \
         --argjson w "$wave" --argjson p "$pre"
@@ -1341,8 +1342,11 @@ EOF
   # The machine the worker is on, and how its full suite reaches the suite host (#438).
   local me= suite_host=
   me=$(hostname -s 2>/dev/null || hostname)
-  suite_host=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.fallback_host) 2>/dev/null | jq -r '. // ""') || suite_host=home-wsl
-  if [ -z "$suite_host" ]; then :
+  suite_host=$(suite_host_setting "$MAIN")
+  if [ -z "$suite_host" ]; then
+    if (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.workflow 2>/dev/null | jq -e '(. // "") != ""' >/dev/null); then
+      printf -- '- No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/%s. That push is allowed too.\n' "$t" >>"$prompt"
+    fi
   elif suite_host_is_local "$suite_host"; then
     printf -- '- Machine: you are on %s, which is the suite host (%s). There is no ssh hop: worker-suite.sh runs the full suite here, in a fresh clone of your commit. Never ssh to %s.\n' "$me" "$suite_host" "$suite_host" >>"$prompt"
   else

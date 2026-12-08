@@ -3,18 +3,21 @@
 # cuts across scripts (whole-tree rule checks, one script's output read
 # through another), and a red merge gate costs a new attempt, so the worker
 # (/artisan-agent:implement) runs the project's recorded suite on its own
-# commit before it writes its result. It runs on the home PC: the host
-# ci_gate.fallback_host names (default home-wsl), in a fresh clone of the commit sent there as a git bundle
-# (lib/remote-suite-lib.sh). When the host doesn't answer, nothing runs here:
-# a full local suite is the slow case #376 ruled out, so the worker runs the
-# guard tests and its covering tests instead. The merge gate still runs the
-# suite after the merge. Rules: ${CLAUDE_PLUGIN_ROOT}/references/checks.md,
-# "A worker's full suite".
+# commit before it writes its result. Where, in this order (#543): on the
+# suite host (suite_host in the machine's host.json; no default), in a fresh
+# clone of the commit sent there as a git bundle (lib/remote-suite-lib.sh);
+# with no suite host, as a worker CI run on its branch (worker-ci.sh) when the
+# project has a gate workflow; else nothing runs here, and the worker runs the
+# guard tests and its covering tests: a full local suite is the slow case #376
+# ruled out. The same holds when the suite host doesn't answer. The merge gate
+# still runs the suite after the merge. Rules:
+# ${CLAUDE_PLUGIN_ROOT}/references/checks.md, "A worker's full suite".
 #
 # Usage:
 #   worker-suite.sh run [--dir D] [--host H] [--command CMD] [--log FILE]
+#                       [--repo O/N] [--timeout-minutes M] [--wait-run ID]
 #       run CMD (default: checks.sh suite in D, the recorded checks) on H
-#       (default: the project's ci_gate.fallback_host; "" for none) against
+#       (default: the suite host; "" for none) against
 #       D's HEAD (D defaults to the top of the checkout holding the current
 #       directory, which must have nothing uncommitted). Output to FILE
 #       (default: a temporary file, named in the record). Prints the record
@@ -23,6 +26,13 @@
 #                     counts: {passed, failed}, summary, log, seconds}
 #         not run:   {where: "local", ran: false, commit, command, why,
 #                     instead: "the guard tests and the covering tests, here"}
+#         ran on CI: {where: "ci", ran: true, commit, command, passed,
+#                     counts: {passed: null, failed: null}, summary, ci_run}
+#                     (ci_run: worker-ci.sh run's record, with failing_tests
+#                     when red; no verdict has ran: false and why). The run
+#                     is the project's gate workflow, not CMD. --repo,
+#                     --timeout-minutes and --wait-run go to worker-ci.sh.
+#                     The default branch is never pushed for it.
 #         setup failed: not run, with reason: "setup" and the log, and why
 #                     "setup: `<command>` exited N: ..." (#479)
 #       The clone runs the project's worktree_setup (and its
@@ -32,8 +42,9 @@
 #       counts are read from the log's last "N passed" and "N failed" (null
 #       when it has none); summary is the log's last line naming either.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
-#       clone could not be made there, or no host is set (the worker runs the
-#       guard and covering tests here), 16 no recorded checks and no --command
+#       clone could not be made there, or no suite host and no CI run (the
+#       worker runs the guard and covering tests here), 19 no verdict from
+#       the CI run, 16 no recorded checks and no --command
 #       (prints {ran: false, why}), 1 error (uncommitted work), 2 bad usage.
 #   worker-suite.sh preflight [--dir D] [--host H] [--command CMD] [--seconds N] [--log FILE]
 #       the host check wave.sh launch makes before a wave dispatches anyone
@@ -68,11 +79,42 @@ die() { printf 'worker-suite.sh: %s\n' "$*" >&2; exit 1; }
 
 command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
-# fallback_host: the project's ci_gate.fallback_host, home-wsl when unset.
-fallback_host() {
-  local h=""
-  h=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get ci_gate.fallback_host 2>/dev/null) || h='"home-wsl"'
-  jq -r '. // ""' <<<"$h"
+# not_run commit command why [reason log]: nothing ran; exit 17.
+not_run() {
+  echo "worker-suite.sh: full suite not run ($3); run the guard tests and the covering tests here" >&2
+  jq -nc --arg s "$1" --arg c "$2" --arg w "$3" --arg r "${4:-}" --arg l "${5:-}" \
+    '{where: "local", ran: false, commit: $s, command: $c, why: $w,
+      instead: "the guard tests and the covering tests, here"}
+      + (if $r == "" then {} else {reason: $r, log: $l} end)'
+  return 17
+}
+
+# ci_suite commit command [worker-ci args]: the full suite as a worker CI run
+# on DIR's branch, for a machine with no suite host (#543).
+ci_suite() {
+  local sha="$1" cmd="$2" wf="" branch="" main="" rec="" rc=0
+  shift 2
+  wf=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get ci_gate.workflow 2>/dev/null | jq -r '. // ""') || wf=
+  [ -n "$wf" ] || { not_run "$sha" "$cmd" "no suite host is set and the project has no gate workflow"; return; }
+  branch=$(git -C "$DIR" symbolic-ref -q --short HEAD) \
+    || { not_run "$sha" "$cmd" "no suite host is set and $DIR is on no branch to run on CI"; return; }
+  main=$(git -C "$DIR" symbolic-ref -q --short refs/remotes/origin/HEAD) || main=
+  case "$branch" in
+    main|master|"${main#origin/}")
+      not_run "$sha" "$cmd" "no suite host is set, and $branch is the default branch, never pushed for a CI run"; return ;;
+  esac
+  rec=$("$SCRIPT_DIR/worker-ci.sh" run --full-suite --dir "$DIR" "$@") || rc=$?
+  case "$rc" in
+    0|7|19) ;;
+    *) not_run "$sha" "$cmd" "no suite host is set and the CI run could not start (worker-ci.sh exit $rc)"; return ;;
+  esac
+  jq -nc --arg s "$sha" --arg c "$cmd" --argjson rc "$rc" --argjson r "$rec" '
+    {where: "ci", ran: ($rc != 19), commit: $s, command: $c}
+    + (if $rc == 19 then {why: $r.why} else
+        {passed: ($rc == 0), counts: {passed: null, failed: null},
+         summary: "\($r.workflow) concluded \($r.conclusion): \($r.url)"} end)
+    + {ci_run: $r}'
+  return "$rc"
 }
 
 # setup_settings: the project's worktree_setup and its time limit (#479), two
@@ -99,6 +141,7 @@ last_count() {
 
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
+  local -a ci_args=()
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -106,6 +149,7 @@ cmd_run() {
       --host) [ $# -ge 2 ] || usage; host=$2; host_set=1; shift 2 ;;
       --command) [ $# -ge 2 ] || usage; cmd=$2; shift 2 ;;
       --log) [ $# -ge 2 ] || usage; log=$2; shift 2 ;;
+      --repo|--timeout-minutes|--wait-run) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2"); shift 2 ;;
       *) usage ;;
     esac
   done
@@ -119,13 +163,12 @@ cmd_run() {
       return 16
     fi
   fi
-  [ "$host_set" = 1 ] || host=$(fallback_host)
+  [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
+  if [ -z "$host" ]; then ci_suite "$sha" "$cmd" ${ci_args[@]+"${ci_args[@]}"}; return; fi
   [ -n "$log" ] || log=$(mktemp "${TMPDIR:-/tmp}/artisan-worker-suite.XXXXXX")
   mkdir -p "$(dirname "$log")"; : >"$log"
 
-  if [ -z "$host" ]; then
-    why="no host set (ci_gate.fallback_host is empty)"
-  elif ! remote_host_up "$host"; then
+  if ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
   else
     started=$(date +%s)
@@ -139,12 +182,7 @@ cmd_run() {
     esac
   fi
   if [ -n "$why" ]; then
-    echo "worker-suite.sh: full suite not run ($why); run the guard tests and the covering tests here" >&2
-    jq -nc --arg s "$sha" --arg c "$cmd" --arg w "$why" --arg r "$reason" --arg l "$log" \
-      '{where: "local", ran: false, commit: $s, command: $c, why: $w,
-        instead: "the guard tests and the covering tests, here"}
-        + (if $r == "" then {} else {reason: $r, log: $l} end)'
-    return 17
+    not_run "$sha" "$cmd" "$why" "$reason" "${reason:+$log}"; return
   fi
 
   [ "$rc" -eq 0 ] || passed=false
@@ -187,12 +225,12 @@ cmd_preflight() {
       return 16
     fi
   fi
-  [ "$host_set" = 1 ] || host=$(fallback_host)
+  [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
   [ -n "$log" ] || log=$(mktemp "${TMPDIR:-/tmp}/artisan-preflight.XXXXXX")
   mkdir -p "$(dirname "$log")"; : >"$log"
 
   if [ -z "$host" ]; then
-    why="no host set (ci_gate.fallback_host is empty)"
+    why="no suite host is set"
   elif ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
   else
