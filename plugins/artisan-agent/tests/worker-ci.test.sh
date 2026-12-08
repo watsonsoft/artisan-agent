@@ -111,12 +111,16 @@ test_wci_worker_inputs_are_passed_and_the_run_is_marked_partial() {
   assert_eq '{"macos":false} false' "$(jq -c '.inputs, .full' <<<"$OUT" | tr '\n' ' ' | sed 's/ $//')"
 }
 
-test_wci_with_a_local_merge_gate_or_every_check_always_nothing_is_dispatched() {
+# #542: a check's needs decide, whatever the machine's merge gate.
+test_wci_a_local_merge_gate_still_sends_an_unmet_check_to_ci() {
   setup_worker
   ARTISAN_MERGE_GATE=local worker_run
-  assert_eq 16 "$RC"
-  assert_eq '[]' "$(jq -c .checks <<<"$OUT")"
-  [ ! -e "$FAKE_GH_DIR/calls" ] || ! grep -q 'workflow run' "$FAKE_GH_DIR/calls" || fail "CI was dispatched on a local machine"
+  assert_eq 0 "$RC" "$(cat "$TEST_TMPDIR/err")"
+  assert_eq '["npx playwright test"]' "$(jq -c .checks <<<"$OUT")"
+}
+
+test_wci_with_every_check_met_nothing_is_dispatched() {
+  setup_worker
   sed -i.bak 's/ (runs_locally: never)//' "$P/CODING_STANDARDS.md"
   worker_run
   assert_eq 16 "$RC"
@@ -159,4 +163,16 @@ test_wci_wait_run_waits_on_exactly_that_run() {
   # A run id that isn't a run for this commit is never swapped for another.
   worker_run --wait-run 9000 --timeout-minutes 0
   assert_eq "19 null" "$RC $(jq -r .run_id <<<"$OUT")"
+}
+
+test_wci_check_reads_a_green_run_when_the_runs_attempt_cannot_be_read() {
+  setup_worker
+  worker_run
+  assert_eq 0 "$RC" "$(cat "$TEST_TMPDIR/err")"
+  # The REST API refuses (a rate limit, say): the check needs no attempt count.
+  mkdir -p "$TEST_TMPDIR/no-api"
+  printf '#!/bin/sh\n[ "$1" != api ] || exit 1\nexec "%s" "$@"\n' "$TESTS_DIR/fixtures/fake-gh/gh" >"$TEST_TMPDIR/no-api/gh"
+  chmod +x "$TEST_TMPDIR/no-api/gh"
+  PATH="$TEST_TMPDIR/no-api:$PATH" "$WCI" check --repo local/sample --run-id "$(jq -r .run_id <<<"$OUT")" \
+    --sha "$(git -C "$P" rev-parse HEAD)" >/dev/null || fail "a green run did not pass"
 }

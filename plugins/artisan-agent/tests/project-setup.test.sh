@@ -344,6 +344,17 @@ test_apply_records_only_checks_it_proves_itself_and_only_once() {
   assert_contains "$(run_setup)" "unchanged: the project is already set up"
 }
 
+# A dot in the repo's name is a dot, not any character.
+test_a_config_naming_a_look_alike_standards_repo_is_not_taken_as_naming_it() {
+  seed
+  answers '{"team_repo":"acme/team.rules"}'
+  local wt= out=; wt=$("$PS" begin "$P")
+  mkdir -p "$wt/.artisan-agent"
+  printf 'agent_standards_repo: acme/teamXrules\n' >"$wt/.artisan-agent/config.yml"
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json" 2>/dev/null)
+  assert_contains "$out" "set agent_standards_repo: acme/team.rules in it by hand"
+}
+
 test_team_repo_must_be_owner_name() {
   seed
   answers '{"team_repo":"o/n|x"}'
@@ -352,7 +363,7 @@ test_team_repo_must_be_owner_name() {
   assert_eq 1 "$rc"
   answers '{"team_repo":"acme/guardrails"}'
   "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null
-  assert_contains "$(cat "$wt/.artisan-agent/config.yml")" "team_guardrails_repo: acme/guardrails"
+  assert_contains "$(cat "$wt/.artisan-agent/config.yml")" "agent_standards_repo: acme/guardrails"
 }
 
 test_prove_check_proves_a_real_check_in_a_throwaway_worktree() {

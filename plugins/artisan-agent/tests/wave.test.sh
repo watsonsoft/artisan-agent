@@ -271,8 +271,21 @@ test_launch_stops_with_its_own_exit_when_the_runs_base_is_not_in_main() {
 
 # #438: the worker's brief names the machine it runs on, and on the suite host
 # says there is no ssh hop for the full suite.
+suite_host_is() { # name: this machine's suite_host
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  jq --arg h "$1" '.suite_host = $h' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+test_the_worker_brief_with_no_suite_host_names_none() {
+  setup_wave
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  if grep -qiE 'suite host is|home-wsl' "$RUN_DIR/prompts/1.1.md"; then fail "the brief names a suite host with none set"; fi
+}
+
 test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
   setup_wave
+  suite_host_is home-wsl
   ARTISAN_SUITE_HOST_NAMES=home-wsl start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
@@ -282,6 +295,7 @@ test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
 
 test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
   setup_wave
+  suite_host_is home-wsl
   ARTISAN_SUITE_HOST_NAMES=not-it start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
@@ -300,7 +314,7 @@ test_the_worker_brief_allows_only_worker_ci_to_push() {
   assert_contains "$brief" "Do not close the ticket, edit the tracker or merge."
   assert_contains "$brief" "before hand-in, merge the current integration branch (run/r1) into your branch if it moved since your base"
   assert_contains "$brief" "worker-ci.sh"
-  assert_contains "$brief" "runs_locally"
+  assert_contains "$brief" "needs something your machine lacks"
   assert_contains "$brief" "Make no other push"
 }
 
@@ -1107,6 +1121,18 @@ test_wait_returns_once_the_orchestrator_has_ended() {
   [ -f "$ORCH_EXIT" ] || fail "wait returned before the orchestrator ended"
 }
 
+# wait_for_dispatch: the orchestrator has recorded its worker. It then writes
+# nothing while the worker sleeps, so a test can edit state.json without its
+# write replacing, or being replaced by, one of the orchestrator's.
+wait_for_dispatch() {
+  local i=0
+  until jq -e 'any(.events[]?; .event == "dispatch")' "$RUN_DIR/state.json" >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -le 600 ] || fail "the orchestrator never dispatched"
+    sleep 0.1
+  done
+}
+
 # #447: a red merge gate wakes the waiter while the orchestrator still runs,
 # naming the ticket and the failing test.
 test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
@@ -1116,6 +1142,7 @@ test_wait_returns_at_a_red_merge_gate_naming_the_ticket_and_test() {
   "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60 >"$TEST_TMPDIR/wait.out" &
   local waiter=$!
   wait_for "$RUN_DIR/waiter.pid" 10
+  wait_for_dispatch
   jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-red", ticket: "1",
       tests: "merge-gate: test_a_red_one", next: "queued for attempt 2 with the failing tests in its notes"}]' \
     "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
@@ -1134,6 +1161,7 @@ test_wait_reports_unreadable_and_parked_gates_once() {
   setup_wave
   export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1
   start_and_launch
+  wait_for_dispatch
   "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
   jq '.events += [{seq: ((.events | length) + 1), at: 1, event: "gate-unnamed", ticket: "1",
         run_id: 7, url: "https://ci/7", next: "blocked, with an exception decision"},
@@ -1291,8 +1319,21 @@ with_recorded_suite_and_fake_ssh() { # ssh-mode: up|down
   PATH="$TEST_TMPDIR/bin:$PATH"
 }
 
+test_launch_with_no_suite_host_skips_the_preflight() {
+  setup_wave
+  with_recorded_suite_and_fake_ssh up
+  printf '#!/bin/sh\ntouch "%s"\nexit 255\n' "$TEST_TMPDIR/ssh-called" >"$TEST_TMPDIR/bin/ssh"
+  touch "$PROJECT/BROKEN"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "a suite that would fail a preflight"
+  start_and_launch
+  assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"
+  [ ! -e "$TEST_TMPDIR/ssh-called" ] || fail "launch reached a host with none set"
+}
+
 test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   setup_wave
+  suite_host_is home-wsl
   with_recorded_suite_and_fake_ssh up
   touch "$PROJECT/BROKEN"
   git_quiet -C "$PROJECT" add -A
@@ -1319,7 +1360,19 @@ test_launch_preflight_prints_the_gh_version() {
 
 test_launch_goes_ahead_when_the_suite_host_does_not_answer() {
   setup_wave
+  suite_host_is home-wsl
   with_recorded_suite_and_fake_ssh down
   start_and_launch
   assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"
+}
+
+# #543: with no suite host, the full suite's CI run is a push the brief allows,
+# said without contradicting "the only push".
+test_the_worker_brief_with_no_suite_host_and_a_gate_workflow_allows_the_ci_run() {
+  setup_wave
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/1, pushing it through worker-ci.sh, so that push is allowed."
 }

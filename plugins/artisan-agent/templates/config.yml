@@ -101,8 +101,11 @@ hands_on_nudge_runs: 5
 #       gates: [risk]
 areas: {}
 
-# owner/name of the team guardrails repo, or empty for none.
-team_guardrails_repo:
+# owner/name of the team's Agent standards repo, or empty for none
+# (team_guardrails_repo is still read as its old name). A key left out or empty
+# here takes the value in that repo's .artisan-agent/config.yml before the
+# plugin default.
+agent_standards_repo:
 
 # Multipliers on history-based estimates, keyed by model id; "all" applies to
 # every model without its own key. None by default (1).
@@ -168,7 +171,8 @@ tracker:
 host_configured: false
 
 # Where this project's merge gate runs (#343): local or ci. Left empty, the
-# machine's merge_gate (host.json in the individual home) decides. For a
+# machine's merge_gate (host.json in the individual home) decides; unpinned
+# (auto), it is ci when ci_gate.workflow is recorded, else local. For a
 # project that needs something the CI runners lack (a build only one machine
 # has), set local; with ci, ci_gate.workflow must be recorded.
 merge_gate:
@@ -177,8 +181,8 @@ merge_gate:
 # individual home) resolves to ci runs no suite after a merge: it pushes the
 # merge commit to a throwaway ci/* branch and dispatches this workflow there.
 # workflow is its file name under .github/workflows (project setup records it
-# and refuses one without a workflow_dispatch trigger); none means a CI
-# machine can't merge for this project. With no conclusion after
+# and refuses one without a workflow_dispatch trigger); with none, auto gates
+# locally, and a merge_gate pinned to ci can't merge for this project. With no conclusion after
 # timeout_minutes, the run parks (reason ci) until the Artisan clears it.
 # worker_inputs (#194) are the workflow inputs a worker's run on its own
 # branch passes (gh workflow run -f key=value), for a project whose runs
@@ -198,9 +202,9 @@ merge_gate:
 # start_wait_minutes (#386, #461): how long a gate run may wait for a runner
 # to start it. With no runner started by then, or when the push or dispatch
 # fails, the gate gets no CI verdict and parks the run (reason ci), naming the
-# commit; it never runs the suite here in CI's place. fallback_host is the
-# home PC that worker-suite.sh runs a worker's full suite on (home-wsl; ""
-# for none: a bare empty value means the default).
+# commit; it never runs the suite here in CI's place. Where a worker's full
+# suite runs is a machine setting, not a project one: suite_host in host.json
+# (machine-setup.sh suite-host, #543).
 # poll_seconds (#460): the merge gate's wait between reads of the CI run, 60
 # by default; it grows by half each poll up to four times that while the run
 # goes on. The gate read CI every 20 seconds until the run of
@@ -208,13 +212,15 @@ merge_gate:
 # dispatch failed. rate_limit_threshold: with fewer API calls left than this
 # (default 300) the gate waits for the reset and logs a rate-limited event
 # that wave.sh status shows; a dispatch that fails for the limit parks the
-# run (reason ci).
+# run (reason ci). provider (ADR 0007, #539) names the CI provider the merge
+# gate talks to through scripts/ci-provider.sh; a project that names none is
+# on github-actions, the one adapter so far.
 ci_gate:
+  provider: github-actions
   workflow:
   timeout_minutes: 30
   worker_inputs: {}
   runner_wait_minutes: [15, 30]
-  fallback_host: home-wsl
   start_wait_minutes: 10
   poll_seconds: 60
   rate_limit_threshold: 300

@@ -292,7 +292,7 @@ orchestrator_config() {
 orchestrator_max_turns() {
   local cfg="" mode="" ci=0
   cfg=$(orchestrator_config) || exit 1
-  mode=$("$SCRIPT_DIR/merge-gate.sh" mode 2>/dev/null) || mode=local
+  mode=$(run_gate_mode 2>/dev/null) || mode=local
   [ "$mode" != ci ] || ci=1
   get --argjson c "$cfg" --argjson ci "$ci" "$CONFIG_JQ_DEFS"'
     ([.plan.scope[] as $t | .tickets[$t].status // "queued"
@@ -311,11 +311,11 @@ gate_allowance_seconds() {
   local merges="" mins="" src="default" wf="" repo="" m=""
   merges=$(get '[.tickets[]? | select(.status == "queued" or .status == "in_flight" or .status == "returned")] | length')
   mins=$DEFAULT_GATE_MINUTES
-  if [ "$("$SCRIPT_DIR/merge-gate.sh" mode 2>/dev/null)" = ci ]; then
+  if [ "$(run_gate_mode 2>/dev/null)" = ci ]; then
     wf=$(get '.plan.config.ci_gate.workflow // empty')
     repo=$(get -r '.repo // empty')
     if [ -n "$wf" ] && [ -n "$repo" ] \
-       && m=$("$SCRIPT_DIR/merge-gate.sh" minutes --repo "$repo" --workflow "$wf" 2>/dev/null) \
+       && m=$("$SCRIPT_DIR/merge-gate.sh" minutes --provider "$(ci_provider)" --repo "$repo" --workflow "$wf" 2>/dev/null) \
        && [ "$(jq -r '.slowest != null' <<<"$m")" = true ]; then
       mins=$(jq -r '.slowest' <<<"$m") src="slowest of the last $(jq -r '.runs' <<<"$m") gate runs"
     fi
@@ -771,19 +771,20 @@ cmd_launch() {
     "$SCRIPT_DIR/budget.sh" guard "$RUN_DIR" >&2 || exit $?
   fi
 
-  # The suite host before anyone is dispatched (#423): every worker runs the
+  # The suite host, when one is set (#543), before anyone is dispatched (#423): every worker runs the
   # full suite there before hand-in (worker-suite.sh), so a host whose build
   # is broken fails them all the same way, each attempt. Its suite is
   # started on the integration tip and given a few seconds; failing in them
   # refuses the launch (24). A host that doesn't answer is no refusal: the
   # workers fall back to their guard and covering tests.
   if [ "$handoff" -eq 0 ]; then
-    local pre="" prc=0 ghv=""
+    local pre="" prc=0 ghv="" sh_host=""
     # The gh the merge gate will use (#437): old versions lack JSON fields,
     # so a slow gate is traceable to it.
     ghv=$(gh --version 2>/dev/null | head -n 1) || ghv=""
     echo "wave.sh: preflight: ${ghv:-gh not found}" >&2
-    pre=$("$SCRIPT_DIR/worker-suite.sh" preflight --dir "$wt" 2>/dev/null) || prc=$?
+    sh_host=$(suite_host_setting "$wt")
+    [ -z "$sh_host" ] || pre=$("$SCRIPT_DIR/worker-suite.sh" preflight --dir "$wt" --host "$sh_host" 2>/dev/null) || prc=$?
     if [ "$prc" -eq 7 ]; then
       apply 'event({event: "preflight-failed", wave: $w} + ($p | {host: .where, commit, why, log}); $now)' \
         --argjson w "$wave" --argjson p "$pre"
@@ -1327,11 +1328,11 @@ You are the worker for ticket $t, attempt $n, in run $RUN_ID.
 - Expected output: $expected
 - Plugin version this wave: $plugin_version. Guardrails in force for this wave, with their versions: run $SCRIPT_DIR/guardrails.sh resolve --run-dir $RUN_DIR --ticket $t (an area-scoped guardrail is listed only if this ticket touches its area; plugin version and source commits are in the state file's latest wave). Follow them; product beats team beats individual.
 - Write the evidence record to the result file named below, as in $PLUGIN_DIR/references/evidence-record.md.
-- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when the recorded checks include one with runs_locally: never (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/$t branch and waits for the gate workflow. Make no other push.
+- Do not close the ticket, edit the tracker or merge. Do not use git stash; commit instead. Never push, with one exception: when a recorded check needs something your machine lacks (checks.sh run --worker prints it as ci_only), run worker-ci.sh run, which pushes your agent/$t branch and waits for the gate workflow. Make no other push.
 - The one merge you make: before hand-in, merge the current integration branch ($([ "$urgent" = true ] && main_branch || echo "$ib")) into your branch if it moved since your base, then rerun your covering tests, guard tests and checks on the result; name the integration commit you merged in the record's integration_merge (null when it had not moved).
 - Dependencies (such as node_modules) are installed by the project's worktree_setup before you start. If a tool is "not found" or a module is missing, that is a setup failure, not a code failure: say so in your notes and don't change the code to work around it.
 EOF
-  # The checks this machine leaves to CI on the branch (runs_locally: never, or mac off macOS):
+  # The checks this machine leaves to CI on the branch (a need it lacks, #542):
   # the brief names each and requires worker-ci.sh for them (#476).
   local ci_checks=
   ci_checks=$( (cd "$MAIN" && "$SCRIPT_DIR/checks.sh" ci-only) 2>/dev/null | sed 's/^/  - /') || ci_checks=
@@ -1341,8 +1342,11 @@ EOF
   # The machine the worker is on, and how its full suite reaches the suite host (#438).
   local me= suite_host=
   me=$(hostname -s 2>/dev/null || hostname)
-  suite_host=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.fallback_host) 2>/dev/null | jq -r '. // ""') || suite_host=home-wsl
-  if [ -z "$suite_host" ]; then :
+  suite_host=$(suite_host_setting "$MAIN")
+  if [ -z "$suite_host" ]; then
+    if (cd "$MAIN" && "$SCRIPT_DIR/config.sh" get ci_gate.workflow 2>/dev/null | jq -e '(. // "") != ""' >/dev/null); then
+      printf -- '- No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/%s, pushing it through worker-ci.sh, so that push is allowed. Put its ci_run in ci_runs; it stands for any CI-only check too, so do not run worker-ci.sh again for the same commit.\n' "$t" >>"$prompt"
+    fi
   elif suite_host_is_local "$suite_host"; then
     printf -- '- Machine: you are on %s, which is the suite host (%s). There is no ssh hop: worker-suite.sh runs the full suite here, in a fresh clone of your commit. Never ssh to %s.\n' "$me" "$suite_host" "$suite_host" >>"$prompt"
   else
@@ -1725,7 +1729,7 @@ merge_one() {
 # verdict undoes it and parks the run (19) (finish_gate).
 finish_merge() {
   local t="$1" n="$2" wt="$3" pre="$4" wait="$5" mode= sha= k= key= ci='{}'
-  mode=$("$SCRIPT_DIR/merge-gate.sh" mode) || {
+  mode=$(run_gate_mode) || {
     git -C "$wt" reset -q --hard "$pre"
     die "could not tell this machine's merge gate mode (merge-gate.sh show); #$t not merged"
   }
@@ -1790,6 +1794,8 @@ launch_gate() {
     args+=(--start-minutes "$(ci_start_minutes)")
     # Stay under the GitHub API limit (#460).
     args+=(--poll-seconds "$(ci_gate_number poll_seconds 60)" --rate-threshold "$(ci_gate_number rate_limit_threshold 300)")
+    # The CI provider (ADR 0007, #539): ci_gate.provider, else github-actions.
+    args+=(--provider "$(ci_provider)")
   else
     args=(local --dir "$(integration_worktree)" --command "$suite"
           --log "$RUN_DIR/$suite_log")
@@ -1854,12 +1860,12 @@ gate_dead() {
 revive_gate() {
   local wt="$1" run=
   [ "$(get '.merge_gate.mode')" = ci ] && [ "$(git -C "$wt" rev-parse HEAD)" = "$(get '.merge_gate.sha')" ] || return 1
-  run=$("$SCRIPT_DIR/merge-gate.sh" find --repo "$(run_repo)" --workflow "$(get '.merge_gate.workflow')" \
+  run=$("$SCRIPT_DIR/merge-gate.sh" find --provider "$(ci_provider)" --repo "$(run_repo)" --workflow "$(get '.merge_gate.workflow')" \
           --branch "$(get '.merge_gate.branch')" --sha "$(get '.merge_gate.sha')" 2>/dev/null) || return 1
   launch_gate --resume || return 1
   apply 'event({event: "merge-gate-resumed", ticket: .merge_gate.ticket, branch: .merge_gate.branch, run_id: $id}
       + (if .merge_gate.batch then {batch: .merge_gate.batch, tickets: .merge_gate.tickets} else {} end); $now)' \
-    --argjson id "$(jq '.databaseId // null' <<<"$run")"
+    --argjson id "$(jq '.id // null' <<<"$run")"
 }
 
 # await_gate ticket wait worktree: wait up to `wait` seconds for the gate's
@@ -2113,7 +2119,7 @@ batch_gate() {
   sha=$(get --argjson p "$p" '.merge_batch.commits[$p - 1]')
   tickets=$(get -c --argjson p "$p" '.merge_batch.order[:$p]')
   git -C "$wt" reset -q --hard "$sha"
-  mode=$("$SCRIPT_DIR/merge-gate.sh" mode) || {
+  mode=$(run_gate_mode) || {
     git -C "$wt" reset -q --hard "$pre"
     die "could not tell this machine's merge gate mode (merge-gate.sh show); merge batch $id not gated"
   }
@@ -2397,7 +2403,7 @@ note_flaky() {
   if [ -n "$names" ]; then title="Flaky test: $names"
   else title="Flaky merge gate: $(jq -r '"\(.workflow) run \(.run_id)"' <<<"$r")"; fi
   why=$(jq -r --arg l "$label" --arg n "${names:-no test named in its log}" '
-    "The merge gate for \($l) went red on run \(.run_id) (\(.url)) and passed when its failed jobs were rerun (attempt \(.base_check.rerun.attempt)), so it merged and was charged nothing. Failing on the first try: \($n). The base ran as run \(.base_check.base.run_id // "none") (\(.base_check.base.url // "no url")): \(.base_check.base.conclusion // "no verdict"). A test that fails and passes on the same commit is flaky; make it reliable or retry it in the job."' <<<"$r")
+    "The merge gate for \($l) went red on run \(.run_id) (\(.url)) and passed \(if .base_check.rerun.run_id then "on a new full run (\(.base_check.rerun.run_id))" else "when its failed jobs were rerun (attempt \(.base_check.rerun.attempt))" end), so it merged and was charged nothing. Failing on the first try: \($n). The base ran as run \(.base_check.base.run_id // "none") (\(.base_check.base.url // "no url")): \(.base_check.base.conclusion // "no verdict"). A test that fails and passes on the same commit is flaky; make it reliable or retry it in the job."' <<<"$r")
   "$SCRIPT_DIR/findings.sh" add "$RUN_DIR" "$from" "$title" "$why" >/dev/null 2>&1 \
     || echo "wave.sh: could not log the flaky-test finding ($title); file it by hand" >&2
 }
@@ -2470,6 +2476,10 @@ ci_setting() { # key
   [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) | jq -r --arg k "$1" '.ci_gate[$k] // empty')
   printf '%s\n' "$v"
 }
+
+# The project's CI provider (ADR 0007, #539): ci_gate.provider, the plan's,
+# else the project's; a project that names none is on github-actions.
+ci_provider() { local v=""; v=$(ci_setting provider); printf '%s\n' "${v:-github-actions}"; }
 
 # The minutes a gate run may wait for a runner to start it (#461):
 # ci_gate.start_wait_minutes, the plan's, else the project's, default 10.

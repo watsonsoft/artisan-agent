@@ -568,7 +568,7 @@ test_init_drafts_a_team_design_file_and_says_where_to_land_it_by_pr() {
   assert_contains "$(cat "$d")" "Team level"
   assert_not_contains "$(cat "$d")" "## Personas"
   assert_contains "$out" "$d"
-  assert_contains "$out" "team guardrails repo"
+  assert_contains "$out" "Agent standards repo"
   assert_contains "$out" "by PR"
   # a rerun neither overwrites the draft nor repeats the offer
   echo "edited draft" >"$d"
@@ -621,4 +621,79 @@ test_scan_does_not_report_aliases_as_stale_but_still_reports_personal_copies() {
   assert_not_contains "$out" "stale-skill:retro"
   assert_not_contains "$out" "stale-skill:triage"
   assert_contains "$out" "stale-skill:to-spec"
+}
+
+# ---- capabilities (#542): the OS is detected, the rest declared in host.json
+
+test_capabilities_detects_the_os_and_records_the_declared_ones_keeping_other_keys() {
+  seed_machine
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json" out=""
+  mkdir -p "$(dirname "$f")"
+  echo '{"merge_gate": "local"}' >"$f"
+  assert_eq '{"os":"windows","declared":[],"capabilities":["windows"]}' \
+    "$(ARTISAN_HOST_OS=windows "$SCRIPT" capabilities)"
+  out=$("$SCRIPT" capabilities docker,gpu ksp)
+  assert_contains "$out" "changed: capabilities"
+  assert_eq 'local ["docker","gpu","ksp"]' "$(jq -r '"\(.merge_gate) \(.capabilities | tojson)"' "$f")"
+  assert_contains "$("$SCRIPT" capabilities docker gpu ksp)" "unchanged:"
+  assert_eq '["linux","docker","gpu","ksp"]' "$(ARTISAN_HOST_OS=linux "$SCRIPT" capabilities | jq -c .capabilities)"
+  "$SCRIPT" capabilities none >/dev/null
+  assert_eq '[]' "$(jq -c .capabilities "$f")"
+}
+
+test_capabilities_refuses_ci_an_os_name_and_a_bad_name_and_writes_nothing() {
+  seed_machine
+  local bad="" rc=0
+  for bad in ci macos linux windows 'A b' 'x;y'; do
+    rc=0
+    "$SCRIPT" capabilities docker "$bad" >/dev/null 2>&1 || rc=$?
+    assert_eq 2 "$rc" "$bad"
+  done
+  [ ! -f "$CLAUDE_CONFIG_DIR/artisan-agent/host.json" ] || fail "a refused call wrote host.json"
+}
+
+# Apple's bash 3.2 reads [a-z] by the locale's collation, capitals included.
+# On Linux, build such a locale and turn off bash 5's ASCII ranges to match it.
+test_capabilities_refuses_a_capital_where_ranges_follow_the_locale() {
+  seed_machine
+  local rc=0 loc="$TEST_TMPDIR/loc"
+  mkdir -p "$loc"
+  if bash +O globasciiranges -c : 2>/dev/null && command -v localedef >/dev/null 2>&1 \
+    && localedef -i en_US -f UTF-8 "$loc/en_US.UTF-8" >/dev/null 2>&1; then
+    LOCPATH="$loc" LC_ALL=en_US.UTF-8 bash +O globasciiranges "$SCRIPT" capabilities A >/dev/null 2>&1 || rc=$?
+  else
+    LC_ALL=en_US.UTF-8 "$SCRIPT" capabilities A >/dev/null 2>&1 || rc=$?
+  fi
+  assert_eq 2 "$rc"
+}
+
+test_capabilities_refuses_a_glob_instead_of_recording_the_file_names_it_matches() {
+  seed_machine
+  local rc=0
+  mkdir -p "$TEST_TMPDIR/cwd" && : >"$TEST_TMPDIR/cwd/stray"
+  (cd "$TEST_TMPDIR/cwd" && "$SCRIPT" capabilities '*') >/dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc"
+}
+
+test_capabilities_writes_the_host_json_it_reads_when_artisan_home_is_set() {
+  seed_machine
+  ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities docker >/dev/null
+  assert_eq '["docker"]' "$(ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities | jq -c .declared)"
+}
+
+# #543: the suite host is a machine setting with no default.
+test_suite_host_is_unset_until_recorded_and_none_clears_it() {
+  local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  assert_eq '{"suite_host":null}' "$("$s" suite-host)"
+  "$s" suite-host build-box >/dev/null
+  assert_eq '{"suite_host":"build-box"}' "$("$s" suite-host)"
+  assert_eq local "$(jq -r .merge_gate "$f")" "other keys are kept"
+  "$s" suite-host none >/dev/null
+  assert_eq '{"suite_host":null}' "$("$s" suite-host)"
+}
+
+test_suite_host_goes_where_the_pipeline_reads_it_with_artisan_home_set() {
+  export ARTISAN_HOME="$TEST_TMPDIR/ahome"
+  "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host build-box >/dev/null
+  assert_eq build-box "$(jq -r .suite_host "$ARTISAN_HOME/host.json")"
 }

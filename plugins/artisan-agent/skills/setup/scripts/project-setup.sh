@@ -208,7 +208,7 @@ cmd_scan() {
 capture_scan() {
   local m=$1 cur= bin=
   if [ -f "$m/.artisan-agent/config.yml" ]; then
-    cur=$("$ROOT/scripts/config.sh" show --file "$m/.artisan-agent/config.yml" 2>/dev/null | jq -r '.capture_command // empty') || cur=
+    cur=$("$ROOT/scripts/config.sh" show --project-only --file "$m/.artisan-agent/config.yml" 2>/dev/null | jq -r '.capture_command // empty') || cur=
   fi
   if [ -n "$cur" ]; then printf 'capture-command\trecorded\t%s\n' "$cur"; return; fi
   if ls "$m"/playwright.config.* >/dev/null 2>&1; then
@@ -324,15 +324,15 @@ cmd_apply() {
   if [ ! -e "$f" ]; then
     mkdir -p "$(dirname "$f")"
     if [ -n "$team" ]; then
-      sed "s|^team_guardrails_repo:\$|team_guardrails_repo: $team|" "$ROOT/templates/config.yml" >"$f"
+      sed "s|^agent_standards_repo:\$|agent_standards_repo: $team|" "$ROOT/templates/config.yml" >"$f"
     else
       cp "$ROOT/templates/config.yml" "$f"
     fi
     echo "changed: created .artisan-agent/config.yml"
   else
     echo "unchanged: .artisan-agent/config.yml"
-    if [ -n "$team" ] && ! grep -qxF "team_guardrails_repo: $team" "$f"; then
-      echo "kept: .artisan-agent/config.yml exists; set team_guardrails_repo: $team in it by hand if you want it"
+    if [ -n "$team" ] && ! grep -qxE "(agent_standards_repo|team_guardrails_repo): ${team//./[.]}" "$f"; then
+      echo "kept: .artisan-agent/config.yml exists; set agent_standards_repo: $team in it by hand if you want it"
     fi
   fi
   # The gate workflow, for a machine whose merge gate runs on CI (#139): it
@@ -344,7 +344,7 @@ cmd_apply() {
     case "$gate_wf" in */* | .* | *[!A-Za-z0-9_.-]*) die "ci_gate_workflow is a file name in .github/workflows, got: $gate_wf" ;; esac
     "$ROOT/scripts/merge-gate.sh" workflow-check "$wt/.github/workflows/$gate_wf" \
       || die "refused the gate workflow .github/workflows/$gate_wf: the merge gate on CI starts it with workflow_dispatch"
-    cur_wf=$("$ROOT/scripts/config.sh" show --file "$f" | jq -r '.ci_gate.workflow // ""') || die "cannot read $f"
+    cur_wf=$("$ROOT/scripts/config.sh" show --project-only --file "$f" | jq -r '.ci_gate.workflow // ""') || die "cannot read $f"
     if [ "$cur_wf" = "$gate_wf" ]; then
       echo "unchanged: the gate workflow is $gate_wf"
     elif [ -n "$cur_wf" ]; then
@@ -364,7 +364,7 @@ cmd_apply() {
   # the config has none yet; a different one already there is kept.
   ws=$(jq -r '.worktree_setup // ""' "$answers")
   if [ -n "$ws" ]; then
-    cur_ws=$("$ROOT/scripts/config.sh" get worktree_setup --file "$f" 2>/dev/null | jq -r '. // empty' 2>/dev/null) || cur_ws=
+    cur_ws=$("$ROOT/scripts/config.sh" get worktree_setup --project-only --file "$f" 2>/dev/null | jq -r '. // empty' 2>/dev/null) || cur_ws=
     if [ "$cur_ws" = "$ws" ]; then
       echo "unchanged: worktree_setup is $ws"
     elif [ -n "$cur_ws" ]; then
@@ -381,7 +381,7 @@ cmd_apply() {
   # captured something and the config has none yet; a recorded one is kept.
   cc=$(jq -r '.capture_command // ""' "$answers")
   if [ -n "$cc" ]; then
-    cur_cc=$("$ROOT/scripts/config.sh" show --file "$f" | jq -r '.capture_command // empty') || die "cannot read $f"
+    cur_cc=$("$ROOT/scripts/config.sh" show --project-only --file "$f" | jq -r '.capture_command // empty') || die "cannot read $f"
     if [ "$cur_cc" = "$cc" ]; then
       echo "unchanged: capture_command is $cc"
     elif [ -n "$cur_cc" ]; then
@@ -406,7 +406,7 @@ cmd_apply() {
   [ -n "$board" ] || board=$(board_convention "$wt")
   if [ -n "$board" ]; then
     if [ ! -f "$f" ]; then cur_board='{}'
-    elif ! cur_board=$("$ROOT/scripts/config.sh" get tracker.board --file "$f" 2>/dev/null); then
+    elif ! cur_board=$("$ROOT/scripts/config.sh" get tracker.board --project-only --file "$f" 2>/dev/null); then
       cur_board=unreadable
     fi
     if [ "$cur_board" = unreadable ]; then
@@ -427,7 +427,7 @@ cmd_apply() {
         { cat "$f"; printf '\n'; cat "$tmp/board.yml"; } >"$tmp/config.yml"
       fi
       cp "$tmp/config.yml" "$f"
-      [ "$("$ROOT/scripts/config.sh" get tracker.board --file "$f" 2>/dev/null | jq -cS .)" = "$(jq -cS . <<<"$board")" ] \
+      [ "$("$ROOT/scripts/config.sh" get tracker.board --project-only --file "$f" 2>/dev/null | jq -cS .)" = "$(jq -cS . <<<"$board")" ] \
         || die "tracker.board did not read back from $f as $board; set it by hand"
       echo "changed: tracker.board is $(jq -r '"\(.owner)/\(.number), fields at filing: \(.fields_at_filing | join(", "))"' <<<"$board")"
     fi
@@ -481,8 +481,9 @@ EOT
 
   # Question 4: the checks. apply proves each one itself, so only a check shown failing on its
   # break is recorded; any other outcome is reported and the check is not trusted.
-  # A check's runs_locally (#194: always, mac or never) ends its line when it isn't always.
-  set -- ; while IFS=$'\037' read -r check break_cmd break_desc prepare runs_locally; do
+  # What a check needs (#542) ends its line; nothing means it runs anywhere. An answer still
+  # saying runs_locally (#194) is written as its needs.
+  set -- ; while IFS=$'\037' read -r check break_cmd break_desc prepare needs runs_locally; do
     [ -n "$check" ] || continue
     if [ -z "$break_cmd" ]; then printf 'no-break\t%s\t(no break_cmd given: not proven, not recorded)\n' "$check"; continue; fi
     if [ -n "$prepare" ]; then
@@ -491,16 +492,24 @@ EOT
       outcome=$(cd "$wt" && cmd_prove_check --break "$break_cmd" -- "$check" 2>/dev/null) && proven=1 || proven=0
     fi
     if [ "$proven" = 1 ]; then
-      case "$runs_locally" in
-        always | '') runs_locally="" ;;
-        mac | never) runs_locally=" (runs_locally: $runs_locally)" ;;
-        *) die "runs_locally for $check must be always, mac or never, got: $runs_locally" ;;
-      esac
-      set -- "$@" "- \`$check\`: proven to fail on $(date +%Y-%m-%d), breaking: $break_desc$runs_locally"
+      if [ -z "$needs" ]; then
+        case "$runs_locally" in
+          always | '') ;;
+          mac) needs=macos ;;
+          never) needs=ci ;;
+          *) die "runs_locally for $check must be always, mac or never, got: $runs_locally" ;;
+        esac
+      fi
+      if [ -n "$needs" ]; then
+        printf '%s\n' "$needs" | LC_ALL=C grep -Eq '^[a-z0-9][a-z0-9_-]*( *, *[a-z0-9][a-z0-9_-]*)*$' \
+          || die "needs for $check must be capability names separated by commas, got: $needs"
+        needs=" (needs: $needs)"
+      fi
+      set -- "$@" "- \`$check\`: proven to fail on $(date +%Y-%m-%d), breaking: $break_desc$needs"
     fi
     printf '%s\n' "${outcome%%$'\n'*}"
   done <<EOT
-$(jq -r '.checks // [] | .[] | [.command, (.break_cmd // ""), (.break // .break_cmd // ""), (.prepare // ""), (.runs_locally // "")] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' "$answers")
+$(jq -r '.checks // [] | .[] | [.command, (.break_cmd // ""), (.break // .break_cmd // ""), (.prepare // ""), (.needs // "" | if type == "array" then join(", ") else . end), (.runs_locally // "")] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' "$answers")
 EOT
   if [ $# -gt 0 ]; then edit section "$wt/CODING_STANDARDS.md" "Checks" "$@"; fi
 

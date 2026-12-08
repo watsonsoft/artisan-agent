@@ -294,3 +294,19 @@ test_a_part_that_cannot_be_posted_fails_the_call_after_the_issue_reaches_the_boa
   assert_contains "$(cat "$TEST_TMPDIR/err")" "parts 2 3 of 3 of its body were not posted"
   assert_eq '{"Area":"UI"}' "$(board_item 7)"
 }
+
+test_a_board_set_only_in_the_agent_standards_repo_is_used() {
+  setup_board
+  export ARTISAN_TEAM_CACHE="$TEST_TMPDIR/teamcache" ARTISAN_TEAM_URL_BASE="$TEST_TMPDIR/teamsrc/"
+  local src="$TEST_TMPDIR/teamsrc/acme/standards"
+  mkdir -p "$src/.artisan-agent"
+  git_quiet -C "$src" init
+  cp "$PROJECT/.artisan-agent/config.yml" "$src/.artisan-agent/config.yml"
+  git_quiet -C "$src" add -A
+  git_quiet -C "$src" commit -m standards
+  printf 'agent_standards_repo: acme/standards\n' >"$PROJECT/.artisan-agent/config.yml"
+  local out=
+  out=$(new_issue finding 5)
+  assert_eq "https://github.com/owner/repo/issues/7" "$out"
+  assert_eq '{"Area":"UI"}' "$(board_item 7)"
+}

@@ -64,7 +64,7 @@ test_defaults_hold_every_setting_from_the_ticket_table() {
   assert_eq 5 "$(jq .hands_on_nudge_runs <<<"$d")" "hands-on nudge"
   assert_eq "20 12 10" "$(jq -r '.orchestrator_turns | "\(.base) \(.per_ticket) \(.per_ci_gate)"' <<<"$d")" "orchestrator turns"
   assert_eq '{}' "$(jq -c .areas <<<"$d")" "areas"
-  assert_eq null "$(jq .team_guardrails_repo <<<"$d")" "team guardrails repo"
+  assert_eq null "$(jq .agent_standards_repo <<<"$d")" "Agent standards repo"
   assert_eq '{}' "$(jq -c .estimate_multipliers <<<"$d")" "estimate multipliers"
   assert_eq false "$(jq .host_configured <<<"$d")" "host configured"
   assert_eq '[]' "$(jq -c .main_checkout_runtime <<<"$d")" "main-checkout runtime folders"
@@ -132,7 +132,7 @@ EOF
   assert_eq '["src/billing/","db/"]' "$(jq -c .areas.billing.paths <<<"$c")"
   assert_eq '["risk"]' "$(jq -c .areas.billing.gates <<<"$c")"
   assert_eq 1.3 "$(jq '.estimate_multipliers["claude-opus-5-5"]' <<<"$c")"
-  assert_eq owner/guardrails "$(jq -r .team_guardrails_repo <<<"$c")"
+  assert_eq owner/guardrails "$(jq -r .agent_standards_repo <<<"$c")"
 }
 
 test_the_committed_project_config_is_valid() {
@@ -286,7 +286,7 @@ test_the_approval_shows_waves_models_estimates_max_agents_and_every_number() {
     overrun_allowance_percent usage_reserve.five_hour_reserve_percent \
     usage_reserve.seven_day_ceiling_percent stale_usage_minutes attempts_per_ticket \
     deferral_review_days evidence_threshold hands_on_nudge_runs areas \
-    team_guardrails_repo estimate_multipliers minimum_estimates.claude-sonnet-5-5 \
+    agent_standards_repo estimate_multipliers minimum_estimates.claude-sonnet-5-5 \
     minimum_estimates.all host_configured orchestrator_turns.base orchestrator_turns.per_ticket \
     orchestrator_turns.per_ci_gate merge_gate_minutes_limit; do
     assert_contains "$out" "| $key |" "setting $key in the approval"
@@ -930,13 +930,14 @@ MD
   local view=
   view=$(plan render "$TEST_TMPDIR/plan.json")
   assert_contains "$view" "sh e2e.sh"
-  assert_contains "$view" "runs_locally: never"
+  assert_contains "$view" "needs: ci"
+  assert_contains "$view" "runs locally, and this machine can"
   assert_contains "$view" "this machine's host.json"
   # On a CI gate those checks run, so there is nothing to warn of.
   set_host_gate ci
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
   assert_eq '[]' "$(jq -c '.local_gate_skipped_checks' "$TEST_TMPDIR/plan.json")"
-  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "runs_locally: never"
+  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "needs: ci"
 }
 
 test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {
@@ -950,6 +951,19 @@ test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {
   printf 'max_agents: 5\n' >"$PROJECT/.artisan-agent/config.yml"
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
   assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "The merge gate runs on CI, set by this machine's host.json"
+}
+
+test_the_plan_says_what_auto_chose_and_how_to_get_ci_without_a_gate_workflow() {
+  make_project
+  record_checks
+  printf -- '- `sh e2e.sh`: x (needs: ci)\n' >>"$PROJECT/CODING_STANDARDS.md"
+  write_draft "$TEST_TMPDIR/draft.json"
+  rm -f "$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  local view=
+  view=$(plan render "$TEST_TMPDIR/plan.json")
+  assert_contains "$view" 'The merge gate runs locally, set by the default (`auto`: CI with a recorded gate workflow, else local).'
+  assert_contains "$view" 'Record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`) to run it on CI.'
 }
 
 test_a_project_that_gates_on_ci_with_no_gate_workflow_is_refused_at_the_plan_step() {

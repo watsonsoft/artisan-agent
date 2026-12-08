@@ -70,6 +70,20 @@ test_mg_a_green_ci_run_for_the_merge_commit_records_the_merge_and_no_suite_runs_
   assert_eq null "$(state_get '.ci_gate')" "no gate left in progress"
 }
 
+test_mg_auto_follows_the_runs_project_when_a_merge_is_called_from_outside_it() {
+  setup_ci
+  unset ARTISAN_MERGE_GATE
+  rm "$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  verified_ticket
+  cd "$TEST_TMPDIR"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq ci "$(state_get '.tickets["1"].suite.mode')"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran on this machine"
+}
+
 # A red CI run whose failed jobs' log is the canned Playwright and run.sh
 # output in fixtures/ci-logs (gh run view --log-failed). Red because of the
 # ticket's hello.txt, so the base (#195) stays green and the rerun red.
@@ -84,7 +98,7 @@ test_mg_failed_tests_reads_the_job_test_place_and_assertion_from_the_failed_log(
   red_ci_with_log
   echo '{"databaseId": 9001, "status": "completed", "conclusion": "failure"}' >"$FAKE_GH_DIR/run-9001.json"
   local out=
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001)
   assert_eq 3 "$(jq '.tests | length' <<<"$out")" "$out"
   assert_eq '{"job":"e2e (chromium)","name":"Save v3 › loads a v2 save","where":"tests/save.spec.ts:48","message":"Error: expect(received).toEqual(expected) // deep equality"}' \
     "$(jq -c '.tests[0]' <<<"$out")"
@@ -94,16 +108,16 @@ test_mg_failed_tests_reads_the_job_test_place_and_assertion_from_the_failed_log(
     "$(jq -c '.tests[2]' <<<"$out")"
   assert_eq "3 false" "$(jq -r '"\(.total) \(.truncated)"' <<<"$out")"
   # Capped: --max keeps the first N and says how many there were.
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001 --max 1)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001 --max 1)
   assert_eq "1 3 true" "$(jq -r '"\(.tests | length) \(.total) \(.truncated)"' <<<"$out")"
   # A log with no test it can name: the end of the log's error lines instead.
   printf 'build\tRun make\t2026-11-14T10:00:00.0000000Z make: *** [all] Error 2\nbuild\tRun make\t2026-11-14T10:00:01.0000000Z ##[error]Process completed with exit code 2.\n' >"$FAKE_GH_DIR/ci-log-failed"
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001)
   assert_eq 0 "$(jq '.tests | length' <<<"$out")"
   assert_eq '["build: make: *** [all] Error 2","build: ##[error]Process completed with exit code 2."]' "$(jq -c '.excerpt' <<<"$out")"
   # No log to read: an empty list that says why, never an error.
   rm -f "$FAKE_GH_DIR/ci-log-failed"
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001)
   assert_eq "0 true" "$(jq -r '"\(.tests | length) \(.why != null)"' <<<"$out")"
 }
 
@@ -114,12 +128,12 @@ test_mg_failed_tests_reads_playwright_names_from_the_check_run_annotations_when_
   printf 'e2e\tRun\t2026-11-14T10:00:00.0000000Z ##[error]Process completed with exit code 1.\n' >"$FAKE_GH_DIR/ci-log-failed"
   echo '{"databaseId": 9001, "status": "completed", "conclusion": "failure", "jobs": [{"databaseId": 1, "name": "e2e", "conclusion": "failure", "annotations": [{"annotation_level": "failure", "title": "2 failed", "message": "[chromium] › e2e/smoke.spec.ts:101:3 › Smoke › saves version 3 (Riley A)\n[chromium] › e2e/smoke.spec.ts:101:3 › Smoke › saves version 3 (Riley B)"}]}]}' >"$FAKE_GH_DIR/run-9001.json"
   local out=
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001)
   assert_eq '[{"job":"e2e","name":"Smoke › saves version 3 (Riley A)","where":"e2e/smoke.spec.ts:101","message":null},{"job":"e2e","name":"Smoke › saves version 3 (Riley B)","where":"e2e/smoke.spec.ts:101","message":null}]' \
     "$(jq -c '.tests' <<<"$out")" "$out"
   # A log that names a test is read as before: the annotations are not consulted.
   cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001)
   assert_eq 3 "$(jq '.tests | length' <<<"$out")" "$out"
 }
 
@@ -137,7 +151,7 @@ test_mg_failed_tests_never_names_a_flaky_or_quarantined_test_or_takes_its_output
     printf 'unit\tRun\t%s %s\n' "$ts" "QUARANTINED sample: test_q #190: failed"
     printf 'unit\tRun\t%s %s\n' "$ts" "     assert_eq: the quarantined one's message"
   } >"$FAKE_GH_DIR/ci-log-failed"
-  out=$("$MG" failed-tests --repo local/sample --run-id 9001)
+  out=$("$MG" failed-tests --provider github-actions --repo local/sample --run-id 9001)
   assert_eq '[{"job":"unit","name":"sample: test_real","where":null,"message":null}]' "$(jq -c '.tests' <<<"$out")"
 }
 
@@ -158,7 +172,7 @@ test_mg_infra_failure_names_the_failed_step_and_error_when_only_an_upload_step_f
   setup_ci
   saved_jobs artifact-quota
   local out=
-  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  out=$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001)
   assert_eq true "$(jq -r .infrastructure <<<"$out")" "$out"
   assert_eq '[{"job":"e2e (1/2)","step":"Upload test results","error":"Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts."},{"job":"e2e (2/2)","step":"Upload test results","error":"Failed to CreateArtifact: Artifact storage quota has been hit. Unable to upload any new artifacts."}]'     "$(jq -c .failed_steps <<<"$out")"
 }
@@ -167,7 +181,7 @@ test_mg_infra_failure_takes_a_job_that_failed_with_no_failed_step_as_a_lost_runn
   setup_ci
   saved_jobs runner-lost
   local out=
-  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  out=$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001)
   assert_eq true "$(jq -r .infrastructure <<<"$out")" "$out"
   assert_eq '[{"job":"unit","step":"Run tests","error":"The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]' \
     "$(jq -c .failed_steps <<<"$out")"
@@ -177,20 +191,20 @@ test_mg_infra_failure_marks_a_network_or_runner_error_flaky_and_an_artifact_quot
   setup_ci
   local out=
   saved_jobs runner-lost
-  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  out=$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001)
   assert_eq true "$(jq -r .flaky <<<"$out")" "a lost runner is flaky: $out"
   saved_jobs artifact-quota
-  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  out=$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001)
   assert_eq false "$(jq -r .flaky <<<"$out")" "a full artifact quota stays: $out"
   saved_jobs test-failed
-  assert_eq false "$("$MG" infra-failure --repo local/sample --run-id 9001 | jq -r .flaky)"
+  assert_eq false "$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001 | jq -r .flaky)"
 }
 
 test_mg_infra_failure_is_false_when_a_test_step_failed_beside_an_upload_step() {
   setup_ci
   saved_jobs test-failed
   local out=
-  out=$("$MG" infra-failure --repo local/sample --run-id 9001)
+  out=$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001)
   assert_eq false "$(jq -r .infrastructure <<<"$out")" "$out"
   assert_eq '["Run tests","Upload test results"]' "$(jq -c '[.failed_steps[].step]' <<<"$out")" "all the failed steps are still named"
 }
@@ -200,14 +214,14 @@ test_mg_infra_failure_is_false_for_a_test_step_whose_name_only_mentions_upload_c
   jq -c '.jobs[0].steps |= map(if .name == "Run e2e tests" then .name = "Run checkout and cache tests" | .conclusion = "failure" else . end)
       | .jobs[0].steps |= map(select(.name != "Upload test results")) | .jobs |= [.[0]]' \
     "$TESTS_DIR/fixtures/ci-jobs/artifact-quota.json" >"$FAKE_GH_DIR/run-9001.json"
-  assert_eq false "$("$MG" infra-failure --repo local/sample --run-id 9001 | jq -r .infrastructure)"
+  assert_eq false "$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001 | jq -r .infrastructure)"
 }
 
 test_mg_infra_failure_is_false_for_a_cancelled_step_whose_job_names_no_lost_runner() {
   setup_ci
   jq -c '.jobs[0].annotations = [{annotation_level: "failure", message: "The job exceeded the maximum execution time of 10 minutes."}]' \
     "$TESTS_DIR/fixtures/ci-jobs/runner-lost.json" | jq -c '.jobs[0] as $j | .jobs[0] = ($j | del(.annotations))' >"$FAKE_GH_DIR/run-9001.json"
-  assert_eq false "$("$MG" infra-failure --repo local/sample --run-id 9001 | jq -r .infrastructure)"
+  assert_eq false "$("$MG" infra-failure --provider github-actions --repo local/sample --run-id 9001 | jq -r .infrastructure)"
 }
 
 test_mg_an_infrastructure_failure_parks_on_ci_naming_the_step_and_error_and_uses_no_attempt() {
@@ -681,18 +695,40 @@ test_mg_cutting_off_a_ci_gate_waits_on_the_same_run_with_no_new_dispatch() {
 
 # ---- merge-gate.sh on its own
 
-test_mg_the_machine_chooses_the_mode_auto_by_os_and_host_json_overrides() {
+test_mg_auto_is_ci_with_a_recorded_gate_workflow_and_local_without_on_every_os() {
+  unset ARTISAN_MERGE_GATE
+  export ARTISAN_HOME="$TEST_TMPDIR/home"
+  git init -q "$TEST_TMPDIR/p" && mkdir -p "$TEST_TMPDIR/p/.artisan-agent" && cd "$TEST_TMPDIR/p"
+  local os=
+  for os in linux macos; do
+    rm -f .artisan-agent/config.yml
+    assert_eq local "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, no project config"
+    printf 'ci_gate:\n  workflow:\n' >.artisan-agent/config.yml
+    assert_eq local "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, no gate workflow"
+    printf 'ci_gate:\n  workflow: ci.yml\n' >.artisan-agent/config.yml
+    assert_eq ci "$(ARTISAN_HOST_OS=$os "$MG" mode)" "$os, a gate workflow"
+    assert_eq "auto default" "$(ARTISAN_HOST_OS=$os "$MG" show | jq -r '"\(.setting) \(.source)"')"
+  done
+}
+
+test_mg_a_machine_pin_and_a_project_setting_beat_auto_the_project_first() {
   unset ARTISAN_MERGE_GATE
   export ARTISAN_HOME="$TEST_TMPDIR/home"
   mkdir -p "$ARTISAN_HOME"
-  assert_eq ci "$(ARTISAN_HOST_OS=linux "$MG" mode)" "auto on Linux"
-  assert_eq local "$(ARTISAN_HOST_OS=macos "$MG" mode)" "auto on macOS"
+  git init -q "$TEST_TMPDIR/p" && mkdir -p "$TEST_TMPDIR/p/.artisan-agent" && cd "$TEST_TMPDIR/p"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >.artisan-agent/config.yml
   echo '{"merge_gate": "local"}' >"$ARTISAN_HOME/host.json"
-  assert_eq local "$(ARTISAN_HOST_OS=linux "$MG" mode)" "a Linux laptop set to local"
-  assert_eq "$ARTISAN_HOME/host.json" "$(ARTISAN_HOST_OS=linux "$MG" show | jq -r .source)"
+  assert_eq local "$("$MG" mode)" "pinned local beats a gate workflow"
+  assert_eq "$ARTISAN_HOME/host.json" "$("$MG" show | jq -r .source)"
+  echo '{"merge_gate": "auto"}' >"$ARTISAN_HOME/host.json"
+  assert_eq ci "$("$MG" mode)" "pinned auto still follows the project"
+  rm .artisan-agent/config.yml
   echo '{"merge_gate": "ci"}' >"$ARTISAN_HOME/host.json"
-  assert_eq ci "$(ARTISAN_HOST_OS=macos "$MG" mode)"
+  assert_eq ci "$("$MG" mode)" "pinned ci with no gate workflow"
+  printf 'merge_gate: local\nci_gate:\n  workflow: ci.yml\n' >.artisan-agent/config.yml
+  assert_eq local "$("$MG" mode)" "the project beats the pin"
   echo '{"merge_gate": "cloud"}' >"$ARTISAN_HOME/host.json"
+  rm .artisan-agent/config.yml
   assert_status 1 "$MG" mode
   assert_eq local "$(ARTISAN_MERGE_GATE=local "$MG" mode)" "the environment wins, for tests and trials"
 }
@@ -724,8 +760,8 @@ test_mg_minutes_per_merge_come_from_the_workflows_recent_runs() {
   jq -n '{databaseId: 4, workflowName: "other.yml", status: "completed", conclusion: "success",
           createdAt: "2026-11-13T12:00:00Z", updatedAt: "2026-11-13T14:00:00Z"}' >"$FAKE_GH_DIR/run-4.json"
   # (552 s + 930 s) / 2 = 741 s = 12.35 minutes, rounded up to a tenth.
-  assert_eq '{"runs":2,"minutes":12.4,"slowest":15.5}' "$("$MG" minutes --repo local/sample --workflow ci.yml)"
-  assert_eq '{"runs":0,"minutes":null,"slowest":null}' "$("$MG" minutes --repo local/sample --workflow none.yml)"
+  assert_eq '{"runs":2,"minutes":12.4,"slowest":15.5}' "$("$MG" minutes --provider github-actions --repo local/sample --workflow ci.yml)"
+  assert_eq '{"runs":0,"minutes":null,"slowest":null}' "$("$MG" minutes --provider github-actions --repo local/sample --workflow none.yml)"
 }
 
 # ---- the release skip (#168): merge-gate.sh ci --skip-path
@@ -772,7 +808,7 @@ skip_commit() {
 
 skip_gate() { # [extra args]: SK_OUT, SK_RC
   SK_RC=0
-  SK_OUT=$("$MG" ci --repo local/sample --workflow ci.yml --branch ci/r1-1-1-1 --sha "$SK_SHA" --dir "$SK_DIR" \
+  SK_OUT=$("$MG" ci --provider github-actions --repo local/sample --workflow ci.yml --branch ci/r1-1-1-1 --sha "$SK_SHA" --dir "$SK_DIR" \
     --timeout-minutes 1 "$@" 2>"$TEST_TMPDIR/skip.err") || SK_RC=$?
 }
 
@@ -1112,6 +1148,18 @@ judged_ticket() {
   "$SCRIPTS/verify.sh" judge "$RUN_DIR" 1 >"$TEST_TMPDIR/judge.out" 2>"$TEST_TMPDIR/judge.err" || true
 }
 
+# #542: on a local merge gate the verifier still leaves an unmet check to CI,
+# and runs the rest, the suite included.
+test_mg_worker_ci_a_local_gate_verifier_leaves_unmet_checks_to_ci_and_runs_the_suite() {
+  setup_worker_ci
+  export ARTISAN_MERGE_GATE=local
+  judged_ticket
+  assert_eq pass "$(state_get '.tickets["1"].evidence.verdict')" "$(cat "$TEST_TMPDIR/judge.out" "$TEST_TMPDIR/judge.err")"
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "checks.sh run --leave-ci "
+  assert_eq '["true"]' "$(state_get '.tickets["1"].verifications[0].checks.commands | tojson')"
+  [ ! -e "$TEST_TMPDIR/e2e-ran-here" ] || fail "the e2e check ran on this machine"
+}
+
 test_mg_worker_ci_the_verifier_passes_a_green_branch_run_and_the_merge_gate_reuses_it() {
   setup_worker_ci
   judged_ticket
@@ -1218,7 +1266,7 @@ test_mg_worker_ci_a_later_red_run_for_the_same_commit_fails_the_verifier() {
 MG_OUT= MG_STATUS=
 mg_ci() {
   MG_STATUS=0
-  MG_OUT=$("$MG" ci --repo local/sample --workflow ci.yml --branch ci/np-1 \
+  MG_OUT=$("$MG" ci --provider github-actions --repo local/sample --workflow ci.yml --branch ci/np-1 \
     --sha "$(git -C "$PROJECT" rev-parse HEAD)" --dir "$PROJECT" --timeout-minutes 1 \
     "$@" 2>"$TEST_TMPDIR/mg.err") || MG_STATUS=$?
 }

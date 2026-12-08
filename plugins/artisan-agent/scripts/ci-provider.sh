@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# The CI provider dispatcher (ADR 0007, #539): the one way the pipeline talks
+# to CI. It picks the project's provider and hands each operation to that
+# provider's adapter, scripts/lib/ci-provider-<provider>.sh. GitHub Actions is
+# the first adapter. tests/ci-provider-contract.sh is the contract every
+# adapter passes.
+#
+# Usage:
+#   ci-provider.sh provider
+#       The provider this project names: ci_gate.provider in
+#       .artisan-agent/config.yml, github-actions when it names none (no
+#       config file at all names none). A config that can't be read (bad
+#       YAML, or no git repository to find it in) is an error, exit 2.
+#   ci-provider.sh [--provider P] --repo O/N --workflow FILE OPERATION [ARGS]
+#       Runs OPERATION on provider P (default: as `provider` prints it).
+#
+# The run shape, in provider-neutral names (ADR 0007): a run is JSON {id, sha,
+# status, conclusion, url}; each adapter maps its provider's fields into it.
+# status is "completed" once the run has a conclusion: "success" is green,
+# "failure" or "timed_out" red, anything else (cancelled, null) no verdict.
+# id is the run's handle, which every operation taking ID reads. A view adds
+# jobs [{id, name, status, conclusion, ...}] and attempt; a listed run adds
+# created_at and updated_at.
+#
+# Run operations, required of every provider:
+#   start REF [KEY=VALUE...]   start a run on REF with those parameters and
+#                              print its handle (the run's id); exit 75:
+#                              refused for the provider's API limit
+#   find-run REF SHA           the newest run on REF for exactly SHA, for a
+#                              gate resumed after its start; empty while none
+#                              is listed
+#   view ID [--no-attempt]     the run, with jobs, created_at, updated_at and
+#                              `attempt` (grows on each rerun) unless
+#                              --no-attempt
+#   started ID                 0 when a runner has taken the run
+#   cancel ID                  stop a run that has not finished
+#   failed-jobs ID             "<job id>\t<name>" per failed job
+#   log ID                     the failed jobs' log, "<job>\t<step>\t<line>"
+#   list-runs [--limit N]      recent runs, newest first, each with
+#                              created_at and updated_at
+#   run-params ID              the parameters the run started with, as a JSON
+#                              object; fails, with why on stdout, when it
+#                              can't show them
+#   param-defaults DIR SHA     the workflow's declared parameters at SHA in
+#                              the checkout DIR, {source, defaults: {name:
+#                              default}}
+#   push-branch DIR REMOTE SHA BRANCH [--force]
+#                              put SHA, from the checkout DIR, on REMOTE as
+#                              BRANCH
+#   delete-branch DIR REMOTE BRANCH
+#                              delete BRANCH on REMOTE
+#   repo-id DIR REMOTE         the repo identity REMOTE names, as --repo takes
+#                              it
+#   manual-start-check FILE    0 when the workflow definition FILE can be
+#                              started by hand; 1, with why on stdout, when not
+#   capabilities               {provider, rerun_failed, test_report,
+#                              infra_signals, runner_signals, api_budget}
+#
+# Optional capabilities; a provider without one exits 64, and the merge gate
+# takes its safe path (#541): a new full run in place of a failed-only rerun,
+# test names from the log alone, no infrastructure verdict, a run whose jobs
+# were cancelled with none failed viewed as cancelled (no verdict), and a fixed
+# poll with no API wait:
+#   rerun-failed ID            rerun only the failed work on the same run
+#   test-report ID             structured test lines, "<job>\t\t<line>"
+#   infra-failure < VIEW       {infrastructure, flaky, failed_steps}
+#   step-summary ID            {failed_steps, flaky}
+#   runner-shortage < VIEW     the jobs no runner took, when that is all that
+#                              failed (fails otherwise)
+#   api-budget                 "<calls left> <reset epoch second>"
+#
+# Exit: the operation's own; 2 usage or a provider with no adapter; 64 an
+# operation the provider does not support.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "ci-provider.sh: $*" >&2; exit 2; }
+
+# The project's provider: ci_gate.provider, else github-actions (a project
+# with ci_gate.workflow and no provider, or no config file at all). A config
+# config.sh can't read is an error, never read as github-actions.
+project_provider() {
+  local cfg="" v="" errf=""
+  errf=$(mktemp)
+  if ! cfg=$("$SCRIPT_DIR/config.sh" show 2>"$errf"); then
+    v=$(cat "$errf"); rm -f "$errf"
+    die "could not read the project's config to find ci_gate.provider: ${v:-config.sh show failed}"
+  fi
+  rm -f "$errf"
+  v=$(jq -r '.ci_gate.provider // empty' <<<"$cfg" 2>/dev/null) || die "could not read ci_gate.provider from the project's config"
+  printf '%s\n' "${v:-github-actions}"
+}
+
+[ $# -gt 0 ] || usage
+if [ "$1" = provider ]; then p=$(project_provider) || exit 2; printf '%s\n' "$p"; exit 0; fi
+
+PROVIDER= CI_REPO= CI_WF=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --provider) [ $# -ge 2 ] || usage; PROVIDER=$2; shift 2 ;;
+    --repo) [ $# -ge 2 ] || usage; CI_REPO=$2; shift 2 ;;
+    --workflow) [ $# -ge 2 ] || usage; CI_WF=$2; shift 2 ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || usage
+[ -n "$PROVIDER" ] || PROVIDER=$(project_provider) || exit 2
+case "$PROVIDER" in '' | *[!a-z0-9-]*) die "not a provider name: \"$PROVIDER\"" ;; esac
+ADAPTER="$SCRIPT_DIR/lib/ci-provider-$PROVIDER.sh"
+[ -f "$ADAPTER" ] || die "no adapter for CI provider \"$PROVIDER\" (ci_gate.provider): $ADAPTER does not exist"
+export CI_REPO CI_WF
+# shellcheck source=lib/ci-provider-github-actions.sh
+source "$ADAPTER"
+
+op=$1
+shift
+fn="op_${op//-/_}"
+case "$op" in *[!a-z-]*) fn= ;; esac
+if [ -z "$fn" ] || ! declare -F "$fn" >/dev/null; then
+  echo "ci-provider.sh: $PROVIDER does not support \"$op\"" >&2
+  exit 64
+fi
+# With no runner-shortage signals, a "failed" run holding cancelled jobs and no
+# failed one never ran its work and the provider cannot say why: every reader
+# gets it as cancelled, which is no verdict (#541).
+if [ "$op" = view ] && ! declare -F op_runner_shortage >/dev/null; then
+  view=$("$fn" "$@") || exit $?
+  jq -c 'if (.conclusion | IN("failure", "timed_out"))
+        and any(.jobs[]?; .conclusion == "cancelled")
+        and all(.jobs[]?; .conclusion != "failure" and .conclusion != "timed_out")
+      then .conclusion = "cancelled" else . end' <<<"$view"
+  exit
+fi
+set +e
+"$fn" "$@"

@@ -275,7 +275,7 @@ cmd_start() {
   trap 'rm -rf "'"$claim"'"' EXIT
 
   local criteria= base= ib= wt= id= prompt= cfile= repo= title= path= expected= result= model= estimate= minutes= ref= suite=
-  local std= checks= cout= leave= gate= cionly='[]' worker=0
+  local std= checks= cout= leave= gate= cionly='[]' worker=0 leaveci=0
   criteria=$(read_criteria "$t")
   # Their count and the prompt's numbered list in one call (#185); if that
   # fails, each is read as before.
@@ -329,13 +329,15 @@ cmd_start() {
   # On a machine whose merge gate runs on CI (merge-gate.sh), the verifier
   # leaves a recorded check that is the run's suite command to that gate, as a
   # worker does (checks.sh run --worker); it runs every other recorded check.
-  gate=$("$SCRIPT_DIR/merge-gate.sh" mode) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
+  gate=$(run_gate_mode) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
   if [ -n "$suite" ] && [ "$gate" = ci ]; then leave=$suite; fi
-  # And a recorded check this machine can't run (runs_locally, #194) is the
+  # And a recorded check this machine can't run (needs, #542) is the
   # worker's CI run on its branch: judge checks that run instead.
   cionly=$("$SCRIPT_DIR/checks.sh" ci-only --file "$std" | jq -Rsc 'split("\n") | map(select(. != ""))') \
     || die "could not read the recorded checks in $std"
   if [ "$gate" = ci ] && { [ -n "$leave" ] || [ "$cionly" != '[]' ]; }; then worker=1; fi
+  # On a local gate it runs the suite too, so it leaves out only those (#542).
+  if [ "$gate" != ci ] && [ "$cionly" != '[]' ]; then leaveci=1; fi
   # Its deadline (#347): the plan's own minutes (twice them) when it sets
   # them; else the measured time of the checks it will run plus room for the
   # criteria (verifier-deadline.sh), or the fixed 30 minutes without history.
@@ -382,7 +384,7 @@ cmd_start() {
     if [ "$ckrec" = true ]; then
       printf -- '- The recorded checks (%s, `## Checks`; each proven to fail at setup). Run exactly these, from your checkout, with this one command. It writes their results where the judge reads them; a verdict without them is an error:\n' "$std"
       printf '    $ %q run%s --file %q --out %q\n' "$PLUGIN_DIR/scripts/checks.sh" \
-        "$([ "$worker" = 0 ] || printf ' --worker'; [ -z "$leave" ] || printf ' --suite %q' "$leave")" "$std" "$cout"
+        "$([ "$worker" = 0 ] || printf ' --worker'; [ "$leaveci" = 0 ] || printf ' --leave-ci'; [ -z "$leave" ] || printf ' --suite %q' "$leave")" "$std" "$cout"
       [ -z "$cklines" ] || printf '%s\n' "$cklines"
       printf '  A red one makes every criterion it bears on unmet: cite it in that criterion'"'"'s evidence.checks. If you can'"'"'t tie it to any criterion, every criterion is unmet.\n'
     else
@@ -461,7 +463,7 @@ cmd_start() {
 # ci_cost {runs, minutes}.
 # A red entry makes the criteria unmet as a red recorded check does.
 ci_only_results() {
-  local t="$1" ck="$2" res="$3" commit="" rec="" id="" out="" ok=false why="" run='null' cost="null"
+  local t="$1" ck="$2" res="$3" commit="" rec="" id="" out="" ok=false why="" run='null' cost="null" prov=""
   [ "$(printf '%s' "$ck" | jq '(.ci_only // []) | length')" -gt 0 ] || { printf '%s\n' "$res"; return 0; }
   commit=$(get --arg t "$t" '.tickets[$t].verifications[-1].commit')
   rec="$RUN_DIR/$(get --arg t "$t" '.tickets[$t].result.file // ""')"
@@ -479,7 +481,9 @@ ci_only_results() {
     run=null
   else
     id=$(printf '%s' "$run" | jq -r .run_id)
-    if out=$("$SCRIPT_DIR/worker-ci.sh" check --repo "$(run_repo)" --run-id "$id" --sha "$commit"); then
+    # The CI provider: the plan's, else the one $MAIN's config names.
+    prov=$(get '.plan.config.ci_gate.provider // empty')
+    if out=$(cd "$MAIN" && "$SCRIPT_DIR/worker-ci.sh" check --repo "$(run_repo)" --run-id "$id" --sha "$commit" ${prov:+--provider "$prov"}); then
       ok=true why="green on CI: run $id"
     else
       why="no green CI run for $commit: $(printf '%s' "$out" | jq -r '.why // "run \($id) could not be read"' 2>/dev/null || echo "run $id could not be read")"

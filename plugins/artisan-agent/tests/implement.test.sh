@@ -72,8 +72,8 @@ test_the_checker_rejects_a_malformed_record_and_names_each_problem() {
 test_the_record_says_where_the_full_suite_ran_and_its_counts() {
   local out= status=0 f=
   example_record | jq -e '.tests.files | type == "array" and length > 0' >/dev/null || fail "the example names no test files"
-  example_record | jq -e '.tests.full_suite | .where == "home-wsl" and .ran and .passed and (.counts.passed | type) == "number"' >/dev/null \
-    || fail "the example's full_suite is not a worker-suite.sh record of a run on the PC"
+  example_record | jq -e '.tests.full_suite | .where == "build-box" and .ran and .passed and (.counts.passed | type) == "number"' >/dev/null \
+    || fail "the example's full_suite is not a worker-suite.sh record of a run on the suite host"
   example_record | jq 'del(.tests.files)' > nofiles.json
   out=$("$CHECK" nofiles.json) || status=$?
   assert_eq 1 "$status" "checker exit status"
@@ -82,8 +82,8 @@ test_the_record_says_where_the_full_suite_ran_and_its_counts() {
   status=0; out=$("$CHECK" badsuite.json) || status=$?
   assert_eq 1 "$status" "a full_suite left to the merge gate is refused"
   assert_contains "$out" "tests: full_suite must be the worker-suite.sh record"
-  # The fallback: not run on the PC, the guard and covering tests ran here.
-  example_record | jq '.tests.full_suite = {where: "local", ran: false, commit: "abc", why: "home-wsl did not answer ssh within 10 seconds", instead: "the guard tests and the covering tests, here"}' > local.json
+  # The fallback: not run on the suite host, the guard and covering tests ran here.
+  example_record | jq '.tests.full_suite = {where: "local", ran: false, commit: "abc", why: "build-box did not answer ssh within 10 seconds", instead: "the guard tests and the covering tests, here"}' > local.json
   "$CHECK" local.json || fail "a record whose full suite fell back to local tests is valid"
   jq 'del(.tests.full_suite.why)' local.json > nowhy.json
   status=0; out=$("$CHECK" nowhy.json) || status=$?

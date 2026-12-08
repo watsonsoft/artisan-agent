@@ -8,13 +8,26 @@
 #   machine-setup.sh merge-gate [auto|local|ci]
 #                                   this machine's merge gate (#139), in host.json in the individual
 #                                   home: with no argument, print it as merge-gate.sh resolves it; with
-#                                   one, record it (other keys kept). auto (the default) is local on
-#                                   macOS and ci on Linux: where the full suite runs after each merge
+#                                   one, record it (other keys kept): where the full suite runs after
+#                                   each merge. auto (the default) is ci in a project that records a
+#                                   gate workflow and local in one that records none; local or ci
+#                                   pins it, unless the project's own merge_gate says otherwise
 #   machine-setup.sh merge-batch [on|off]
 #                                   whether ready tickets merge as one batch (#167, #180), merge_batch
 #                                   in host.json beside merge_gate: with no argument, print the
 #                                   setting and its source (host.json, ARTISAN_MERGE_BATCH or default)
 #                                   as JSON; with one, record it (other keys kept; a rerun changes nothing)
+#   machine-setup.sh suite-host [NAME|none]
+#                                   the machine a worker here sends its full suite to (#543), suite_host
+#                                   in host.json, reached with plain `ssh NAME`; no default. With no
+#                                   argument, print {suite_host} as JSON (null when none); none records
+#                                   that this machine has none (other keys kept)
+#   machine-setup.sh capabilities [NAME...|none]
+#                                   what this machine has, for checks that say needs: (#542). With no
+#                                   argument, print {os, declared, capabilities} as JSON: the OS is
+#                                   detected, never declared. With names (spaces or commas; docker, gpu,
+#                                   unity, ksp, ...), record exactly those as capabilities in host.json
+#                                   (other keys kept); none records an empty list. ci and OS names are refused
 #   machine-setup.sh voice-import [state|yes|no]
 #                                   the offer (#275) to @-import the individual voice file in the user
 #                                   CLAUDE.md. state (the default) prints JSON {due, state}: due only when
@@ -133,7 +146,7 @@ cmd_init() {
   if [ ! -e "$draft" ]; then
     mkdir -p "$(dirname "$draft")"
     design_team >"$draft"
-    echo "changed: drafted a team design file at $draft; land it by PR as DESIGN_STANDARDS.md at the root of the team guardrails repo (team_guardrails_repo in the project config); projects read it at the point of use, below the product's own"
+    echo "changed: drafted a team design file at $draft; land it by PR as DESIGN_STANDARDS.md at the root of the Agent standards repo (agent_standards_repo in the project config); projects read it at the point of use, below the product's own"
   fi
   json autoupdate "$CFG"
   [ "$tools_rc" = 0 ] || echo "setup finished, but jq or perl is missing (see above); install it before running workers" >&2
@@ -172,6 +185,51 @@ cmd_merge_batch() {
   tmp="$f.tmp.$$"
   { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq --arg m "$want" '.merge_batch = $m' >"$tmp" && mv -f "$tmp" "$f"
   echo "changed: merge_batch is $want in $f"
+}
+
+cmd_suite_host() {
+  local want="${1:-}" f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp=
+  command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
+  if [ -z "$want" ]; then
+    { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq -c '{suite_host: (.suite_host | if . == "" then null else . end)}'
+    return
+  fi
+  [ "$want" != none ] || want=
+  mkdir -p "$(dirname "$f")"
+  tmp="$f.tmp.$$"
+  { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq --arg h "$want" '.suite_host = $h' >"$tmp" && mv -f "$tmp" "$f"
+  echo "suite_host is ${want:-none} in $f"
+}
+cmd_capabilities() {
+  # The file merge-gate.sh reads them from, which ARTISAN_HOME moves.
+  local f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp= name= list='[]'
+  # Spelled out: Apple's bash 3.2 reads [a-z] by the locale, capitals included.
+  local ok='abcdefghijklmnopqrstuvwxyz0123456789'
+  if [ $# -eq 0 ]; then
+    "$HERE/../../../scripts/merge-gate.sh" show | jq -c '{os, declared: (.capabilities - [.os]), capabilities}'
+    return
+  fi
+  command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
+  if [ "$*" != none ]; then
+    set -f # the names are split on spaces, never matched against files
+    for name in $(printf '%s ' "$@" | tr ',' ' '); do
+      case "$name" in
+        ci) echo "ci is never a machine's capability: a check that needs it runs only on CI" >&2; return 2 ;;
+        macos | linux | windows) echo "$name is detected, not declared" >&2; return 2 ;;
+        -* | _* | *[!${ok}_-]*) echo "a capability is lower-case letters, digits, - or _, not \"$name\"" >&2; return 2 ;;
+      esac
+      list=$(jq -nc --argjson l "$list" --arg n "$name" 'if $l | index($n) then $l else $l + [$n] end')
+    done
+    set +f
+  fi
+  mkdir -p "$(dirname "$f")"
+  if [ -f "$f" ] && [ "$(jq -c '.capabilities' "$f")" = "$list" ]; then
+    echo "unchanged: capabilities are $list in $f"
+    return 0
+  fi
+  tmp="$f.tmp.$$"
+  { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq --argjson c "$list" '.capabilities = $c' >"$tmp" && mv -f "$tmp" "$f"
+  echo "changed: capabilities are $list in $f"
 }
 
 # The individual voice file's import (#275) lives in the user-level CLAUDE.md, so it reaches every
@@ -396,7 +454,14 @@ case ${1:-} in
       echo "usage: machine-setup.sh merge-batch [on|off]" >&2; exit 2
     fi
     cmd_merge_batch "$@" ;;
+  suite-host)
+    shift
+    if [ $# -gt 1 ] || case "${1:-x}" in -*) true ;; *) false ;; esac; then
+      echo "usage: machine-setup.sh suite-host [NAME|none]" >&2; exit 2
+    fi
+    cmd_suite_host "$@" ;;
+  capabilities) shift; cmd_capabilities "$@" ;;
   voice-import) shift; [ $# -le 1 ] || { echo "usage: machine-setup.sh voice-import [state|yes|no]" >&2; exit 2; }; cmd_voice_import "$@" ;;
   idle-compaction) shift; [ $# -le 1 ] || { echo "usage: machine-setup.sh idle-compaction [state|yes|no]" >&2; exit 2; }; cmd_idle_compaction "$@" ;;
-  *) echo "usage: machine-setup.sh init|check|scan|aliases|remove ID...|merge-gate [auto|local|ci]|merge-batch [on|off]|voice-import [state|yes|no]|idle-compaction [state|yes|no]" >&2; exit 2 ;;
+  *) echo "usage: machine-setup.sh init|check|scan|aliases|remove ID...|merge-gate [auto|local|ci]|merge-batch [on|off]|suite-host [NAME|none]|capabilities [NAME...|none]|voice-import [state|yes|no]|idle-compaction [state|yes|no]" >&2; exit 2 ;;
 esac

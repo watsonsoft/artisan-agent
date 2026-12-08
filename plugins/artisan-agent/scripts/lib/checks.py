@@ -5,18 +5,20 @@ check it proved can fail:
 
     - `<command>`: proven to fail on <YYYY-MM-DD>, breaking: <the break>
 
-and, for a check that can't run on every machine (#194), ends the line with
-" (runs_locally: mac)" or " (runs_locally: never)"; without it a check is
-"always".
+and, for a check that can't run on every machine (#542), ends the line with
+" (needs: a, b)", the capabilities a machine must have to run it; without it a
+check runs anywhere. The older "(runs_locally: ...)" lines (#194) still read:
+mac as needs macos, never as needs ci, always as nothing.
 
 Usage: python3 -I checks.py <CODING_STANDARDS.md path>
 
 Prints JSON on stdout, always exit 0 for a readable or missing file:
-    {"recorded": true,  "file": ..., "checks": [{"command", "proven_on", "break", "runs_locally"}]}
+    {"recorded": true,  "file": ..., "checks": [{"command", "proven_on", "break", "needs"}]}
     {"recorded": false, "file": ..., "checks": [], "reason": "..."}
 A line in the section that isn't a "- `command`" bullet is ignored, as are
 lines inside a fenced code block or an HTML comment. A command listed twice
-counts once. A runs_locally other than always, mac or never: exit 1.
+counts once. A capability name that isn't lower-case letters, digits, "-" or
+"_", an empty needs, or a runs_locally other than always, mac or never: exit 1.
 """
 
 import json
@@ -28,7 +30,9 @@ SETUP_LINE = re.compile(r"^[-*]\s+`(.+?)`:\s*proven to fail on\s+(\S+?),?\s+brea
 ANY_LINE = re.compile(r"^[-*]\s+`([^`]+)`(?::\s*(.*))?$")
 HEADING = re.compile(r"^#{1,2}\s")
 RUNS_LOCALLY = re.compile(r"\s*\(runs_locally:\s*([^)]*?)\s*\)\s*$")
-RUNS_LOCALLY_VALUES = ("always", "mac", "never")
+OLD_VALUES = {"always": [], "mac": ["macos"], "never": ["ci"]}
+NEEDS = re.compile(r"\s*\(needs:\s*([^)]*?)\s*\)\s*$")
+CAPABILITY = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 def section(lines, heading):
@@ -41,6 +45,22 @@ def section(lines, heading):
                 j += 1
             return lines[i + 1:j]
     return None
+
+
+def split_needs(line):
+    """(the line without its trailing needs or runs_locally, the needs)."""
+    r = NEEDS.search(line)
+    if r:
+        needs = [n.strip() for n in r.group(1).split(",")]
+        if not all(CAPABILITY.match(n) for n in needs):
+            raise ValueError("needs must be capability names separated by commas, not %r: %s" % (r.group(1), line))
+        return line[:r.start()], needs
+    r = RUNS_LOCALLY.search(line)
+    if r:
+        if r.group(1) not in OLD_VALUES:
+            raise ValueError("runs_locally must be always, mac or never, not %r: %s" % (r.group(1), line))
+        return line[:r.start()], list(OLD_VALUES[r.group(1)])
+    return line, []
 
 
 def read(path):
@@ -69,13 +89,7 @@ def read(path):
             continue
         if fenced:
             continue
-        runs_locally = "always"
-        r = RUNS_LOCALLY.search(line)
-        if r:
-            runs_locally = r.group(1)
-            if runs_locally not in RUNS_LOCALLY_VALUES:
-                raise ValueError("runs_locally must be always, mac or never, not %r: %s" % (runs_locally, line))
-            line = line[:r.start()]
+        line, needs = split_needs(line)
         m = SETUP_LINE.match(line)
         if m:
             check = {"command": m.group(1), "proven_on": m.group(2), "break": m.group(3)}
@@ -84,7 +98,7 @@ def read(path):
             if not m:
                 continue
             check = {"command": m.group(1), "proven_on": None, "break": None}
-        check["runs_locally"] = runs_locally
+        check["needs"] = needs
         if check["command"].strip() and check["command"] not in seen:
             seen.add(check["command"])
             out["checks"].append(check)
