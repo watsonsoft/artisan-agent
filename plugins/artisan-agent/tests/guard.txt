@@ -23,6 +23,7 @@ guard state-compat
 guard doc-layout
 guard ci-workflow
 guard capability-terms
+guard ci-sketch
 guard main-checkout
 guard guard-list
 guard merge-gate-criteria
