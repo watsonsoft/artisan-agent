@@ -54,6 +54,8 @@
 #                         there). How it goes, from files the test writes in $FAKE_GH_DIR:
 #                           ci-outcome      success (default) | any other conclusion (failure, cancelled, ...) | never (stays in_progress) | queued (no runner ever takes it: stays queued) | waiting-started (run status waiting, its jobs in_progress: an environment gate) | queued-job-started (run status queued, a job in_progress)
 #                           ci-list-blank-after  N: from the (N+1)th gh run list on, the list is empty (a failed poll)
+#                           ci-list-late    "ID N": run ID is left out of the first N gh run lists made once it
+#                                           exists (GitHub lists a dispatched run late)
 #                           ci-red-if-file  a path: a commit whose tree has it concludes failure (wins over ci-outcome)
 #                           ci-red-outcome  the conclusion ci-red-if-file gives instead of failure (timed_out, ...)
 #                           ci-sha          a head SHA to report instead of the branch's tip
@@ -584,6 +586,15 @@ case "${1:-} ${2:-}" in
       | jq -sc --arg wf "$wf" --arg br "$br" --arg ev "$ev" --argjson l "$limit" '
           map(select(($wf == "" or .workflowName == $wf) and ($br == "" or .headBranch == $br) and ($ev == "" or .event == $ev)) | del(.jobs))
           | sort_by(.databaseId) | reverse | .[:$l]')
+    # ci-list-late "ID N": run ID is not listed yet for the first N lists after its dispatch.
+    if [ -s "$FAKE_GH_DIR/ci-list-late" ]; then
+      read -r late_id late_n <"$FAKE_GH_DIR/ci-list-late" || true
+      if [ -f "$FAKE_GH_DIR/run-$late_id.json" ]; then
+        lc=$(cat "$FAKE_GH_DIR/late-count" 2>/dev/null || echo 0)
+        printf '%s' "$((lc + 1))" >"$FAKE_GH_DIR/late-count"
+        [ "$lc" -ge "$late_n" ] || out=$(jq -c --argjson id "$late_id" 'map(select(.databaseId != $id))' <<<"$out")
+      fi
+    fi
     if [ -n "$filter" ]; then printf '%s' "$out" | jq -r "$filter"; else printf '%s\n' "$out"; fi ;;
   "run view")
     shift 2
