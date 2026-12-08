@@ -280,3 +280,41 @@ test_ci_provider_github_checklist_output_is_unchanged_through_the_adapter() {
       "$(cp_ checklist "$TESTS_DIR/fixtures/ci-checklist/$f")" "$f"
   done
 }
+
+test_ci_provider_github_detects_the_ssh_over_443_and_capitalised_hosts() {
+  fixture_setup
+  local d="" url=""
+  d=$(fixture_repo plain)
+  git -C "$d" remote add origin x
+  for url in ssh://git@ssh.github.com:443/o/n.git git@GitHub.com:o/n.git; do
+    git -C "$d" remote set-url origin "$url"
+    assert_eq github-actions "$(cp_ detect "$d")" "$url"
+  done
+}
+
+test_ci_provider_github_detect_with_no_directory_reads_the_current_one() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo uses)
+  assert_eq github-actions "$(cd "$d" && cp_ detect)"
+}
+
+test_ci_provider_github_setup_writes_never_follow_a_dangling_link() {
+  fixture_setup
+  local d="" out="$TEST_TMPDIR/outside"
+  d=$(fixture_repo plain)
+  mkdir -p "$d/.github/workflows"
+  ln -s "$out" "$d/.github/workflows/gate.yml"
+  ln -s "$out" "$d/.github/workflows/scheduled-audit.yml"
+  assert_status 1 cp_ install-starter "$d" "$(fixture_starter)" abc1234
+  assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  [ ! -e "$out" ] || fail "wrote through the link"
+}
+
+test_ci_provider_github_scheduled_check_clones_the_whole_history() {
+  fixture_setup
+  local d="" y=""
+  d=$(fixture_repo plain)
+  y=$(cat "$d/$(cp_ schedule-check "$d" secrets '0 5 * * *' ./scan.sh)")
+  case "$y" in *--depth*) fail "a shallow clone hides history from the check" ;; esac
+}

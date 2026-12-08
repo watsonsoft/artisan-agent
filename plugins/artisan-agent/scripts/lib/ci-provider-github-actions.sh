@@ -315,12 +315,12 @@ op_api_budget() {
 # detect dir: prints github-actions when the repo at dir uses it: a workflow
 # file, or an origin remote on github.com (a new repo with no workflow yet).
 op_detect() {
-  local f="" url=""
-  for f in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
+  local f="" url="" dir="${1:-.}"
+  for f in "$dir"/.github/workflows/*.yml "$dir"/.github/workflows/*.yaml; do
     [ ! -f "$f" ] || { echo github-actions; return 0; }
   done
-  url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
-  printf '%s\n' "$url" | grep -Eq '^([a-z+]+://([^/@]*@)?|[^/@]+@)?github\.com[:/]' || return 1
+  url=$(git -C "$dir" remote get-url origin 2>/dev/null) || return 1
+  printf '%s\n' "$url" | grep -Eiq '^([a-z+]+://([^/@]*@)?|[^/@]+@)?(ssh\.)?github\.com[:/]' || return 1
   echo github-actions
 }
 
@@ -334,7 +334,7 @@ op_install_starter() {
   for f in "$2"/*.yml "$2"/*.yaml; do
     [ -f "$f" ] || continue
     found=1 rel=.github/workflows/${f##*/}
-    [ ! -e "$1/$rel" ] || { echo "$rel is already there, so no starter file was installed" >&2; return 1; }
+    [ ! -e "$1/$rel" ] && [ ! -L "$1/$rel" ] || { echo "$rel is already there, so no starter file was installed" >&2; return 1; }
   done
   [ "$found" = 1 ] || { echo "no workflow file in the starter folder $2" >&2; return 1; }
   mkdir -p "$1/.github/workflows" || return 1
@@ -358,7 +358,7 @@ op_schedule_check() {
   case "$2" in '' | *[!a-z0-9-]*) echo "$usage" >&2; return 2 ;; esac
   case "$3$4" in *$'\n'*) echo "$usage" >&2; return 2 ;; esac
   [[ $3 =~ ^$field(\ $field){4}$ ]] && [ -n "$4" ] || { echo "$usage" >&2; return 2; }
-  [ ! -e "$1/$rel" ] || { echo "$rel is already there" >&2; return 1; }
+  [ ! -e "$1/$rel" ] && [ ! -L "$1/$rel" ] || { echo "$rel is already there" >&2; return 1; }
   mkdir -p "$1/.github/workflows" || return 1
   {
     cat <<YAML
@@ -378,7 +378,7 @@ jobs:
       - name: Check out the default branch
         env:
           GH_TOKEN: \${{ github.token }}
-        run: gh repo clone "\$GITHUB_REPOSITORY" . -- --depth 1
+        run: gh repo clone "\$GITHUB_REPOSITORY" .
       - name: Run the check
         id: check
         run: |
