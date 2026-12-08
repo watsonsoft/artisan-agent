@@ -39,7 +39,7 @@ contract_start() {
   printf '%s\n' "$id"
 }
 
-test_contract_capabilities_names_the_provider_and_each_optional_capability() {
+test_contract_capabilities_names_the_provider_and_each_provider_feature() {
   fixture_setup
   local c=""
   c=$(cp_ capabilities)

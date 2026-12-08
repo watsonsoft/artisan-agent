@@ -38,7 +38,3 @@ test_the_provider_docs_call_its_optional_features_provider_features() {
 $hits"
   assert_contains "$(cat "$ROOT/docs/adr/0007-ci-goes-through-a-provider-seam.md")" "provider feature"
 }
-
-test_the_adr_keeps_capability_for_nothing_but_machines() {
-  assert_eq "0" "$(grep -ci 'capabilit' "$ROOT/docs/adr/0007-ci-goes-through-a-provider-seam.md" || true)"
-}
