@@ -246,8 +246,8 @@ test_ci_provider_github_detects_a_github_remote_with_no_workflow_yet() {
   done
 }
 
-# ticket_step DIR NAME: writes DIR a scheduled check, and runs its ticket step
-# itself against a stand-in gh. FILE_STEP gets the step's script; CALLS gets
+# ticket_step_setup DIR: writes DIR a scheduled check (Y is its workflow) and a
+# stand-in gh, and extracts the ticket step for ticket_step to run. CALLS gets
 # each gh call that isn't the open-issues lookup, headed by its token; SUMMARY
 # is the step summary.
 ticket_step_setup() { # DIR

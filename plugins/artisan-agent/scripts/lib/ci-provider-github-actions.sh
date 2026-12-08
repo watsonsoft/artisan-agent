@@ -346,16 +346,6 @@ op_install_starter() {
   done
 }
 
-# schedule-check dir name cron command: writes a workflow that runs command on
-# the default branch on the cron timer (UTC), or by hand, and prints its path.
-# A red check files a needs-triage ticket, once while one is open; a failed
-# checkout files none. It uses no GitHub Action and a hosted runner. The ticket
-# is filed on the runner, which has no plugin and so no tracker.sh. When dir's
-# config names a board (tracker.board, references/tracker-board.md), the ticket
-# is added to it with the PROJECT_TOKEN secret, as the job's token can't write a
-# user or organization Project; a ticket left off a board is named in the step
-# summary. The board is read now, so a changed one needs the workflow rewritten.
-
 # ga_board DIR: "number owner" of the board DIR's config names, or nothing.
 ga_board() {
   local f="$1/.artisan-agent/config.yml" out=""
@@ -366,6 +356,16 @@ ga_board() {
   [ -z "$out" ] || [[ $out =~ ^[0-9]+\ (@me|[A-Za-z0-9_-]+)$ ]] || { echo "tracker.board.owner in $f is not a login" >&2; return 1; }
   printf '%s\n' "$out"
 }
+
+# schedule-check dir name cron command: writes a workflow that runs command on
+# the default branch on the cron timer (UTC), or by hand, and prints its path.
+# A red check files a needs-triage ticket, once while one is open; a failed
+# checkout files none. It uses no GitHub Action and a hosted runner. The ticket
+# is filed on the runner, which has no plugin and so no tracker.sh. When dir's
+# config names a board (tracker.board, references/tracker-board.md), the ticket
+# is added to it with the PROJECT_TOKEN secret, as the job's token can't write a
+# user or organization Project; a ticket left off a board is named in the step
+# summary. The board is read now, so a changed one needs the workflow rewritten.
 
 op_schedule_check() {
   local usage="usage: schedule-check DIR NAME CRON COMMAND (NAME of a-z, 0-9 and -; CRON of five fields; COMMAND on one line)"

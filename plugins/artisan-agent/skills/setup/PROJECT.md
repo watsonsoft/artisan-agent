@@ -63,6 +63,8 @@ The secrets the project's CI needs. List each one that applies, with the command
 
 Without it a scheduled check still files its `needs-triage` ticket, and the run's step summary says the ticket isn't on the board.
 
+`schedule-check` writes the board into the workflow. After adding or changing `tracker.board`, delete the scheduled check's workflow and set it up again.
+
 ## The five questions
 
 Ask exactly these five. Recommend an answer for each (ARTISAN.md rule 2).
