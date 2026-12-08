@@ -3,7 +3,7 @@
 The merge gate, a worker's CI run and `/artisan-agent:ci` talk to CI only through one provider dispatcher, with one adapter per CI provider. GitHub Actions is the first adapter. The contract has three parts:
 
 - **Required of every provider (run operations):** start a run on a ref with parameters and return a handle; read a run as green, red or no verdict, and whether it has started; cancel; list failed jobs; read a log; list recent runs with SHA, result and timestamps; read a run's parameters.
-- **Optional capabilities, each with the gate's current safe path as its fallback:** rerun only the failed work, a structured test report, infrastructure and runner-shortage signals, an API budget.
+- **Optional provider features, each with the gate's current safe path as its fallback:** rerun only the failed work, a structured test report, infrastructure and runner-shortage signals, an API budget.
 - **Setup operations, for the CI skill:** detect the provider, install a starter, set up scheduled checks, run the CI checklist's items, apply rulesets and repo settings.
 
 GitHub-only details stay inside the GitHub adapter: annotations, step names, inputs read from the run name, the attempt counter and the `ci/*` branch lookup.
@@ -18,5 +18,5 @@ The merge gate had been written against GitHub Actions throughout, so teams on J
 
 ## Consequences
 
-- A provider missing an optional capability gives slower or blunter verdicts, never wrong ones.
+- A provider missing a provider feature gives slower or blunter verdicts, never wrong ones.
 - The config names the provider (`ci_gate.provider`), and a project with none is read as `github-actions`.

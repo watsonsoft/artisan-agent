@@ -283,6 +283,14 @@ _Avoid_: module, zone
 An automated test of the work, such as a test suite, typecheck or lint, which must be shown to fail before anyone trusts it.
 _Avoid_: gate (for automated checks)
 
+**Capability**:
+A thing a machine has that a check can need: its detected OS (`macos`, `linux`, `windows`) or a name declared in `host.json` at machine setup, such as `docker` or `ksp`. A check whose `needs` this machine lacks runs on CI. `ci` is never a machine's capability. Only machines have capabilities; a CI provider has provider features.
+_Avoid_: feature, requirement, tag, label (for what a machine has)
+
+**Provider feature**:
+An optional operation a CI provider's adapter may offer beyond the required run operations: rerun only the failed work, a structured test report, infrastructure and runner-shortage signals, an API budget. A provider without one gives slower or blunter verdicts, never wrong ones. The adapter's `capabilities` operation reports which it has; the operation keeps that name.
+_Avoid_: capability, optional capability (for a CI provider's)
+
 **CI provider**:
 The system that runs a project's checks away from the Artisan's machines, such as GitHub Actions or Jenkins. Build tools a check calls (Gradle, Maven, npm) are not CI providers.
 _Avoid_: CI pipeline, pipeline (for a CI system), CI gate

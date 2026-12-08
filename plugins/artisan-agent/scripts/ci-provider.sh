@@ -56,8 +56,9 @@
 #   capabilities               {provider, rerun_failed, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #
-# Optional capabilities; a provider without one exits 64, and the merge gate
-# takes its safe path (#541): a new full run in place of a failed-only rerun,
+# Provider features (optional, GLOSSARY.md): a provider without one exits 64,
+# and the merge gate takes its safe path (#541): a new full run in place of a
+# failed-only rerun,
 # test names from the log alone, no infrastructure verdict, a run whose jobs
 # were cancelled with none failed viewed as cancelled (no verdict), and a fixed
 # poll with no API wait:

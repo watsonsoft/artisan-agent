@@ -1,5 +1,5 @@
 # A fake CI provider with fewer capabilities (#541): the GitHub adapter, over
-# the fake gh, with every optional capability removed. WEAK_KEEP names the
+# the fake gh, with every provider feature removed. WEAK_KEEP names the
 # capabilities to keep (runner_signals). A test copies it beside the adapters
 # in a copy of the plugin's scripts. With $FAKE_GH_DIR/ci-red-once, only the
 # first run started sees ci-red-if-file, so a second run of the same commit
