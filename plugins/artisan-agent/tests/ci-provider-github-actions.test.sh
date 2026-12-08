@@ -246,30 +246,111 @@ test_ci_provider_github_detects_a_github_remote_with_no_workflow_yet() {
   done
 }
 
-test_ci_provider_github_scheduled_check_files_one_ticket_only_when_the_check_is_red() {
-  fixture_setup
-  local d="" y=""
-  d=$(fixture_repo plain)
-  y=$(cat "$d/$(cp_ schedule-check "$d" audit '0 5 * * *' ./audit.sh)")
-  assert_contains "$y" "issues: write"
-  assert_contains "$y" "if: failure() && steps.check.outcome == 'failure'"
-  # Run the ticket step itself against a stand-in gh.
-  local bin="$TEST_TMPDIR/bin" step="$TEST_TMPDIR/step.sh"
+# ticket_step DIR NAME: writes DIR a scheduled check, and runs its ticket step
+# itself against a stand-in gh. FILE_STEP gets the step's script; CALLS gets
+# each gh call that isn't the open-issues lookup, headed by its token; SUMMARY
+# is the step summary.
+ticket_step_setup() { # DIR
+  local bin="$TEST_TMPDIR/bin"
   mkdir -p "$bin"
   printf '%s\n' '#!/usr/bin/env bash' \
-    'case "$*" in *--paginate*) cat "$OPEN" ;; *) echo "$*" >>"$CALLS" ;; esac' >"$bin/gh"
+    'case "$*" in' \
+    '*--paginate*) cat "$OPEN" ;;' \
+    'project*) echo "$GH_TOKEN: $*" >>"$CALLS"; exit "${ADD_STATUS:-0}" ;;' \
+    '*) echo "$GH_TOKEN: $*" >>"$CALLS"; echo https://github.com/o/n/issues/7 ;;' \
+    'esac' >"$bin/gh"
   chmod +x "$bin/gh"
-  printf '%s\n' "$y" | awk '/- name: File a ticket/ { on = 1 } on && body { sub(/^          /, ""); print } on && /run: \|/ { body = 1 }' >"$step"
-  export OPEN="$TEST_TMPDIR/open" CALLS="$TEST_TMPDIR/calls"
-  : >"$OPEN"; : >"$CALLS"
-  (cd "$TEST_TMPDIR" && PATH="$bin:$PATH" GITHUB_REPOSITORY=o/n RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" bash -e "$step") || fail "the step failed"
+  Y=$(cat "$1/$(cp_ schedule-check "$1" audit '0 5 * * *' ./audit.sh)")
+  printf '%s\n' "$Y" | awk '/- name: File a ticket/ { on = 1 } on && body { sub(/^          /, ""); print } on && /run: \|/ { body = 1 }' >"$TEST_TMPDIR/step.sh"
+  export OPEN="$TEST_TMPDIR/open" CALLS="$TEST_TMPDIR/calls" SUMMARY="$TEST_TMPDIR/summary"
+  : >"$OPEN"
+}
+
+ticket_step() { # PROJECT_TOKEN
+  : >"$CALLS"; : >"$SUMMARY"
+  (cd "$TEST_TMPDIR" && PATH="$TEST_TMPDIR/bin:$PATH" GH_TOKEN=job PROJECT_TOKEN="$1" GITHUB_REPOSITORY=o/n \
+    RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" GITHUB_STEP_SUMMARY="$SUMMARY" bash -e "$TEST_TMPDIR/step.sh") >/dev/null || fail "the step failed"
+}
+
+board_config() { # DIR
+  mkdir -p "$1/.artisan-agent"
+  printf '%s\n' 'tracker:' '  board:' '    owner: acme' '    number: 4' >"$1/.artisan-agent/config.yml"
+}
+
+test_ci_provider_github_scheduled_check_files_one_ticket_only_when_the_check_is_red() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  ticket_step_setup "$d"
+  assert_contains "$Y" "issues: write"
+  assert_contains "$Y" "if: failure() && steps.check.outcome == 'failure'"
+  ticket_step ""
   assert_contains "$(cat "$CALLS")" "repos/o/n/issues"
   assert_contains "$(cat "$CALLS")" "title=Scheduled check red: audit"
   assert_contains "$(cat "$CALLS")" "labels[]=needs-triage"
-  : >"$CALLS"
   echo "Scheduled check red: audit" >"$OPEN"
-  (cd "$TEST_TMPDIR" && PATH="$bin:$PATH" GITHUB_REPOSITORY=o/n RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" bash -e "$step") || fail "the step failed"
+  ticket_step ""
   assert_eq "" "$(cat "$CALLS")" "an open ticket is not filed twice"
+}
+
+test_ci_provider_github_scheduled_check_with_no_board_says_the_ticket_is_on_none() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  ticket_step_setup "$d"
+  case "$Y" in *PROJECT_TOKEN*) fail "asks for a secret it has no use for" ;; esac
+  ticket_step ""
+  case "$(cat "$CALLS")" in *item-add*) fail "added to a board nobody named" ;; esac
+  assert_contains "$(cat "$SUMMARY")" "https://github.com/o/n/issues/7 is not on the board: the project names none"
+}
+
+test_ci_provider_github_scheduled_check_adds_its_ticket_to_the_projects_board() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  ticket_step_setup "$d"
+  assert_contains "$Y" 'PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}'
+  ticket_step board-token
+  assert_contains "$(cat "$CALLS")" "job: api repos/o/n/issues"
+  assert_contains "$(cat "$CALLS")" "board-token: project item-add 4 --owner acme --url https://github.com/o/n/issues/7"
+  assert_eq "" "$(cat "$SUMMARY")"
+}
+
+test_ci_provider_github_scheduled_check_without_the_token_still_files_and_says_so() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  ticket_step_setup "$d"
+  ticket_step ""
+  assert_contains "$(cat "$CALLS")" "labels[]=needs-triage"
+  case "$(cat "$CALLS")" in *item-add*) fail "tried the board with no token" ;; esac
+  assert_contains "$(cat "$SUMMARY")" "is not on the board: the PROJECT_TOKEN secret is not set"
+}
+
+test_ci_provider_github_scheduled_check_says_so_when_the_board_refuses_the_ticket() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  ticket_step_setup "$d"
+  ADD_STATUS=1 ticket_step board-token
+  assert_contains "$(cat "$SUMMARY")" "is not on the board: gh project item-add failed"
+}
+
+test_ci_provider_github_scheduled_check_writes_nothing_when_the_board_setting_is_unusable() {
+  fixture_setup
+  local d="" owner=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  for owner in '"a b"' '"x;id"'; do
+    sed -i "s/owner: .*/owner: $owner/" "$d/.artisan-agent/config.yml"
+    assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  done
+  sed -i "s/number: .*/number: four/" "$d/.artisan-agent/config.yml"
+  assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  [ ! -e "$d/.github/workflows/scheduled-audit.yml" ] || fail "wrote a workflow"
 }
 
 test_ci_provider_github_checklist_output_is_unchanged_through_the_adapter() {

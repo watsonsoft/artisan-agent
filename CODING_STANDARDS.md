@@ -25,7 +25,7 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - A new state field is listed in `references/state-file.md` (and its Optional fields table, with its default) and written by `state.sh init` (`state`, `state-compat`).
 - Every `local` gets a value: `local x=`, never bare `local x` (`bare-local`).
 - Never pass JSON that grows with the run to `jq` as `--arg`/`--argjson`; use `--slurpfile`, `--rawfile` or stdin (`jq-args`).
-- Issues are created only through `tracker.sh`, and an issue body never goes to `gh` as an argument: use `--body-file` (`tracker`).
+- Issues are created only through `tracker.sh`, and an issue body never goes to `gh` as an argument: use `--body-file` (`tracker`). One exception: a scheduled check files its ticket from the project's CI, which has no plugin (`ci-provider-github-actions`).
 - A new test that scans the whole tree, or that checks a rule against a few named files, goes in `tests/guard.txt`, as `guard` or `exclude` with a reason. A test of the second kind says so on a `# whole-tree rule: <what>` comment (`guard-list`).
 - The guard tests run in under 240s (`run.sh --guard -j 4`); a slower one is sped up or excluded with its reason (`guard-time`).
 - Every `claude -p` launch passes `headless_args` (`headless-args`).

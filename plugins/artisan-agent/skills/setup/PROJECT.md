@@ -51,7 +51,17 @@ The motivation never goes in the PR: it is committed to the individual home (`mo
    bash "$ps" finish "$wt"         # push and open the PR, or "unchanged" and clean up
    ```
    `unrecorded-jobs` names each gate-workflow job that can block a merge and runs no recorded check, `unwaived` each unproven check with no waiver line. Both only name: put every line they print in the step 8 report (`references/checks.md`). `begin` refuses while an earlier setup PR is still open: merge or close it, then rerun. If the motivation was answered: `printf '%s' "<their words>" | bash "$ps" motivation set`. If question 1 chose the individual level: ``bash "$ps" individual Guardrails '- `pr-boundaries`: one PR per <choice> (set at setup).'``.
-8. **Report** in one table: what was created, what was kept (`kept:` lines, such as a plugin the project disabled on purpose, or a foreign pre-commit hook), which checks were proven and which were not trusted, the PR link, and where the motivation went. Under the table, give `apply`'s `tune:` line as it is: the one line saying where to tune the voice.
+8. **Report** in one table: what was created, what was kept (`kept:` lines, such as a plugin the project disabled on purpose, or a foreign pre-commit hook), which checks were proven and which were not trusted, the secrets still to set ("Secrets" below), the PR link, and where the motivation went. Under the table, give `apply`'s `tune:` line as it is: the one line saying where to tune the voice.
+
+## Secrets
+
+The secrets the project's CI needs. List each one that applies, with the command that sets it. The Artisan runs the command and types the value at its prompt; setup never asks for, reads, prints or writes a secret's value.
+
+| Secret | Needed when | Command |
+|---|---|---|
+| `PROJECT_TOKEN` | the config names a board (`tracker.board`) and a scheduled check files tickets: the job's `GITHUB_TOKEN` can't write a user or organization Project | `gh secret set PROJECT_TOKEN --repo <owner>/<name>`, with a classic personal access token that has the `project` scope, plus `repo` for a private repository |
+
+Without it a scheduled check still files its `needs-triage` ticket, and the run's step summary says the ticket isn't on the board.
 
 ## The five questions
 
