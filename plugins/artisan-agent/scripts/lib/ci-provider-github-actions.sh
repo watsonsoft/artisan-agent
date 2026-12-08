@@ -366,7 +366,6 @@ ga_board() {
 # is added to it with the PROJECT_TOKEN secret, as the job's token can't write a
 # user or organization Project; a ticket left off a board is named in the step
 # summary. The board is read now, so a changed one needs the workflow rewritten.
-
 op_schedule_check() {
   local usage="usage: schedule-check DIR NAME CRON COMMAND (NAME of a-z, 0-9 and -; CRON of five fields; COMMAND on one line)"
   [ $# -eq 4 ] && [ -d "$1" ] || { echo "$usage" >&2; return 2; }
