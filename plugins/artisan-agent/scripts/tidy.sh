@@ -13,7 +13,9 @@
 # a PR the run cut that merged into <default> (a squash or rebase merge), or gh
 # reports a PR merged into <default> whose head is that tip. The integration
 # branch, or the branch of a ticket in a merged PR (cut by cherry-pick), counts
-# too when merging it into <default> would change nothing (git 2.38 or later).
+# too when merging it into <default> would change nothing (git 2.38 or later);
+# a ticket's branch only while it holds nothing added since the run merged it.
+# <default> is ARTISAN_MAIN_BRANCH, else origin's default branch.
 #
 # Once the run has ended (end_gate.status), with its PRs still open or not:
 #   - the worker, verifier and hands-on worktrees (<run-id>-<ticket>.<n>,
@@ -66,7 +68,8 @@ pending() { # dir
     ! jq -e '.end_gate.remote_cleanup.approved == true' "$f" >/dev/null 2>&1 || spaces="refs/heads refs/remotes/origin"
     # shellcheck disable=SC2046
     [ -n "$(git -C "$main" for-each-ref $(for s in $spaces; do printf '%s/run/%s %s/pr/%s/ %s/retro/%s ' "$s" "$id" "$s" "$id" "$s" "$id"; done) \
-      $([ "$spaces" = refs/heads ] || echo "refs/remotes/origin/runs/$id"))" ] || continue
+      $([ "$spaces" = refs/heads ] || echo "refs/remotes/origin/runs/$id refs/remotes/origin/ci/$id-*") \
+      $(jq -r '(.tickets // {})[] | .branch // empty | "refs/heads/" + .' "$f"))" ] || continue
     "$SCRIPT_DIR/tidy.sh" "$d" || echo "tidy: could not tidy run $id" >&2
   done
 }
@@ -82,6 +85,9 @@ open_run "$1"
 
 repo=$(get -r .repo)
 base=${ARTISAN_MAIN_BRANCH:-}
+# Origin's default branch, whatever the main checkout is on.
+[ -n "$base" ] || base=$(git -C "$MAIN" ls-remote --symref origin HEAD 2>/dev/null \
+  | awk '$1 == "ref:" {sub("refs/heads/", "", $2); print $2; exit}' || true)
 [ -n "$base" ] || base=$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null || echo main)
 ended=$(get -r 'if .end_gate.status? == "ended" then 1 else "" end')
 
@@ -161,6 +167,10 @@ nothing_left_to_merge() { # tip branch
     t=$(get -r --arg b "$2" '[.tickets // {} | to_entries[] | select(.value.branch == $b) | .key] | first // empty')
     [ -n "$t" ] || return 1
     case "$carried" in *" $t "*) ;; *) return 1 ;; esac
+    # Commits added since the run merged the branch never shipped, even ones
+    # that cancel each other out.
+    git -C "$MAIN" merge-base --is-ancestor "$1" \
+      "$(get -r --arg t "$t" '.tickets[$t].merge_commit // empty')" 2>/dev/null || return 1
   fi
   tree=$(git -C "$MAIN" merge-tree --write-tree "$ref" "$1" 2>/dev/null) || return 1
   [ "$tree" = "$(git -C "$MAIN" rev-parse "$ref^{tree}")" ]
@@ -185,7 +195,7 @@ worktrees() { # branch<TAB>path, branch "-" when detached
     /^detached/{print "-\t" p}'
 }
 
-dirty() { [ -n "$(git -C "$1" status --porcelain 2>/dev/null)" ]; }
+dirty() { [ -n "$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)" ]; }
 
 # The worker, verifier and hands-on worktrees of an ended run.
 sweep_worktrees() {
@@ -224,10 +234,10 @@ remove_branch() {
 if [ -n "$ended" ]; then
   sweep_worktrees
   for b in $(get -r '[(.tickets // {})[] | .branch // empty] | unique[]'); do
-    # A worktree left on it is dirty (named above) or another run's.
+    # A worktree left on it is dirty or another run's.
     wt=$(worktrees | awk -F'\t' -v b="$b" '$1 == b {print $2; exit}')
     if [ -n "$wt" ]; then
-      dirty "$wt" || echo "tidy: kept $b: checked out in $wt"
+      echo "tidy: kept $b: checked out in $wt"
       continue
     fi
     remove_branch "$b"
@@ -266,7 +276,8 @@ while read -r sha full; do
 done <<<"$rows"
 # Tracking refs of branches already gone from origin, so --pending stops here.
 for r in $(git -C "$MAIN" for-each-ref --format='%(refname)' "refs/remotes/origin/run/$RUN_ID" \
-    "refs/remotes/origin/runs/$RUN_ID" "refs/remotes/origin/retro/$RUN_ID" "refs/remotes/origin/pr/$RUN_ID/"); do
+    "refs/remotes/origin/runs/$RUN_ID" "refs/remotes/origin/retro/$RUN_ID" "refs/remotes/origin/pr/$RUN_ID/" \
+    "refs/remotes/origin/ci/$RUN_ID-*"); do
   grep -q "refs/heads/${r#refs/remotes/origin/}\$" <<<"$rows" || git -C "$MAIN" update-ref -d "$r"
 done
 exit 0

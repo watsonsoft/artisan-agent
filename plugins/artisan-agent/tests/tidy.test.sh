@@ -322,3 +322,74 @@ test_pending_tidies_the_ended_runs_that_still_have_branches() {
   assert_contains "$out" "removed"
   assert_eq "" "$(cd "$PROJECT" && "$TIDY" --pending 2>&1)"
 }
+
+test_commits_added_after_a_ticket_merged_are_kept_even_when_they_cancel_out() {
+  setup_tidy
+  worker 12
+  echo try >"$WWT/try.txt"
+  git_quiet -C "$WWT" add -A
+  git_quiet -C "$WWT" commit -m "experiment"
+  git_quiet -C "$WWT" revert --no-edit HEAD
+  git_quiet -C "$PROJECT" worktree remove "$WWT"
+  end_run
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.end_gate.prs[0].tickets = ["12"]'
+  # A squash merge: main holds the run's work in one commit of its own.
+  local wt="$TEST_TMPDIR/squash"
+  git_quiet clone "$ORIGIN" "$wt"
+  echo work >"$wt/w.txt"
+  echo t12 >"$wt/t12.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m squash
+  git_quiet -C "$wt" push origin main
+  echo "MERGED $(git -C "$PROJECT" rev-parse pr/r1/1) main" >"$TEST_TMPDIR/prs/5"
+  "$TIDY" "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "yes" "$(has_branch agent/12)"
+}
+
+test_the_default_branch_is_origins_not_the_one_checked_out() {
+  setup_tidy
+  worker 12
+  git_quiet -C "$PROJECT" worktree remove "$WWT"
+  git_quiet -C "$PROJECT" checkout -b feature/x run/r1
+  git_quiet -C "$PROJECT" push origin feature/x
+  end_run
+  "$TIDY" "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "yes" "$(has_branch agent/12)" "it is on feature/x, not on main"
+}
+
+test_untracked_files_keep_a_worktree_whatever_git_is_told_to_show() {
+  setup_tidy
+  worker 12
+  echo wip >"$WWT/wip.txt"
+  git_quiet -C "$PROJECT" config status.showUntrackedFiles no
+  end_run
+  merge_on_origin
+  "$TIDY" "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "yes" "$(exists "$WWT/wip.txt")"
+}
+
+test_a_worker_branch_held_by_another_dirty_worktree_is_named() {
+  setup_tidy
+  worker 12
+  git_quiet -C "$PROJECT" worktree remove "$WWT"
+  local other="$TEST_TMPDIR/elsewhere"
+  git_quiet -C "$PROJECT" worktree add "$other" agent/12
+  echo wip >"$other/wip.txt"
+  end_run
+  local out=
+  out=$("$TIDY" "$RUN_DIR" 2>&1)
+  assert_contains "$out" "kept agent/12: checked out in $other"
+}
+
+test_pending_returns_to_a_run_with_only_a_worker_branch_left() {
+  setup_tidy
+  worker 12
+  echo wip >"$WWT/wip.txt"
+  end_run
+  merge_on_origin
+  "$TIDY" "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "no" "$(has_branch run/r1)"
+  rm "$WWT/wip.txt"
+  "$TIDY" --pending "$PROJECT" >/dev/null 2>&1
+  assert_eq "no" "$(has_branch agent/12)"
+}

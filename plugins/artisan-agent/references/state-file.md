@@ -268,7 +268,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 
 ## The end gate
 
-Once the end gate opens, the state file gains a top-level `end_gate` (absent until then; `scripts/end-gate.sh`, `references/end-gate.md`): `{status: open|approved|ended, issue, title, opened_at, approved_at, by, boundary: {value, source, level?, by?}, prs: [{n, branch, base, tickets, url, at}], left_out?, kept_cards?, ended_at}` (`kept_cards`: `{issue, cards, left_out, at}`, the run's kept-cards ticket, #426; `left_out`: the tickets left out as already on `main` when the first PR was cut, so the PRs keep their numbers; #363).
+Once the end gate opens, the state file gains a top-level `end_gate` (absent until then; `scripts/end-gate.sh`, `references/end-gate.md`): `{status: open|approved|ended, issue, title, opened_at, approved_at, by, boundary: {value, source, level?, by?}, prs: [{n, branch, base, tickets, url, at}], left_out?, kept_cards?, remote_cleanup?, ended_at}` (`kept_cards`: `{issue, cards, left_out, at}`, the run's kept-cards ticket, #426; `left_out`: the tickets left out as already on `main` when the first PR was cut, so the PRs keep their numbers; #363).
 
 ## Where a run lives
 

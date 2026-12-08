@@ -1031,7 +1031,7 @@ release_lock() {
 end_snapshot() {
   git -C "$MAIN" ls-remote --exit-code origin "refs/heads/runs/$RUN_ID" >/dev/null 2>&1 || return 0
   "$SCRIPT_DIR/move.sh" snapshot "$RUN_DIR" >/dev/null \
-    || echo "end-gate.sh: could not mark runs/$RUN_ID ended on origin; tidy.sh deletes it once the PRs have merged" >&2
+    || echo "end-gate.sh: could not mark runs/$RUN_ID ended on origin; tidy.sh deletes it once the PRs have merged, if its deletion was approved" >&2
 }
 
 cmd_finish() {
