@@ -18,7 +18,9 @@
 #                            or never (it stays running)
 #   fixture_params K...      the provider shows the named parameters of a run
 #                            (GitHub: a run name carrying them)
-#   fixture_log_text         a line the red run's log holds
+#   fixture_log_text         a line the red run's log holds, as it reads plain;
+#                            the provider's own copy of it is coloured with
+#                            terminal escape codes (#572)
 #
 # The run shape every adapter returns, in provider-neutral names (ADR 0007):
 # {id, sha, status, conclusion, url}, status "completed" once it has a
@@ -142,6 +144,15 @@ test_contract_log_reads_the_failed_jobs_log() {
   local id=""
   id=$(contract_start red )
   assert_contains "$(cp_ log "$id")" "$(fixture_log_text)"
+}
+
+test_contract_log_strips_terminal_escape_codes() {
+  fixture_setup
+  local id="" log=""
+  id=$(contract_start red )
+  log=$(cp_ log "$id")
+  assert_contains "$log" "$(fixture_log_text)"
+  case "$log" in *$'\x1b'*) fail "the log still holds an escape code" ;; esac
 }
 
 test_contract_list_runs_gives_sha_result_and_timestamps() {

@@ -35,7 +35,8 @@
 #   started ID                 0 when a runner has taken the run
 #   cancel ID                  stop a run that has not finished
 #   failed-jobs ID             "<job id>\t<name>" per failed job
-#   log ID                     the failed jobs' log, "<job>\t<step>\t<line>"
+#   log ID                     the failed jobs' log, "<job>\t<step>\t<line>",
+#                              without terminal escape codes
 #   list-runs [--limit N]      recent runs, newest first, each with
 #                              created_at and updated_at
 #   run-params ID              the parameters the run started with, as a JSON
