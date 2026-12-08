@@ -23,9 +23,10 @@ test_the_glossary_defines_both_terms_with_words_to_avoid() {
 A thing a machine has that a check can need"
   assert_contains "$g" "**Provider feature**:
 An optional operation a CI provider's adapter may offer"
-  # Each entry's _Avoid_ line follows its definition.
-  assert_eq "1" "$(grep -A2 '^\*\*Capability\*\*:' "$GLOSSARY" | grep -c '^_Avoid_: .*feature')"
-  assert_eq "1" "$(grep -A2 '^\*\*Provider feature\*\*:' "$GLOSSARY" | grep -c '^_Avoid_: .*capability')"
+  # Each entry's _Avoid_ line follows its definition and starts with the
+  # words the Artisan settled on #590.
+  assert_eq "1" "$(grep -A2 '^\*\*Capability\*\*:' "$GLOSSARY" | grep -c '^_Avoid_: feature, trait\b')"
+  assert_eq "1" "$(grep -A2 '^\*\*Provider feature\*\*:' "$GLOSSARY" | grep -c '^_Avoid_: capability\b')"
 }
 
 test_the_provider_docs_call_its_optional_features_provider_features() {

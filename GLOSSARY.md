@@ -285,7 +285,7 @@ _Avoid_: gate (for automated checks)
 
 **Capability**:
 A thing a machine has that a check can need: its detected OS (`macos`, `linux`, `windows`) or a name declared in `host.json` at machine setup, such as `docker` or `ksp`. A check whose `needs` this machine lacks runs on CI. `ci` is never a machine's capability, and a CI provider has provider features, not capabilities.
-_Avoid_: feature, requirement, tag, label (for what a machine has)
+_Avoid_: feature, trait, requirement, tag, label (for what a machine has)
 
 **Provider feature**:
 An optional operation a CI provider's adapter may offer beyond the required run operations: rerun only the failed work, a structured test report, infrastructure and runner-shortage signals, an API budget. A provider without one gives slower or blunter verdicts, never wrong ones. The adapter's `capabilities` operation reports which it has; the operation keeps that name.
