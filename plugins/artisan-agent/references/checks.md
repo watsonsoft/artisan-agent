@@ -27,7 +27,7 @@ Check results go into a results ledger in the run folder, `<run dir>/ledger/` (#
 
 `checks.sh ledger --tree <tree> --command <command>` prints the entries offered for reuse here: a hermetic entry from any environment, a non-hermetic one only from this machine's environment.
 
-**A worker runs each check once.** During the build it runs its covering and guard tests only. At hand-in, on its final commit, it runs `checks.sh run --worker` once, and the suite once through `worker-suite.sh`. Its evidence record's `checks` is that output as it is, so each result points at its ledger entry.
+**A worker runs each check once.** During the build it runs its covering and guard tests only. At hand-in, on its final commit, it runs `checks.sh run --worker` once, then `worker-suite.sh run` once. `checks.sh run --worker` runs and ledgers every recorded check but the suite. `worker-suite.sh` then looks in the ledger first: when every check the suite joins already has an entry offered for reuse for this tree (several checks recorded, all run a moment ago), it runs nothing again and its record (`where: "ledger"`) lists those entries. Otherwise it runs the suite on the suite host in a fresh clone of the commit, and `checks.sh record` writes that result to the ledger, its environment naming the host (`{os, needs, host}`, `os` null for another machine, whose OS isn't asked). The evidence record's `checks` and `tests.full_suite` are those outputs as they are, so every recorded check points at its ledger entry. A suite run on CI (no suite host) is not ledgered here.
 
 ## Background priority
 

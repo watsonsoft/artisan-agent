@@ -72,6 +72,12 @@
 #       tree T and command C, a hermetic one from any environment, a
 #       non-hermetic one only from this one (OS plus C's recorded needs).
 #       No ledger, or nothing in it: []. Exit 0, 2 without T, C or L.
+#   checks.sh record [--dir D] [--ledger L] --commit S --command C --exit-code N --log F [--host H] [--seconds N]
+#       writes the ledger entry for C run on S in a fresh clone of it (the
+#       worker's full suite, worker-suite.sh), so the suite's result is in the
+#       ledger too and its environment names the host it ran on ({os, needs,
+#       host}; os null unless H is this machine). Prints {ledger: <entry>}, or
+#       {ledger: null, ledger_why} with no ledger. Exit 0, 1 unknown S, 2 usage.
 #
 # F defaults to D/CODING_STANDARDS.md; D and DIR default to the top of the
 # git checkout holding the current directory (or the current directory).
@@ -94,7 +100,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= COMMAND=
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -110,6 +116,11 @@ parse() { # the options shared by every command
       --ledger) [ $# -ge 2 ] || usage; LEDGER=$2; shift 2 ;;
       --tree) [ $# -ge 2 ] || usage; TREE=$2; shift 2 ;;
       --command) [ $# -ge 2 ] || usage; COMMAND=$2; shift 2 ;;
+      --commit) [ $# -ge 2 ] || usage; COMMIT=$2; shift 2 ;;
+      --exit-code) [ $# -ge 2 ] || usage; EXIT_CODE=$2; shift 2 ;;
+      --log) [ $# -ge 2 ] || usage; LOGFILE=$2; shift 2 ;;
+      --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
+      --seconds) [ $# -ge 2 ] || usage; SECONDS_TOOK=$2; shift 2 ;;
       --) shift; FOUND=("$@"); break ;;
       *) usage ;;
     esac
@@ -199,11 +210,11 @@ ledger_open() {
   LEDGER_COMMIT=
 }
 
-# ledger_write json command rc result seconds logfile: writes the entry and
-# prints its path.
+# ledger_write json command rc result seconds logfile [environment]: writes
+# the entry and prints its path.
 ledger_write() {
-  local env="" key="" hermetic=""
-  env=$(environment_of "$1" "$2")
+  local env="${7:-}" key="" hermetic=""
+  [ -n "$env" ] || env=$(environment_of "$1" "$2")
   hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" '[.checks[] | select(.command == $c) | .hermetic != false] | if length == 0 then true else .[0] end')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
   cp "$6" "$LEDGER/$key.log"
@@ -225,6 +236,28 @@ cmd_ledger() {
   { for f in "$LEDGER"/*.json; do [ -f "$f" ] && cat "$f"; done; } |
     jq -cs --arg t "$TREE" --arg c "$COMMAND" --argjson env "$env" \
       '[.[] | select(.tree == $t and .command == $c and (.hermetic or .environment == $env))]'
+}
+
+cmd_record() {
+  [ -n "$COMMIT" ] && [ -n "$COMMAND" ] && [ -n "$LOGFILE" ] || usage
+  case "$EXIT_CODE$SECONDS_TOOK" in *[!0-9]*) usage ;; esac
+  [ -n "$EXIT_CODE" ] || usage
+  if [ -z "$LEDGER" ]; then
+    jq -nc '{ledger: null, ledger_why: "no ledger: ARTISAN_RUN_DIR is not set and no --ledger was given"}'
+    return 0
+  fi
+  local json="" env="" os=null last=""
+  LEDGER_COMMIT=$(git -C "$IN" rev-parse --verify -q "$COMMIT^{commit}") || die "no commit $COMMIT in $IN"
+  LEDGER_TREE=$(git -C "$IN" rev-parse "$COMMIT^{tree}")
+  mkdir -p "$LEDGER" || die "could not make the ledger $LEDGER"
+  LEDGER=$(cd "$LEDGER" && pwd)
+  json=$(recorded_json)
+  # shellcheck source=lib/remote-suite-lib.sh
+  . "$SCRIPT_DIR/lib/remote-suite-lib.sh"
+  if [ -z "$HOST" ] || suite_host_is_local "$HOST"; then os=$(jq -nc --arg o "$(host_os)" '$o'); fi
+  env=$(environment_of "$json" "$COMMAND" | jq -c --argjson os "$os" --arg h "$HOST" '.os = $os | .host = (if $h == "" then null else $h end)')
+  last=$(awk 'NF { l = $0 } END { print l }' "$LOGFILE" | cut -c1-200)
+  jq -nc --arg e "$(ledger_write "$json" "$COMMAND" "$EXIT_CODE" "$last" "$SECONDS_TOOK" "$LOGFILE" "$env")" '{ledger: $e}'
 }
 
 cmd_run() {
@@ -330,5 +363,6 @@ case "$cmd" in
   run) cmd_run ;;
   ci-only) cmd_ci_only ;;
   ledger) cmd_ledger ;;
+  record) cmd_record ;;
   *) usage ;;
 esac

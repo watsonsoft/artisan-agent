@@ -41,6 +41,14 @@
 #       reported as setup, never as a red suite.
 #       counts are read from the log's last "N passed" and "N failed" (null
 #       when it has none); summary is the log's last line naming either.
+#       The results ledger (#546, ADR 0006): a suite that ran on H adds
+#       ledger, its entry, written by checks.sh record (or ledger: null and
+#       ledger_why without a run folder). Each recorded check runs once at
+#       hand-in: when every check the recorded suite joins already has an
+#       entry offered for reuse for D's tree (checks.sh run --worker wrote
+#       it), nothing runs again and the record is
+#                    {where: "ledger", ran: true, commit, command, passed,
+#                     counts: {passed: null, failed: null}, summary, ledger: [entries]}
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -142,6 +150,7 @@ last_count() {
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   local -a ci_args=()
+  local default_suite=0 entry=""
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -162,6 +171,10 @@ cmd_run() {
       jq -nc --arg s "$sha" '{where: "local", ran: false, commit: $s, why: "no recorded checks: nothing to run as the full suite"}'
       return 16
     fi
+    default_suite=1
+  fi
+  if [ "$default_suite" = 1 ] && [ -n "${ARTISAN_RUN_DIR:-}" ]; then
+    ledgered_suite "$sha" "$cmd" && return 0 || { rc=$?; [ "$rc" = 1 ] || return "$rc"; rc=0; }
   fi
   [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
   if [ -z "$host" ]; then ci_suite "$sha" "$cmd" ${ci_args[@]+"${ci_args[@]}"}; return; fi
@@ -189,13 +202,39 @@ cmd_run() {
   np=$(last_count passed "$log"); nf=$(last_count failed "$log")
   summary=$(grep -E '[0-9]+ (passed|failed)' "$log" | tail -1 || true)
   echo "worker-suite.sh: full suite on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
-  jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
+  entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
+    --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
+    || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
+  jq -nc --argjson e "$entry" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
     --argjson secs "$(( $(date +%s) - started ))" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
-      summary: $sum, log: $l, seconds: $secs}'
+      summary: $sum, log: $l, seconds: $secs} + $e'
+  [ "$passed" = true ] || return 7
+}
+
+# ledgered_suite commit command: when every recorded check the suite joins
+# has a ledger entry offered for reuse for commit's tree, prints the record
+# from those entries (exit 0 green, 7 red); else prints nothing, exit 1.
+ledgered_suite() {
+  local tree="" c="" e="" entries='[]' passed=""
+  tree=$(git -C "$DIR" rev-parse "$1^{tree}")
+  while IFS= read -r c; do
+    e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
+      | jq -c 'sort_by(.written_at) | last // empty') || e=
+    [ -n "$e" ] || return 1
+    entries=$(jq -c --argjson e "$e" '. + [$e]' <<<"$entries")
+  done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
+  [ "$entries" != '[]' ] || return 1
+  passed=$(jq -r 'all(.passed)' <<<"$entries")
+  echo "worker-suite.sh: every recorded check is in the ledger for this tree; not run again" >&2
+  jq -nc --arg s "$1" --arg c "$2" --argjson es "$entries" --argjson p "$passed" \
+    '{where: "ledger", ran: true, commit: $s, command: $c, passed: $p,
+      counts: {passed: null, failed: null},
+      summary: ([$es[] | "\(.command): \(if .passed then "passed" else "failed (exit \(.exit_code))" end)"] | join("; ")),
+      ledger: [$es[] | (.log | sub("\\.log$"; ".json"))]}'
   [ "$passed" = true ] || return 7
 }
 

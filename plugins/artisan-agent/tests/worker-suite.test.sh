@@ -430,3 +430,55 @@ test_ws_a_ci_run_with_no_verdict_is_19_and_says_what_ran_instead() {
   assert_contains "$(jq -r .why <<<"$OUT")" "could not push"
   assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
 }
+
+# The results ledger (#546, ADR 0006): the suite's result goes into the run's
+# ledger, written by checks.sh, and a hand-in runs each recorded check once.
+test_ws_the_suites_result_goes_into_the_ledger() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  ARTISAN_RUN_DIR="$TEST_TMPDIR/run" ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  entry=$(jq -r .ledger <<<"$OUT")
+  assert_contains "$entry" "$TEST_TMPDIR/run/ledger/"
+  [ -f "$entry" ] || fail "the record's ledger names no file: $entry"
+  assert_eq "$(git -C "$W" rev-parse 'HEAD^{tree}') ./suite.sh true home-wsl" \
+    "$(jq -r '"\(.tree) \(.command) \(.passed) \(.environment.host)"' "$entry")"
+  assert_contains "$(cat "$(jq -r .log "$entry")")" "10 passed, 0 failed"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --ledger "$TEST_TMPDIR/run/ledger" --tree "$tree" --command ./suite.sh | jq length)" "offered for reuse"
+}
+
+test_ws_without_a_run_folder_the_suite_still_runs_and_says_why_no_entry() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  unset ARTISAN_RUN_DIR
+  ws_run
+  assert_eq 0 "$RC" "$OUT"
+  assert_eq null "$(jq -c .ledger <<<"$OUT")"
+  assert_contains "$(jq -r .ledger_why <<<"$OUT")" "no ledger"
+}
+
+test_ws_checks_already_ledgered_for_the_commit_are_not_run_again() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "checks.sh run --worker failed"
+  rm -f "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran each check a second time"
+  assert_eq "ledger true true 2" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.ledger | length)"' <<<"$OUT")"
+  for e in $(jq -r '.ledger[]' <<<"$OUT"); do [ -f "$e" ] || fail "no entry at $e"; done
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+test_ws_a_failed_ledgered_check_makes_the_suite_red_without_a_rerun() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks, one red"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "ledger false" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+}
