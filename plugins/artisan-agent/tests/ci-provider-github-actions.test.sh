@@ -73,7 +73,7 @@ test_ci_provider_github_start_fails_when_no_new_run_is_listed_after_dispatch() {
   local rc=0 out="" err=""
   err=$(ARTISAN_CI_START_FIND_SECONDS=1 "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>&1 >/dev/null) || rc=$?
   out=$(ARTISAN_CI_START_FIND_SECONDS=1 "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>/dev/null) || true
-  assert_eq 1 "$rc"
+  assert_eq 76 "$rc" "dispatched, with no handle: the run may still start"
   assert_eq "" "$out" "no handle"
   assert_contains "$err" "listed no new run"
 }

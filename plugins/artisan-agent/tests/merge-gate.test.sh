@@ -1281,6 +1281,60 @@ test_mg_no_verdict_a_failed_dispatch_is_19_naming_the_commit() {
   assert_eq "ci" "$(jq -r .tier <<<"$MG_OUT")"
 }
 
+# setup_late_run ID: run ID is listed only after the adapter's start has given
+# up on it (#591).
+setup_late_run() {
+  export ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=0 ARTISAN_CI_LATE_RUN_SECONDS=5
+  echo "$1 2" >"$FAKE_GH_DIR/ci-list-late"
+}
+
+test_mg_start_timeout_cancels_the_late_listed_run_and_parks_with_the_adapters_error() {
+  setup_ci
+  verified_ticket
+  setup_late_run 9001
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "cancelled" "$(jq -r .conclusion "$FAKE_GH_DIR/run-9001.json")"
+  assert_contains "$(state_get '.ci_park.why')" "GitHub listed no new run within 0s"
+  assert_contains "$(state_get '.ci_park.why')" "cancelled run 9001"
+  assert_eq "returned" "$(state_get '.tickets["1"].status')"
+  assert_eq "0" "$(state_get '.tickets["1"].failures // [] | length')"
+  assert_eq "null" "$(state_get '.tickets["1"].suite')"
+  assert_eq "" "$(ci_branches)" "the ci branch is gone"
+}
+
+test_mg_start_timeout_with_no_run_ever_listed_names_it_to_cancel_by_hand() {
+  setup_ci
+  export ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=0 ARTISAN_CI_LATE_RUN_SECONDS=1
+  echo 0 >"$FAKE_GH_DIR/ci-list-blank-after"
+  mg_ci
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "GitHub listed no new run"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "cancel by hand the run of ci.yml on ci/np-1 for $(git -C "$PROJECT" rev-parse HEAD)"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_start_a_refused_dispatch_parks_with_the_adapters_error_and_cancels_nothing() {
+  setup_ci
+  touch "$FAKE_GH_DIR/ci-unavailable"
+  mg_ci
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "HTTP 503: Service Unavailable"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_start_timeout_of_the_base_run_cancels_it_too() {
+  setup_ci
+  verified_ticket
+  setup_late_run 9002
+  # The merge commit is red; the base's run never concludes on its own.
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  merge_1
+  assert_eq "cancelled" "$(jq -r .conclusion "$FAKE_GH_DIR/run-9002.json")" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+}
+
 test_mg_no_verdict_a_run_no_runner_starts_is_19_and_cancelled() {
   setup_ci
   echo queued >"$FAKE_GH_DIR/ci-outcome"

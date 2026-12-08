@@ -119,6 +119,10 @@
 #       S minutes of --start-minutes; a queued run is cancelled, also at
 #       the deadline) is 19, the why naming the commit. It never runs the suite
 #       itself. A run a runner started is judged as before.
+#       A failed start's why carries the provider's error text. A start that
+#       timed out (exit 76) left a run going: the gate looks for it for up to
+#       ARTISAN_CI_LATE_RUN_SECONDS (default 90) and cancels it, or names it to
+#       cancel by hand; the base check's and a new full run's start too (#591).
 #       A red record (exit 7) also holds failing_tests: what failed-tests
 #       read from the run's failed jobs (#176).
 #       --base (#195) is the integration tip before the merge (a merge
@@ -495,6 +499,55 @@ try_skip() {
      why: "CI not dispatched: only release paths changed (\($n) file\(if $n == 1 then "" else "s" end)) since \($g.sha[0:12]), which run \($g.id) passed"}'
 }
 
+# gate_start branch sha deadline: start a run of sha, on branch. Sets START_ID,
+# its handle, and returns start's exit; a failed start's error text is in
+# START_ERR. A start that timed out (76) left a run going that would spend CI
+# minutes for nobody, so it is cancelled once listed (cancel_late, #591).
+START_ID= START_ERR= START_RUN='{}' START_LATE=
+gate_start() {
+  local rc=0 errf=""
+  START_ERR= START_RUN='{}' START_LATE=
+  errf=$(mktemp)
+  START_ID=$(ci start "$1" 2>"$errf") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    START_ERR=$(tail -c 500 "$errf" | tr '\n' ' ' | sed 's/ *$//')
+    [ -n "$START_ERR" ] || START_ERR="the provider's start gave no error text (exit $rc)"
+  fi
+  rm -f "$errf"
+  [ "$rc" -ne 76 ] || cancel_late "$@"
+  return "$rc"
+}
+
+# cancel_late branch sha deadline: look for the unfinished run of sha on branch
+# for up to ARTISAN_CI_LATE_RUN_SECONDS (default 90, never past a deadline
+# other than 0) and cancel it. Sets START_RUN, the run found, and START_LATE,
+# what happened, naming what the Artisan must cancel by hand when the gate
+# could not.
+cancel_late() {
+  local branch="$1" sha="$2" deadline="$3" secs=${ARTISAN_CI_LATE_RUN_SECONDS:-90} end=0 run="" id=""
+  end=$(($(date +%s) + secs))
+  if [ "$deadline" -gt 0 ] && [ "$deadline" -lt "$end" ]; then end=$deadline; fi
+  while :; do
+    # A completed run is an earlier one of this commit, or has nothing to stop.
+    run=$(find_run_on "$branch" "$sha")
+    if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" != completed ]; then break; fi
+    if [ "$(date +%s)" -ge "$end" ]; then
+      START_LATE="no unfinished run was listed to cancel: cancel by hand the run of $CI_WF on $branch for $sha if one appears"
+      printf 'merge-gate.sh: %s\n' "$START_LATE" >&2
+      return 0
+    fi
+    sleep "${ARTISAN_CI_START_POLL_SECONDS:-3}"
+  done
+  START_RUN=$run
+  id=$(jq -r .id <<<"$run")
+  if ci cancel "$id" >/dev/null 2>&1; then
+    START_LATE="cancelled run $id"
+  else
+    START_LATE="could not cancel run $id ($(jq -r .url <<<"$run")): cancel it by hand"
+  fi
+  printf 'merge-gate.sh: %s\n' "$START_LATE" >&2
+}
+
 # no_runner_jobs run-view: the jobs GitHub found no runner for (#258), as a
 # JSON list of names, when they are the run's only jobs that did not pass:
 # each cancelled with the "not acquired by Runner" annotation, every other
@@ -518,8 +571,8 @@ rerun_work() {
     *) RERUN_WHY="the rerun did not start (gh run rerun failed)"; return 1 ;;
   esac
   RERUN_AFTER=0
-  RERUN_ID=$(ci start "$2" 2>/dev/null) && [ -n "$RERUN_ID" ] && return 0
-  RERUN_WHY="the new full run did not start"
+  if gate_start "$2" "$CI_SHA" 0 && [ -n "$START_ID" ]; then RERUN_ID=$START_ID; return 0; fi
+  RERUN_WHY="the new full run did not start${START_ERR:+: $START_ERR}${START_LATE:+; $START_LATE}"
   return 1
 }
 
@@ -676,15 +729,19 @@ cmd_ci() {
     fi
     # start returns the run's handle; a resumed gate finds its run instead.
     drc=0
-    id=$(ci start "$CI_BRANCH" 2>/dev/null) || drc=$?
+    gate_start "$CI_BRANCH" "$CI_SHA" "$deadline" || drc=$?
+    id=$START_ID
     if [ "$drc" -ne 0 ]; then
       delete_branch
       # A dispatch the provider refused for the API limit (exit 75) is no
       # verdict because of the limit, never "no runner started" (#460).
       if [ "$drc" -eq 75 ]; then
-        rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded)"
+        rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded): $START_ERR"
+      elif [ "$drc" -eq 76 ]; then
+        record "$START_RUN" "start timed out for $CI_WF on $CI_BRANCH for $CI_SHA: $START_ERR; $START_LATE"
+        return 19
       else
-        no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
+        no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA: $START_ERR"
       fi
       return $?
     fi
@@ -892,7 +949,8 @@ base_check() {
   fi
   if [ "$bdone" -ne 0 ]; then :
   elif ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_BASE" "$bbranch" >/dev/null 2>&1; then bdone=1
-  elif ! bid=$(ci start "$bbranch" 2>/dev/null) || [ -z "$bid" ]; then bdone=1
+  elif ! gate_start "$bbranch" "$CI_BASE" 0 || [ -z "$START_ID" ]; then bdone=1
+  else bid=$START_ID
   fi
   end=$(($(date +%s) + window))
   while :; do
