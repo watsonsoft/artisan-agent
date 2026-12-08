@@ -11,8 +11,12 @@
 #       .artisan-agent/config.yml, github-actions when it names none (no
 #       config file at all names none). A config that can't be read (bad
 #       YAML, or no git repository to find it in) is an error, exit 2.
+#   ci-provider.sh detect [DIR]
+#       The providers the repo at DIR (default: .) shows it uses, one a line,
+#       asking every adapter; exit 1 when none does. Reads no config.
 #   ci-provider.sh [--provider P] --repo O/N --workflow FILE OPERATION [ARGS]
-#       Runs OPERATION on provider P (default: as `provider` prints it).
+#       Runs OPERATION on provider P (default: as `provider` prints it). A
+#       setup operation needs neither --repo nor --workflow.
 #
 # The run shape, in provider-neutral names (ADR 0007): a run is JSON {id, sha,
 # status, conclusion, url}; each adapter maps its provider's fields into it.
@@ -60,6 +64,20 @@
 #   capabilities               {provider, rerun_failed, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #
+# Setup operations, for the CI skill; each takes the checkout DIR and writes
+# only inside it. A write never overwrites a file (exit 1, with why on stderr):
+#   detect DIR                 prints the provider's name when the repo uses
+#                              it; exit 1 when not
+#   install-starter DIR STARTER_DIR COMMIT
+#                              copy the starter definitions in STARTER_DIR
+#                              into the repo, each recording COMMIT, and print
+#                              their paths
+#   schedule-check DIR NAME CRON COMMAND
+#                              set up a scheduled check (GLOSSARY.md) that
+#                              runs COMMAND on the CRON timer and files a
+#                              ticket when red; print its path
+#   checklist DIR              the CI checklist's table (references/ci.md)
+#
 # Provider features (optional, GLOSSARY.md): a provider without one exits 64,
 # and the merge gate takes its safe path (#541): a new full run in place of a
 # failed-only rerun, test names from the log alone, no infrastructure verdict,
@@ -99,6 +117,15 @@ project_provider() {
 
 [ $# -gt 0 ] || usage
 if [ "$1" = provider ]; then p=$(project_provider) || exit 2; printf '%s\n' "$p"; exit 0; fi
+
+if [ "$1" = detect ]; then
+  rc=1
+  for a in "$SCRIPT_DIR"/lib/ci-provider-*.sh; do
+    # shellcheck source=lib/ci-provider-github-actions.sh
+    if (source "$a" && op_detect "${2:-.}"); then rc=0; fi
+  done
+  exit "$rc"
+fi
 
 PROVIDER= CI_REPO= CI_WF=
 while [ $# -gt 0 ]; do
