@@ -105,16 +105,26 @@ op_failed_jobs() {
   gh api "repos/$CI_REPO/actions/runs/$1/jobs" --paginate --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.id)\t\(.name)"' 2>/dev/null
 }
 
+# ga_plain: stdin without terminal escape codes: control sequences (colour,
+# erase), hyperlinks and titles (OSC), then any shorter escape. In the C
+# locale, so a log cut mid-character never stops BSD sed.
+ga_plain() {
+  LC_ALL=C sed -E -e $'s#\x1b\\[[0-?]*[ -/]*[@-~]##g' -e $'s#\x1b\\][^\a\x1b]*(\a|\x1b\\\\)##g' -e $'s#\x1b[ -/]*[0-~]##g'
+}
+
 # log run-id: the failed jobs' log, as gh run view --log-failed prints it
 # ("<job>\t<step>\t<ts> <text>", the step left empty), read through the REST
-# API, which every gh version has.
+# API, which every gh version has, with terminal escape codes stripped. A newer
+# gh fails on a log holding them unless told to allow them, and an older one
+# has no such flag (#572).
 op_log() {
-  local jobs="" jid="" name="" raw=""
+  local jobs="" jid="" name="" raw="" path=""
   jobs=$(op_failed_jobs "$1") || return 1
   while IFS=$'\t' read -r jid name; do
     [ -n "$jid" ] || continue
-    raw=$(gh api "repos/$CI_REPO/actions/jobs/$jid/logs" 2>/dev/null) || continue
-    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+    path="repos/$CI_REPO/actions/jobs/$jid/logs"
+    raw=$(gh api --allow-escape-sequences "$path" 2>/dev/null) || raw=$(gh api "$path" 2>/dev/null) || continue
+    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | ga_plain | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
   done <<<"$jobs"
 }
 
