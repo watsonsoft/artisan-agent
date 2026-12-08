@@ -393,6 +393,19 @@ test_c_a_suite_entry_needs_what_any_check_it_joins_needs() {
   assert_eq true "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "every joined check is hermetic"
 }
 
+test_c_a_command_that_is_no_recorded_check_nor_a_join_of_them_is_not_offered_in_another_environment() {
+  ledger_project
+  local tree= out=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command 'echo unit ok && echo e2e ok' \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "its checks can't be told"
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok && echo e2e ok' | jq length; }
+  assert_eq 0 "$(look macos)" "another environment"
+  assert_eq 1 "$(look linux)" "its own environment"
+}
+
 test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
   ledger_project
   printf '## Checks\n\n- `echo built >artifact`: x\n- `echo after`: x\n' >p/CODING_STANDARDS.md

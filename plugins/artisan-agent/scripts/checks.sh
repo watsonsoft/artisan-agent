@@ -74,7 +74,8 @@
 #       host a suite ran on is not compared, and an entry from a host whose OS
 #       isn't known is never offered). A command joining several checks, as
 #       `checks.sh suite` does, is non-hermetic when any check it joins is,
-#       and needs what any of them needs.
+#       and needs what any of them needs. A command that is neither a
+#       recorded check nor such a join is non-hermetic.
 #       No ledger, or nothing in it: []. Exit 0, 2 without T, C or L.
 #   checks.sh record [--dir D] [--ledger L] --commit S --command C --exit-code N --log F [--host H] [--seconds N]
 #       writes the ledger entry for C run on S in a fresh clone of it (the
@@ -245,8 +246,9 @@ ledger_open() {
 ledger_write() {
   local env="${7:-}" key="" hermetic=""
   [ -n "$env" ] || env=$(environment_of "$1" "$2")
-  # a joined command is non-hermetic when any check it joins is
-  hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'all(joined($c)[]; .hermetic != false)')
+  # a joined command is non-hermetic when any check it joins is; a command
+  # that is neither a recorded check nor a join of them can't be vouched for
+  hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'joined($c) | length > 0 and all(.[]; .hermetic != false)')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
   cp "$6" "$LEDGER/$key.log"
   jq -n --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
