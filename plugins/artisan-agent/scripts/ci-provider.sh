@@ -25,7 +25,10 @@
 # Run operations, required of every provider:
 #   start REF [KEY=VALUE...]   start a run on REF with those parameters and
 #                              print its handle (the run's id); exit 75:
-#                              refused for the provider's API limit
+#                              refused for the provider's API limit; exit 76:
+#                              started, but no handle in time, so the caller
+#                              finds the run (find-run) and cancels it (#591).
+#                              Any failure says why on stderr
 #   find-run REF SHA           the newest run on REF for exactly SHA, for a
 #                              gate resumed after its start; empty while none
 #                              is listed
