@@ -200,3 +200,51 @@ test_an_open_run_does_not_claim_another_detached_worktree() {
   out=$("$LEFT" report "$PROJECT")
   assert_contains "$(row "worktree $WT/r1-verify-1.1")" "remove"
 }
+
+test_the_main_checkouts_branch_never_stands_in_for_the_default_branch() {
+  setup_left
+  git_quiet -C "$PROJECT" checkout -b feature/y
+  commit_in "$PROJECT" unmerged
+  git_quiet -C "$PROJECT" branch agent/5
+  git_quiet -C "$PROJECT" remote set-url origin "$TEST_TMPDIR/gone.git"
+  git -C "$PROJECT" symbolic-ref -d refs/remotes/origin/HEAD 2>/dev/null || true
+  assert_status 1 "$LEFT" report "$PROJECT"
+  git_quiet -C "$PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  local out=
+  out=$("$LEFT" report "$PROJECT" 2>/dev/null)
+  assert_contains "$(row "branch agent/5")" "not on origin/main"
+  assert_contains "$(row "branch feature/y")" "keep"
+}
+
+test_the_main_checkouts_own_branch_is_listed_as_kept() {
+  setup_left
+  git_quiet -C "$PROJECT" checkout -b agent/6
+  local out=
+  out=$("$LEFT" report "$PROJECT")
+  assert_contains "$(row "branch agent/6")" "checked out in the main checkout"
+}
+
+test_a_worktree_whose_folder_is_gone_is_listed_before_its_record_goes() {
+  setup_left
+  git_quiet -C "$PROJECT" worktree add -b agent/7 "$WT/r1-7.1" main
+  git_quiet -C "$PROJECT" worktree add --detach "$WT/lone" main
+  commit_in "$WT/lone" only-here
+  rm -rf "$WT/r1-7.1" "$WT/lone"
+  local out=
+  out=$("$LEFT" report "$PROJECT")
+  assert_contains "$(row "worktree $WT/r1-7.1")" "its folder is gone"
+  assert_contains "$(row "worktree $WT/lone")" "keep"
+  "$LEFT" clean "$PROJECT" >/dev/null
+  assert_eq no "$(has_branch agent/7)"
+  assert_contains "$(git -C "$PROJECT" worktree list)" "$WT/lone"
+}
+
+test_a_worktrees_ignored_files_are_named_before_they_go() {
+  setup_left
+  git_quiet -C "$PROJECT" worktree add -b agent/8 "$WT/r1-8.1" main
+  mkdir -p "$WT/r1-8.1/.artisan-agent/runs"
+  echo secret >"$WT/r1-8.1/.artisan-agent/runs/env"
+  local out=
+  out=$("$LEFT" report "$PROJECT")
+  assert_contains "$(row "worktree $WT/r1-8.1")" "ignored files go with it"
+}

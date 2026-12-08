@@ -59,7 +59,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 base=${ARTISAN_MAIN_BRANCH:-}
 remote_rows= # "<sha> <branch>" lines of origin
-if git -C "$MAIN" remote get-url origin >/dev/null 2>&1; then
+has_origin=0
+! git -C "$MAIN" remote get-url origin >/dev/null 2>&1 || has_origin=1
+if [ "$has_origin" = 1 ]; then
   if heads=$(git -C "$MAIN" ls-remote --symref origin HEAD 'refs/heads/*' 2>/dev/null) \
     && git -C "$MAIN" fetch -q origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1; then
     [ -n "$base" ] || base=$(awk '$1 == "ref:" && $3 == "HEAD" { sub("refs/heads/", "", $2); print $2 }' <<<"$heads")
@@ -68,7 +70,16 @@ if git -C "$MAIN" remote get-url origin >/dev/null 2>&1; then
     echo "leftovers.sh: remote not checked: origin could not be read" >&2
   fi
 fi
-[ -n "$base" ] || base=$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null || echo main)
+# Never the main checkout's branch: a guess would call unmerged work merged.
+if [ -z "$base" ] && [ "$has_origin" = 1 ]; then
+  base=$(git -C "$MAIN" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null || true)
+  base=${base#refs/remotes/origin/}
+elif [ -z "$base" ]; then
+  for b in main master; do
+    ! git -C "$MAIN" rev-parse -q --verify "refs/heads/$b" >/dev/null || { base=$b; break; }
+  done
+fi
+[ -n "$base" ] || die "cannot tell the default branch; nothing reported"
 ref=$base
 ! git -C "$MAIN" rev-parse -q --verify "refs/remotes/origin/$base" >/dev/null || ref="origin/$base"
 
@@ -161,25 +172,31 @@ scan() {
     /^$/{ if (n++) print p "\t" h "\t" b "\t" l }' >"$tmp/worktrees"
   : >"$tmp/kept"
   while IFS=$'\t' read -r p sha b locked; do
-    [ -d "$p" ] || continue
-    action=keep
+    action=keep changes=
     if id=$(open_run_of "$b" "${p##*/}"); then why="run $id has not ended"
     elif [ "$locked" = locked ]; then why="locked"
-    elif ! changes=$(git -C "$p" status --porcelain --untracked-files=all 2>/dev/null); then why="git could not read it"
-    elif [ -n "$changes" ]; then why="uncommitted or untracked work"
+    elif [ -d "$p" ] && ! changes=$(git -C "$p" status --porcelain --untracked-files=all --ignored 2>/dev/null); then why="git could not read it"
+    elif grep -qv -e '^!!' -e '^$' <<<"$changes"; then why="uncommitted or untracked work"
     elif ! merged "$sha"; then
       if [ "$b" = - ]; then why="detached HEAD not on $ref"; else why="$b is not on $ref"; fi
     elif [ "$b" = - ]; then
       action=suggestion why="clean, detached HEAD merged into $ref"
       case "${p##*/}" in *-verify-*) action=remove ;; esac
     else action=$(offer "$b") why="clean, and $b is merged into $ref"; fi
+    if [ "$action" != keep ]; then
+      if [ ! -d "$p" ]; then why="its folder is gone; only git's record of it is left"
+      elif [ -n "$changes" ]; then why="$why; its ignored files go with it"; fi
+    fi
     [ "$action" != keep ] || [ "$b" = - ] || printf '%s\t%s\n' "$b" "$p" >>"$tmp/kept"
     row "$action" worktree "$p" "$sha" "$b" "$why"
   done <"$tmp/worktrees"
 
   while read -r b sha; do
     [ "$b" != "$base" ] || continue
-    [ "$b" != "$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null || true)" ] || continue
+    if [ "$b" = "$(git -C "$MAIN" symbolic-ref -q --short HEAD 2>/dev/null || true)" ]; then
+      row keep branch "$b" "$sha" "$b" "checked out in the main checkout"
+      continue
+    fi
     kept=$(awk -F'\t' -v b="$b" '$1 == b { print $2; exit }' "$tmp/kept")
     judged=$(judge_branch branch "$b" "$sha")
     case "$judged" in
@@ -245,7 +262,6 @@ fi
 
 # ---------------------------------------------------------------- clean
 
-git -C "$MAIN" worktree prune
 while IFS=$'\t' read -r action kind name sha b why; do
   [ "$action" != keep ] || continue
   if [ "$action" = suggestion ]; then
