@@ -31,8 +31,8 @@ ga_dispatched() {
 # first new one, polling every ARTISAN_CI_START_POLL_SECONDS (default 3) for
 # up to ARTISAN_CI_START_FIND_SECONDS (default 90). gh's error goes to
 # stderr; exit 75 when GitHub refused it for the API limit, 1 when the
-# runs could not be listed first (nothing dispatched), the dispatch failed
-# or no new run was listed in time.
+# runs could not be listed first (nothing dispatched) or the dispatch failed,
+# 76 when it dispatched but no new run was listed in time (#591).
 op_start() {
   local ref="$1" kv="" err="" before="" id="" end=0
   shift
@@ -52,7 +52,7 @@ op_start() {
     if [ -n "$id" ]; then printf '%s\n' "$id"; return 0; fi
     if [ "$(date +%s)" -ge "$end" ]; then
       echo "dispatched $CI_WF on $ref, but GitHub listed no new run within ${ARTISAN_CI_START_FIND_SECONDS:-90}s" >&2
-      return 1
+      return 76
     fi
     sleep "${ARTISAN_CI_START_POLL_SECONDS:-3}"
   done
