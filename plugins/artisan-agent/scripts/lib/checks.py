@@ -8,12 +8,16 @@ check it proved can fail:
 and, for a check that can't run on every machine (#542), ends the line with
 " (needs: a, b)", the capabilities a machine must have to run it; without it a
 check runs anywhere. The older "(runs_locally: ...)" lines (#194) still read:
-mac as needs macos, never as needs ci, always as nothing.
+mac as needs macos, never as needs ci, always as nothing. A check whose result
+depends on more than the tree, the command and the machine's OS and needs
+(the network, a clock, an outside service) marks itself " (non-hermetic)",
+before or after its needs; the results ledger never reuses its result in
+another environment (#546, ADR 0006).
 
 Usage: python3 -I checks.py <CODING_STANDARDS.md path>
 
 Prints JSON on stdout, always exit 0 for a readable or missing file:
-    {"recorded": true,  "file": ..., "checks": [{"command", "proven_on", "break", "needs"}]}
+    {"recorded": true,  "file": ..., "checks": [{"command", "proven_on", "break", "needs", "hermetic"}]}
     {"recorded": false, "file": ..., "checks": [], "reason": "..."}
 A line in the section that isn't a "- `command`" bullet is ignored, as are
 lines inside a fenced code block or an HTML comment. A command listed twice
@@ -32,6 +36,7 @@ HEADING = re.compile(r"^#{1,2}\s")
 RUNS_LOCALLY = re.compile(r"\s*\(runs_locally:\s*([^)]*?)\s*\)\s*$")
 OLD_VALUES = {"always": [], "mac": ["macos"], "never": ["ci"]}
 NEEDS = re.compile(r"\s*\(needs:\s*([^)]*?)\s*\)\s*$")
+NON_HERMETIC = re.compile(r"\s*\(non-hermetic\)\s*$")
 CAPABILITY = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
@@ -45,6 +50,12 @@ def section(lines, heading):
                 j += 1
             return lines[i + 1:j]
     return None
+
+
+def split_hermetic(line):
+    """(the line without its trailing non-hermetic mark, whether it is hermetic)."""
+    r = NON_HERMETIC.search(line)
+    return (line[:r.start()], False) if r else (line, True)
 
 
 def split_needs(line):
@@ -89,7 +100,10 @@ def read(path):
             continue
         if fenced:
             continue
+        line, hermetic = split_hermetic(line)
         line, needs = split_needs(line)
+        if hermetic:
+            line, hermetic = split_hermetic(line)
         m = SETUP_LINE.match(line)
         if m:
             check = {"command": m.group(1), "proven_on": m.group(2), "break": m.group(3)}
@@ -99,6 +113,7 @@ def read(path):
                 continue
             check = {"command": m.group(1), "proven_on": None, "break": None}
         check["needs"] = needs
+        check["hermetic"] = hermetic
         if check["command"].strip() and check["command"] not in seen:
             seen.add(check["command"])
             out["checks"].append(check)

@@ -9,6 +9,8 @@ The checks setup proved are the checks the run uses. `/artisan-agent:setup` prov
 
 Each check also says **what it needs** (#542): `(needs: a, b)`, committed at the end of its line, and setup asks for it with each check. A line that doesn't say runs anywhere. A machine's capabilities are its detected OS (`macos`, `linux` or `windows`) and the ones declared in `host.json` at machine setup (`machine-setup.sh capabilities`, such as `docker`, `gpu`, `unity`, `ksp`). No machine has `ci`, so `needs: ci` is a check only CI runs (a long browser suite). Older `runs_locally:` lines (#194) still read: `always` as nothing, `never` as `needs: ci`, and the Mac-only value as `needs: macos`.
 
+A check whose result depends on more than the tree, the command and the machine's OS and needs (the network, a clock, an outside service) ends its line with `(non-hermetic)`, before or after its needs. The results ledger (below) never reuses its result in another environment.
+
 **One reader.** Nothing parses that section except `${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh` (`json`, `list`, `suite`, `run`; usage at its top, tested in `tests/checks.test.sh` on what setup really writes). The worker, the verifier and the plan step all go through it.
 
 | Who | With checks recorded | With none recorded |
@@ -18,6 +20,14 @@ Each check also says **what it needs** (#542): `(needs: a, b)`, committed at the
 | Plan step (`plan.sh build`) | a draft without `suite_command` gets `checks.sh suite` (every recorded check, in order, red if any is), `suite_source: recorded`. A different command stays, as `changed`, and the approval shows it as a change the Artisan approves | the draft's own command is `discovered` and the approval says `No recorded checks (<reason>): found <command>` (and where, from the draft's optional `suite_found`); no command at all is `none`, flagged |
 
 **A suite check is left to the merge gate.** A recorded check is the suite when its command equals, exactly, the run's suite command: what `checks.sh suite` prints (with one check recorded, that check), or the plan's `suite_command` when it differs, passed as `--suite <command>`. Nothing in `## Checks` marks it; the commands are compared, so no setup change is needed. With `checks.sh run --worker` a worker skips such a check (the worker runs it once, through `worker-suite.sh`, below) and `checks.not_run` lists it as `<command>: not run here (it is the run's suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)`; nothing else changes in the output. With several checks recorded the suite is all of them joined, which is none of them alone, so a worker still runs each. The merge gate never passes `--worker`. The verifier doesn't either, except on a machine whose merge gate runs on CI (below): there it passes `--worker --suite <the plan's suite_command>`, so it leaves the suite to the merge gate exactly as a worker does, runs every other recorded check, and its `not_run` says so. On a local machine it runs every recorded check, the suite included.
+
+## The results ledger
+
+Check results go into a results ledger in the run folder, `<run dir>/ledger/` (#546, ADR 0006). Only `checks.sh run` writes it, never an agent, and only from a clean checkout of a committed tree: with anything uncommitted or untracked it writes nothing, and its output's `ledger` says why. `ARTISAN_RUN_DIR`, set for every session a run launches, names the run folder; `--ledger <dir>` names another. Each recorded check it runs writes one entry, `<key>.json` beside its full log `<key>.log`, keyed by tree, command and environment (this machine's OS plus the check's needs), and the result in the output names its entry in `ledger`. A rerun of the same key replaces the entry. A discovered command, run when none is recorded, is never ledgered.
+
+`checks.sh ledger --tree <tree> --command <command>` prints the entries offered for reuse here: a hermetic entry from any environment, a non-hermetic one only from this machine's environment.
+
+**A worker runs each check once.** During the build it runs its covering and guard tests only. At hand-in, on its final commit, it runs `checks.sh run --worker` once, and the suite once through `worker-suite.sh`. Its evidence record's `checks` is that output as it is, so each result points at its ledger entry.
 
 ## Background priority
 
