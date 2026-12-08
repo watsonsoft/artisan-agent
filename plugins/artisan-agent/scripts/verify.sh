@@ -382,8 +382,8 @@ cmd_start() {
     [ "$cklines" != "$ckrec" ] || cklines=
     ckrec=${ckrec%%$'\n'*}
     if [ "$ckrec" = true ]; then
-      printf -- '- The recorded checks (%s, `## Checks`; each proven to fail at setup). Run exactly these, from your checkout, with this one command. It writes their results where the judge reads them; a verdict without them is an error:\n' "$std"
-      printf '    $ %q run%s --file %q --out %q\n' "$PLUGIN_DIR/scripts/checks.sh" \
+      printf -- '- The recorded checks (%s, `## Checks`; each proven to fail at setup). Run exactly these, from your checkout, with this one command. It writes their results where the judge reads them; a verdict without them is an error. Where the results ledger already holds every one for this commit, the command runs one of them, picked at random, and takes the others from the ledger: run no other yourself:\n' "$std"
+      printf '    $ %q run --reuse%s --file %q --out %q\n' "$PLUGIN_DIR/scripts/checks.sh" \
         "$([ "$worker" = 0 ] || printf ' --worker'; [ "$leaveci" = 0 ] || printf ' --leave-ci'; [ -z "$leave" ] || printf ' --suite %q' "$leave")" "$std" "$cout"
       [ -z "$cklines" ] || printf '%s\n' "$cklines"
       printf '  A red one makes every criterion it bears on unmet: cite it in that criterion'"'"'s evidence.checks. If you can'"'"'t tie it to any criterion, every criterion is unmet.\n'
@@ -497,6 +497,24 @@ ci_only_results() {
     .results += [$ck.ci_only[] | {command: ., passed: $ok, exit_code: (if $ok then 0 else 1 end), result: $why, ci: true}]
     | if $run == null then . else .ci_run = ($run | {run_id, url, sha, tree, workflow, branch, full, inputs, minutes}) end
     | .ci_cost = $cost'
+}
+
+# file_spot_finding ticket attempt results: when the verifier's spot check
+# disagreed with the results ledger (#547), files that as a needs-triage
+# finding (findings.sh, which does it once however often judge runs).
+file_spot_finding() {
+  local title="" why="" seq=""
+  title=$(printf '%s' "$3" | jq -r --arg t "$1" --arg n "$2" '.spot_check | objects | select(.agreed == false)
+    | "Spot check disagreed with the results ledger on #\($t) attempt \($n): `\(.command)`"') || return 0
+  [ -n "$title" ] || return 0
+  why=$(printf '%s' "$3" | jq -r '.spot_check
+    | "The ledger says `\(.command)` passed, and the verifier'"'"'s run of it failed (seed \(.seed)). \(.discarded) ledger entries written by \(.writer // "an unnamed session") were discarded and every check was rerun."')
+  "$SCRIPT_DIR/findings.sh" add --source spot-check "$RUN_DIR" "$1" "$title" "$why" >/dev/null \
+    || die "could not log #$1's spot check finding; nothing recorded, judge again"
+  seq=$(get --arg t "$1" --arg title "$title" '[.findings[] | select(.from == $t and .title == $title) | .seq] | first // empty')
+  [ -n "$seq" ] || die "#$1's spot check finding is not in the state file; judge again"
+  "$SCRIPT_DIR/findings.sh" mark "$RUN_DIR" "$1" "$seq" "" triage >/dev/null \
+    || die "could not file #$1's spot check finding; nothing recorded, judge again"
 }
 
 # integration_seen ticket record-json base: the integration commit the worker
@@ -727,6 +745,9 @@ cmd_judge() {
       fallback: "no recorded checks (\(.reason)): the verifier ran none it found"}')
   fi
   fi
+  # A spot check that disagreed with the ledger (#547) is filed whatever
+  # becomes of the verdict.
+  file_spot_finding "$t" "$n" "$cres"
   [ -n "$why" ] || cres=$(ci_only_results "$t" "$ck" "$cres")
   if [ -n "$why" ]; then
     remove_worktree "$wt"

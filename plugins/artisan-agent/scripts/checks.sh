@@ -23,7 +23,7 @@
 #       one that needs a capability this machine lacks (merge-gate.sh show's
 #       capabilities; no machine has ci), whatever its merge gate mode.
 #       Prints nothing when there is none or with none recorded. Exit 0.
-#   checks.sh run   [--file F | --dir D] [--in DIR] [--out FILE] [--ledger L] [--worker [--suite CMD] | --leave-ci] [-- FOUND...]
+#   checks.sh run   [--file F | --dir D] [--in DIR] [--out FILE] [--ledger L] [--reuse] [--worker [--suite CMD] | --leave-ci] [-- FOUND...]
 #       runs every recorded check (sh -c, in DIR), all of them, in order, and
 #       prints the results as JSON (the evidence record's "checks"):
 #         {recorded: true, file, results: [{command, passed, exit_code,
@@ -59,13 +59,25 @@
 #       L/<key>.json beside its log L/<key>.log, is keyed by tree, command and
 #       environment (this machine's OS plus the check's needs):
 #         {tree, commit, command, environment: {os, needs}, hermetic, passed,
-#          exit_code, result, seconds, log, written_at}
+#          exit_code, result, seconds, log, written_at, writer}
+#       (writer: the session that wrote it, "<ticket>.<attempt>" from its
+#       ARTISAN_RESULT_FILE, or null)
 #       and a later run of the same key replaces it. Each result then names
 #       its entry in "ledger", and the output adds ledger: {dir, tree,
 #       commit}; from a dirty checkout no entry is written and ledger is
 #       {dir, written: false, why}. A check that leaves the checkout changed
 #       writes no entry, nor does any check after it: each such result says
 #       why in ledger_why. A FOUND command is never ledgered.
+#       --reuse is the verifier's spot check (#547, ADR 0006). When the
+#       ledger offers a green entry for DIR's tree for every recorded check this
+#       call would run, it runs only one of them, picked at random
+#       (ARTISAN_SPOT_SEED pins the pick), and takes the others' results
+#       from their entries ("reused": true). The output adds spot_check:
+#       {command, seed, agreed, passed, discarded (entries removed), writer}.
+#       When the run fails where the entry passed, every entry that entry's
+#       writer wrote is discarded
+#       and every other check is run too. Without full cover, or from a
+#       checkout that is not clean, every check runs, as without --reuse.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
 #   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
 #       the ledger entries offered for reuse here, as a JSON array: those for
@@ -105,7 +117,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0 REUSE=0
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -116,6 +128,7 @@ parse() { # the options shared by every command
       --in) [ $# -ge 2 ] || usage; IN=$2; shift 2 ;;
       --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
       --worker) WORKER=1; shift ;;
+      --reuse) REUSE=1; shift ;;
       --leave-ci) LEAVE_CI=1; shift ;;
       --suite) [ $# -ge 2 ] || usage; SUITE=$2; shift 2 ;;
       --ledger) [ $# -ge 2 ] || usage; LEDGER=$2; shift 2 ;;
@@ -251,25 +264,51 @@ ledger_write() {
   hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'joined($c) | length > 0 and all(.[]; .hermetic != false)')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
   cp "$6" "$LEDGER/$key.log"
-  jq -n --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
+  local writer="${ARTISAN_RESULT_FILE:-}"
+  writer=${writer##*/}
+  jq -n --arg writer "${writer%.result.json}" --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
     --argjson hermetic "$hermetic" --argjson rc "$3" --arg r "$4" --argjson sec "$5" \
     --arg log "$LEDGER/$key.log" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{tree: $tree, commit: $commit, command: $c, environment: $env, hermetic: $hermetic,
-      passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at}' \
+      passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at,
+      writer: (if $writer == "" then null else $writer end)}' \
     >"$LEDGER/$key.json.tmp.$$"
   mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json"
   printf '%s\n' "$LEDGER/$key.json"
 }
 
+# offered json tree command: the ledger entries offered for reuse here, as
+# [{file, entry}], oldest first.
+offered() {
+  local env="" f=""
+  env=$(environment_of "$1" "$3")
+  for f in "$LEDGER"/*.json; do
+    [ -f "$f" ] && jq -c --arg f "$f" '{file: $f, entry: .}' "$f"
+  done | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
+    '[.[] | select(.entry | .tree == $t and .command == $c
+       and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]
+     | sort_by(.entry.written_at)'
+}
+
 cmd_ledger() {
   [ -n "$TREE" ] && [ -n "$COMMAND" ] && [ -n "$LEDGER" ] || usage
-  local json="" env="" f=""
+  local json=""
   json=$(recorded_json)
-  env=$(environment_of "$json" "$COMMAND")
-  { for f in "$LEDGER"/*.json; do [ -f "$f" ] && cat "$f"; done; } |
-    jq -cs --arg t "$TREE" --arg c "$COMMAND" --argjson env "$env" \
-      '[.[] | select(.tree == $t and .command == $c
-        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]'
+  offered "$json" "$TREE" "$COMMAND" | jq -c 'map(.entry)'
+}
+
+# discard writer file: removes every entry that writer wrote (only the entry
+# in file when it names none), with its log; prints how many.
+discard() {
+  local f="" n=0
+  for f in "$LEDGER"/*.json; do
+    [ -f "$f" ] || continue
+    if [ "$f" = "$2" ] || { [ -n "$1" ] && [ "$(jq -r '.writer // ""' "$f")" = "$1" ]; }; then
+      rm -f "$f" "${f%.json}.log"
+      n=$((n + 1))
+    fi
+  done
+  printf '%s\n' "$n"
 }
 
 cmd_record() {
@@ -322,6 +361,7 @@ EOF
   fi
   local tmp=
   tmp=$(mktemp "${TMPDIR:-/tmp}/checks.XXXXXX")
+  local todo=()
   for cmd in ${run[@]+"${run[@]}"}; do
     # Before the suite match: a lone check is the suite command too, and the
     # reason it can't run here is what the reader needs.
@@ -335,6 +375,35 @@ EOF
       skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" '. + [$c + ": not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)"]')
       continue
     fi
+    todo+=("$cmd")
+  done
+  # The spot check (--reuse): with an entry for every check, one is picked,
+  # moved to the front and run; the others come from their entries.
+  local entries=() seed="" pick=0 spot=null agreed=false found="" order=()
+  if [ "$REUSE" = 1 ] && [ -n "$LEDGER_TREE" ] && [ -n "${todo[*]+x}" ]; then
+    for cmd in "${todo[@]}"; do
+      found=$(offered "$json" "$LEDGER_TREE" "$cmd" | jq -c 'last // empty | select(.entry.passed)')
+      [ -n "$found" ] || break
+      entries+=("$found")
+    done
+    if [ "${#entries[@]}" = "${#todo[@]}" ]; then
+      seed=${ARTISAN_SPOT_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
+      pick=$(python3 -I -c 'import random, sys; print(random.Random(sys.argv[1]).randrange(int(sys.argv[2])))' "$seed" "${#todo[@]}") \
+        || die "could not pick the spot check"
+      order=("${todo[@]}")
+      cmd=${todo[0]}; todo[0]=${todo[$pick]}; todo[$pick]=$cmd
+      found=${entries[0]}; entries[0]=${entries[$pick]}; entries[$pick]=$found
+      spot=pending
+    fi
+  fi
+  local n=0
+  for cmd in ${todo[@]+"${todo[@]}"}; do
+    n=$((n + 1))
+    if [ "$agreed" = true ]; then
+      results=$(printf '%s' "$results" | jq -c --argjson e "${entries[$((n - 1))]}" \
+        '. + [$e.entry | {command, passed, exit_code, result, seconds, log} + {ledger: $e.file, reused: true}]')
+      continue
+    fi
     i=$((i + 1))
     rc=0
     t0=$SECONDS
@@ -344,6 +413,17 @@ EOF
     local log=
     if [ -n "$logs" ]; then cp "$tmp" "$logs/$i.log"; log="$logs/$i.log"; fi
     local entry="" entry_why=""
+    # Judged before the fresh entry is written: it may replace the old one.
+    if [ "$spot" = pending ]; then
+      local writer="" file="" gone=0
+      found=${entries[0]}
+      writer=$(printf '%s' "$found" | jq -r '.entry.writer // ""')
+      file=$(printf '%s' "$found" | jq -r .file)
+      if [ "$rc" = 0 ]; then agreed=true; else gone=$(discard "$writer" "$file"); fi
+      spot=$(jq -nc --arg c "$cmd" --arg s "$seed" --argjson a "$agreed" --argjson rc "$rc" --argjson d "$gone" --arg w "$writer" \
+        '{command: $c, seed: $s, agreed: $a, passed: ($rc == 0), discarded: $d,
+          writer: (if $w == "" then null else $w end)}')
+    fi
     if [ -n "$LEDGER_TREE" ] && [ -n "$(git -C "$IN" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
       LEDGER_TREE=
       LEDGER_DIRTIED="this check changed the checkout, so neither it nor a check after it is ledgered"
@@ -359,6 +439,10 @@ EOF
             + (if $why != "" then {ledger_why: $why} else {} end)]')
   done
   rm -f "$tmp"
+  # Results are listed in the recorded order, whichever was spot-checked.
+  if [ "$spot" != null ]; then
+    results=$(printf '%s' "$results" | jq -c '. as $r | [$ARGS.positional[] as $c | $r[] | select(.command == $c)]' --args "${order[@]}")
+  fi
   local ledger_info=null
   if [ -n "$LEDGER_COMMIT" ]; then
     ledger_info=$(jq -nc --arg d "$LEDGER" --arg t "$(git -C "$IN" rev-parse "$LEDGER_COMMIT^{tree}")" --arg c "$LEDGER_COMMIT" '{dir: $d, tree: $t, commit: $c}')
@@ -378,6 +462,7 @@ EOF
                     + (if ($found | length) == 0 then "nothing" else ($found | map("`" + . + "`") | join(", ")) end)),
          results: $res}
       end' ${FOUND[@]+"${FOUND[@]}"})
+  [ "$spot" = null ] || out=$(printf '%s' "$out" | jq --argjson s "$spot" '. + {spot_check: $s}')
   if [ -n "$OUT" ]; then
     printf '%s\n' "$out" >"$OUT.tmp.$$" && mv "$OUT.tmp.$$" "$OUT"
   fi

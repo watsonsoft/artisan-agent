@@ -22,9 +22,10 @@
 #       (relay, comment) or a needs-triage ticket plus a comment on the finding's
 #       ticket (triage); then `.relays` and a `finding` event in the state file.
 #       Marking again changes nothing.
-#   findings.sh add <run-dir> <from> <title> <why> [target...]
+#   findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]
 #       a late fact read from a worker's result notes: appends it to the
-#       ticket's findings file (source "result-notes"; once per title) and
+#       ticket's findings file (source "result-notes", or S; once per title;
+#       "spot-check" is verify.sh judge's, and is filed as the verifier's) and
 #       runs the sweep, so it is logged like any finding. Relay it with the rest.
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 the state lock is held by another live process.
@@ -37,8 +38,16 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 state_require_jq
 
 [ $# -ge 2 ] || state_usage "$0"
-cmd=$1 RUN_DIR=$2
-shift 2
+cmd=$1
+shift
+SOURCE=result-notes
+if [ "$cmd" = add ] && [ "$1" = --source ]; then
+  [ $# -ge 3 ] || state_usage "$0"
+  SOURCE=$2
+  shift 2
+fi
+RUN_DIR=$1
+shift
 state_require_run_dir "$RUN_DIR"
 FILE=$(state_file "$RUN_DIR")
 
@@ -86,7 +95,13 @@ cmd_mark() {
       gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     triage)
-      if [ -z "$target" ]; then
+      if [ "$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .source // ""' "$FILE")" = spot-check ]; then
+        body="Found by the verifier of #$from. It blocks no ticket.
+
+$why
+
+Needs triage before it can join any run."
+      elif [ -z "$target" ]; then
         body="Found by the worker on #$from while building. It blocks no ticket, so it was not relayed.
 
 $why
@@ -125,11 +140,11 @@ cmd_add() {
   printf '%s' "$from" | grep -Eq '^[A-Za-z0-9_-]+$' || state_die 2 "bad ticket id: $from"
   f=$RUN_DIR/results/findings/$from.jsonl
   mkdir -p "$RUN_DIR/results/findings"
-  if [ ! -f "$f" ] || [ -z "$(jq -c --arg t "$title" 'select(.source? == "result-notes" and .title? == $t)' "$f" 2>/dev/null)" ]; then
+  if [ ! -f "$f" ] || [ -z "$(jq -c --arg t "$title" 'select(.source? == $s and .title? == $t)' --arg s "$SOURCE" "$f" 2>/dev/null)" ]; then
     # A worker's file may end without a newline; start on a fresh line.
     [ ! -s "$f" ] || [ -z "$(tail -c1 "$f")" ] || printf '\n' >>"$f"
-    jq -cn --arg title "$title" --arg why "$why" --args \
-      '{title: $title, why: $why, blocks: $ARGS.positional, source: "result-notes"}' "$@" >>"$f"
+    jq -cn --arg title "$title" --arg why "$why" --arg source "$SOURCE" --args \
+      '{title: $title, why: $why, blocks: $ARGS.positional, source: $source}' "$@" >>"$f"
   fi
   "$SCRIPT_DIR/sweep.sh" "$RUN_DIR" --no-guard
 }
