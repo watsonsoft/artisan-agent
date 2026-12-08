@@ -214,11 +214,13 @@ def workflow_texts(repo):
 
 
 def workflow_deploys(text):
-    """Deploy targets a workflow's commands state. A comment or a dry run deploys nothing."""
+    """Deploy targets a workflow's commands state. A comment, a quoted string,
+    a step's name and a dry run deploy nothing."""
     found = []
     for line in text.splitlines():
         line = re.sub(r"(^|\s)#.*$", "", line)
-        if "--dry-run" in line:
+        line = re.sub(r"\"[^\"]*\"|'[^']*'", "", line)
+        if "--dry-run" in line or re.match(r"\s*(-\s*)?(name|description|if):", line):
             continue
         found += [label for rx, label in DEPLOY_COMMANDS if re.search(rx, line)]
     return found

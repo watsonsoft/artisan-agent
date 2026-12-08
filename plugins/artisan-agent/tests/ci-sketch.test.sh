@@ -71,6 +71,14 @@ test_a_deploy_command_in_a_comment_or_a_dry_run_is_not_a_deploy_target() {
   assert_eq "" "$(deploy_of "$R")"
 }
 
+test_a_deploy_command_quoted_or_in_a_step_name_is_not_a_deploy_target() {
+  node_repo chatty
+  mkdir -p "$R/.github/workflows"
+  printf 'jobs:\n  b:\n    steps:\n      - name: Later we fly deploy\n        run: echo "npm publish later"\n' \
+    >"$R/.github/workflows/ci.yml"
+  assert_eq "" "$(deploy_of "$R")"
+}
+
 test_a_dependency_maps_to_io_only_in_its_own_ecosystem() {
   node_repo rocketish
   printf '{"name":"rocketish","dependencies":{"rocket":"1.0.0","pg":"8"}}' >"$R/package.json"
