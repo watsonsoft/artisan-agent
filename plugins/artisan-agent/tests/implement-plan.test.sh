@@ -98,3 +98,13 @@ test_the_two_tweaks_are_told_apart_by_whether_a_journey_step_changes() {
   s=$(tweak_section)
   assert_contains "$s" "whether a journey step changes"
 }
+
+test_the_preconditions_report_leftovers_and_delete_on_origin_only_on_a_yes() {
+  local pre=
+  pre=$(sed -n '/^## Preconditions/,/^## Composition/p' "$SKILL_DIR/SKILL.md")
+  assert_contains "$pre" 'scripts/leftovers.sh report'
+  assert_contains "$pre" 'as printed'
+  assert_contains "$pre" 'Waiting on you:'
+  assert_contains "$pre" '`--remote` only when the Artisan said yes to the deletions on origin'
+  assert_contains "$pre" 'then carry on'
+}
