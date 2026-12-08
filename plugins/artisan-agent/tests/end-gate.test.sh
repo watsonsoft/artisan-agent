@@ -1085,3 +1085,40 @@ test_with_auto_merge_set_off_finish_merges_nothing() {
   assert_eq 0 "$(grep -cE '^(pr merge|pr edit|api --method DELETE)' "$FAKE_GH_DIR/calls" || true)"
   assert_eq OPEN "$(jq -r '.state // "OPEN"' "$FAKE_GH_DIR/pr-1.json")"
 }
+
+# ------------------------------------------- the run's remote branches (#649)
+
+with_origin() {
+  git_quiet init --bare -b main "$TEST_TMPDIR/origin.git"
+  git_quiet -C "$PROJECT" remote add origin "$TEST_TMPDIR/origin.git"
+  git_quiet -C "$PROJECT" push origin main run/r1 run/r1:runs/r1
+}
+
+test_the_packet_lists_the_runs_remote_branches_and_approval_covers_them() {
+  setup_end
+  with_origin
+  product_boundary plan
+  local out=
+  out=$("$E" packet "$RUN_DIR")
+  assert_contains "$out" 'branches the run made on origin, each once merged: `run/r1`, `runs/r1`, `pr/r1/*`, `retro/r1`'
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  assert_eq true "$(state_get '.end_gate.remote_cleanup.approved')"
+}
+
+test_the_artisan_can_approve_and_keep_the_branches() {
+  setup_end
+  product_boundary plan
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" --keep-branches >/dev/null
+  assert_eq false "$(state_get '.end_gate.remote_cleanup.approved')"
+}
+
+test_finishing_marks_the_runs_snapshot_on_origin_ended() {
+  setup_end
+  with_origin
+  approved_end
+  cut_all
+  "$E" finish "$RUN_DIR" >/dev/null 2>&1
+  assert_eq ended "$(git -C "$TEST_TMPDIR/origin.git" show runs/r1:.artisan-agent/runs/r1/state.json | jq -r '.end_gate.status')"
+}

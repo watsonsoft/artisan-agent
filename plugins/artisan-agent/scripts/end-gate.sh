@@ -27,7 +27,7 @@
 #       approved one once recorded, or {value: null, proposed: "slice",
 #       source: "none"}.
 #   end-gate.sh approve <run-dir> [--boundary slice|plan|ticket|run] [--by NAME]
-#                       [--why W] [--changed]
+#                       [--why W] [--changed] [--keep-branches]
 #       the Artisan approves the end gate: refused (6) while a deferred gate
 #       is still open or an open decision raised at a gate (gate-action.sh
 #       triage) is not ruled on (it reads the rulings with questions.sh sync
@@ -36,6 +36,9 @@
 #       approved until a guardrail covers it). Decides the end-gate decision
 #       (job 13, changed), and a pr-boundary decision (job 17) when the
 #       boundary was the Artisan's; closes the issue with the decisions.
+#       Approving an open gate also approves deleting the run's branches on
+#       origin once merged (the packet lists them; --keep-branches keeps
+#       them): end_gate.remote_cleanup (#649).
 #   end-gate.sh defer-check <run-dir> <ticket> --why W [--by NAME] [--return CONDITION]
 #       a Human check deferred past the run (references/human-checks.md):
 #       it stays open, labelled deferred with a return condition, and no
@@ -76,8 +79,9 @@
 #       scope, records the run's end and prints the merge gate costs
 #       (retro.py gate-costs) and the retro offer. Then runs tidy.sh: with every
 #       PR merged on the origin, it fast-forwards the main checkout and removes
-#       the run's worktrees and merged branches; run finish again after the
-#       merges (and the retro's) to tidy then.
+#       the run's worktrees and merged branches (the worker and verifier ones
+#       with the PRs still open); run finish again after the merges (and the
+#       retro's) to tidy then. A runs/<id> on origin is first marked ended.
 #
 # An urgent ticket (lever.sh urgent, references/run-levers.md) ships through
 # its own end gate and PR, scoped to that one ticket and based on main, with
@@ -514,9 +518,21 @@ packet() {
   echo
   echo "## Overall action"
   echo
-  echo "- **approve**: the PRs to \`$(main_branch)\` are cut, the \`in-run\` labels come off and the retro is offered."
+  echo "- **approve**: the PRs to \`$(main_branch)\` are cut, the \`in-run\` labels come off and the retro is offered.$(remote_line)"
   echo "- **not yet**: say what is wrong. The end gate stays open and nothing is cut; a fix joins the run through its own plan step."
   echo "- **a bug in #<ticket>**: say so with either answer; it is recorded as a bug found at this gate (\`gate.sh bug <run-dir> <ticket> --gate end\`), tighten evidence for the ticket's areas at the retro."
+}
+
+# The run's branches on origin, as one line of the approval (#649): those there
+# now, and those the PRs and the retro will push. Nothing without an origin.
+remote_line() {
+  local there= all=
+  git -C "$MAIN" remote get-url origin >/dev/null 2>&1 || return 0
+  there=$(git -C "$MAIN" ls-remote origin "refs/heads/pr/$RUN_ID/*" "refs/heads/ci/$RUN_ID-*" \
+    $(get -r '(.pushed // {}) | keys[] | "refs/heads/" + .') 2>/dev/null | sed 's|^.*refs/heads/||' || true)
+  all=$(printf '%s\n' "run/$RUN_ID" "runs/$RUN_ID" "pr/$RUN_ID/*" "retro/$RUN_ID" $there \
+    | grep . | awk '!seen[$0]++ { printf "%s`%s`", (n++ ? ", " : ""), $0 }')
+  printf ' It also approves deleting the branches the run made on origin, each once merged: %s (\`approve --keep-branches\` keeps them).' "$all"
 }
 
 cmd_packet() { [ $# -eq 1 ] || usage; open_run "$1"; packet; }
@@ -772,13 +788,14 @@ cmd_approve() {
   [ $# -ge 1 ] || usage
   open_run "$1"
   shift
-  local by=Artisan why= set= changed=false st= b= issue= src=
+  local by=Artisan why= set= changed=false st= b= issue= src= keep=false remote=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --boundary) [ $# -ge 2 ] || usage; set=$2; shift 2 ;;
       --by) [ $# -ge 2 ] || usage; by=$2; shift 2 ;;
       --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
       --changed) changed=true; shift ;;
+      --keep-branches) keep=true; shift ;;
       *) usage ;;
     esac
   done
@@ -810,11 +827,13 @@ cmd_approve() {
   else
     refuse "no pr-boundaries guardrail is recorded: the boundary is the Artisan's to approve. Proposed: one PR per slice (--boundary slice|plan|ticket|run)"
   fi
+  # Only an open gate's packet put the branches in front of the Artisan.
+  [ "$st" != open ] || [ "$keep" = true ] || remote=true
   # Before the approval is recorded, so a rerun after a crash files it then.
   file_kept_cards
   issue=$(get -r '.end_gate.issue // empty')
   apply '
-    .end_gate = ((.end_gate // {}) + {status: "approved", approved_at: $now, by: $by, boundary: ($b | del(.proposed))})
+    .end_gate = ((.end_gate // {}) + {status: "approved", approved_at: $now, by: $by, boundary: ($b | del(.proposed)), remote_cleanup: {approved: $remote}})
     | decide((.decisions | map(select(.kind == "end-gate" and .status == "waiting")) | first | .id // -1);
         {choice: "approve", by: $by, job: 13, changed: $changed} + (if $why == "" then {} else {why: $why} end); $now)
     | (if $src == "approved" then
@@ -825,7 +844,7 @@ cmd_approve() {
        else . end)
     | event({event: "end-gate-approved", by: $by, boundary: $b.value, source: $src, changed: $changed}; $now)
     | answer_folded("end"; "approved"; $by; $changed; $now)' \
-    --arg by "$by" --arg why "$why" --argjson changed "$changed" --argjson b "$b" --arg src "$src"
+    --arg by "$by" --arg why "$why" --argjson changed "$changed" --argjson b "$b" --arg src "$src" --argjson remote "$remote"
   if [ -n "$issue" ]; then
     gh issue close "$issue" -R "$(get -r .repo)" --comment "Approved by $by. PRs to main: one per $(jq -r .value <<<"$b") ($src$([ "$src" = guardrail ] && printf ', %s level' "$(jq -r .level <<<"$b")")).$([ -n "$why" ] && printf ' Why: %s' "$why")" >/dev/null \
       || die "approved in the state file, but could not close #$issue"
@@ -1007,6 +1026,14 @@ release_lock() {
   state_unlock "$RUN_DIR" "$(state_writer_pid)" || echo "end-gate.sh: the run's state lock is held by another process; run-lock.sh check treats it as stale now the run has ended" >&2
 }
 
+# A run whose state went to runs/<id> says there that it ended (#611), so no
+# later lock check waits on it; tidy.sh deletes it once the PRs have merged.
+end_snapshot() {
+  git -C "$MAIN" ls-remote --exit-code origin "refs/heads/runs/$RUN_ID" >/dev/null 2>&1 || return 0
+  "$SCRIPT_DIR/move.sh" snapshot "$RUN_DIR" >/dev/null \
+    || echo "end-gate.sh: could not mark runs/$RUN_ID ended on origin; tidy.sh deletes it once the PRs have merged" >&2
+}
+
 cmd_finish() {
   [ $# -eq 1 ] || usage
   open_run "$1"
@@ -1053,6 +1080,7 @@ cmd_finish() {
     echo "Run $RUN_ID ended: $have PR(s) to $(main_branch); in-run removed from$done_list."
   fi
   release_lock   # an ended run holds no lock (#454)
+  end_snapshot
   [ -z "$waiting" ] || echo "Designs waiting on their PR's merge (run end-gate.sh finish $RUN_DIR again after it merges):$waiting."
   [ "$outside" -eq 1 ] || [ "$auto" -eq 1 ] || stack_steps "$(get -c '.end_gate.prs // []')"
   file_kept_cards   # files it now if approving couldn't
