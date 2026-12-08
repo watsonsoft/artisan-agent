@@ -63,7 +63,8 @@ team_guardrails_repo:
 #   estimate_multipliers:
 #     all: 1.1
 #     claude-opus-5-5: 1.3
-estimate_multipliers: {}
+estimate_multipliers:
+  claude-sonnet-5-5: 1.3
 
 # Minimum estimate per ticket, in dollars, keyed by model id; "all" covers a
 # model without its own key. The plan step raises a smaller estimate to its
