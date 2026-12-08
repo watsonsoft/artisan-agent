@@ -363,3 +363,14 @@ test_c_lookup_offers_a_non_hermetic_entry_only_in_its_own_environment() {
   assert_eq 0 "$(look linux 'echo other')" "another command"
   assert_eq 0 "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree 0000 --command 'echo unit ok' | jq length)" "another tree"
 }
+
+test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
+  ledger_project
+  printf '## Checks\n\n- `echo built >artifact`: x\n- `echo after`: x\n' >p/CODING_STANDARDS.md
+  git -C p -c user.name=t -c user.email=t@t commit -qam dirtying
+  local out=
+  out=$("$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[0].ledger')" "the dirtying check"
+  assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger_why')" "changed the checkout"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[1].ledger')" "a check after it runs on a dirty tree"
+}

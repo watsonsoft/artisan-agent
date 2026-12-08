@@ -63,7 +63,9 @@
 #       and a later run of the same key replaces it. Each result then names
 #       its entry in "ledger", and the output adds ledger: {dir, tree,
 #       commit}; from a dirty checkout no entry is written and ledger is
-#       {dir, written: false, why}. A FOUND command is never ledgered.
+#       {dir, written: false, why}. A check that leaves the checkout changed
+#       writes no entry, nor does any check after it: each such result says
+#       why in ledger_why. A FOUND command is never ledgered.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
 #   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
 #       the ledger entries offered for reuse here, as a JSON array: those for
@@ -182,7 +184,7 @@ ledger_key() { printf '%s\0%s\0%s' "$1" "$2" "$3" | git hash-object --stdin; }
 
 # ledger_open: sets LEDGER_TREE and LEDGER_COMMIT when IN is a clean
 # checkout of a committed tree, else LEDGER_WHY.
-LEDGER_TREE= LEDGER_COMMIT= LEDGER_WHY=
+LEDGER_TREE= LEDGER_COMMIT= LEDGER_WHY= LEDGER_DIRTIED=
 ledger_open() {
   if ! LEDGER_COMMIT=$(git -C "$IN" rev-parse --verify -q HEAD 2>/dev/null); then
     LEDGER_WHY="$IN is not a git checkout with a commit"
@@ -274,16 +276,25 @@ EOF
     last=$(awk 'NF { l = $0 } END { print l }' "$tmp" | cut -c1-200)
     local log=
     if [ -n "$logs" ]; then cp "$tmp" "$logs/$i.log"; log="$logs/$i.log"; fi
-    local entry=""
-    if [ -n "$LEDGER_TREE" ]; then entry=$(ledger_write "$json" "$cmd" "$rc" "$last" "$took" "$tmp"); fi
-    results=$(printf '%s' "$results" | jq -c --arg c "$cmd" --argjson rc "$rc" --arg r "$last" --arg log "$log" --argjson sec "$took" --arg entry "$entry" \
+    local entry="" entry_why=""
+    if [ -n "$LEDGER_TREE" ] && [ -n "$(git -C "$IN" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
+      LEDGER_TREE=
+      LEDGER_DIRTIED="this check changed the checkout, so neither it nor a check after it is ledgered"
+      entry_why=$LEDGER_DIRTIED
+    elif [ -n "$LEDGER_TREE" ]; then
+      entry=$(ledger_write "$json" "$cmd" "$rc" "$last" "$took" "$tmp")
+    elif [ -n "$LEDGER_DIRTIED" ]; then
+      entry_why="an earlier check changed the checkout"
+    fi
+    results=$(printf '%s' "$results" | jq -c --arg c "$cmd" --argjson rc "$rc" --arg r "$last" --arg log "$log" --argjson sec "$took" --arg entry "$entry" --arg why "$entry_why" \
       '. + [{command: $c, passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec} + (if $log != "" then {log: $log} else {} end)
-            + (if $entry != "" then {ledger: $entry} else {} end)]')
+            + (if $entry != "" then {ledger: $entry} else {} end)
+            + (if $why != "" then {ledger_why: $why} else {} end)]')
   done
   rm -f "$tmp"
   local ledger_info=null
-  if [ -n "$LEDGER_TREE" ]; then
-    ledger_info=$(jq -nc --arg d "$LEDGER" --arg t "$LEDGER_TREE" --arg c "$LEDGER_COMMIT" '{dir: $d, tree: $t, commit: $c}')
+  if [ -n "$LEDGER_COMMIT" ]; then
+    ledger_info=$(jq -nc --arg d "$LEDGER" --arg t "$(git -C "$IN" rev-parse "$LEDGER_COMMIT^{tree}")" --arg c "$LEDGER_COMMIT" '{dir: $d, tree: $t, commit: $c}')
   elif [ -n "$LEDGER_WHY" ]; then
     ledger_info=$(jq -nc --arg d "$LEDGER" --arg w "$LEDGER_WHY" '{dir: $d, written: false, why: $w}')
   fi
