@@ -49,7 +49,8 @@
 #       it), nothing runs again and the record is
 #                    {where: "ledger", ran: true, commit, command, passed,
 #                     counts: {passed: null, failed: null}, summary, ledger: [entries]}
-#       When only some are, CMD becomes the missing checks joined with &&,
+#       When only some are, CMD becomes the missing checks joined as
+#       checks.sh suite joins them ("( a ) && ( b )"),
 #       and the record adds ledger_reused: the entries it did not run again
 #       (passed is false when one of them failed).
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
@@ -179,8 +180,9 @@ cmd_run() {
   if [ "$default_suite" = 1 ] && [ -n "${ARTISAN_RUN_DIR:-}" ]; then
     ledger_lookup "$sha"
     if [ "$REUSED" != '[]' ] && [ "$MISSING" = '[]' ]; then ledgered_suite "$sha" "$cmd"; return; fi
-    # run only what the ledger lacks, so no check runs twice
-    [ "$REUSED" = '[]' ] || cmd=$(jq -r 'join(" && ")' <<<"$MISSING")
+    # run only what the ledger lacks, so no check runs twice, joined as checks.sh suite joins checks
+    # (each in a subshell, so one check's ; or || can't hide another's failure)
+    [ "$REUSED" = '[]' ] || cmd=$(jq -r 'if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end' <<<"$MISSING")
   fi
   [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
   if [ -z "$host" ]; then ci_suite "$sha" "$cmd" ${ci_args[@]+"${ci_args[@]}"}; return; fi

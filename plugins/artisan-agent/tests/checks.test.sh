@@ -364,6 +364,35 @@ test_c_lookup_offers_a_non_hermetic_entry_only_in_its_own_environment() {
   assert_eq 0 "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree 0000 --command 'echo unit ok' | jq length)" "another tree"
 }
 
+test_c_a_suite_joining_a_non_hermetic_check_is_offered_only_in_its_own_environment() {
+  ledger_project
+  local suite= tree= out=
+  suite=$("$CHECKS" suite --dir p)
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command "$suite" \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "the suite joins a non-hermetic check"
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command "$suite" | jq length; }
+  assert_eq 0 "$(look macos)" "another environment"
+  assert_eq 1 "$(look linux)" "its own environment"
+}
+
+test_c_a_suite_entry_needs_what_any_check_it_joins_needs() {
+  mkdir -p p
+  git -C p init -q
+  printf '## Checks\n\n- `echo a`: x (needs: ksp)\n- `echo b`: x (needs: gpu)\n- `echo c`: x\n' >p/CODING_STANDARDS.md
+  git -C p add -A
+  git -C p -c user.name=t -c user.email=t@t commit -q -m checks
+  local suite= out=
+  suite=$("$CHECKS" suite --dir p)
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command "$suite" \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq '["ksp","gpu"]' "$(jq -c .environment.needs "$(printf '%s' "$out" | jq -r .ledger)")"
+  assert_eq true "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "every joined check is hermetic"
+}
+
 test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
   ledger_project
   printf '## Checks\n\n- `echo built >artifact`: x\n- `echo after`: x\n' >p/CODING_STANDARDS.md

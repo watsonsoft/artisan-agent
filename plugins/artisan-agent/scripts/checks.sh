@@ -70,7 +70,11 @@
 #   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
 #       the ledger entries offered for reuse here, as a JSON array: those for
 #       tree T and command C, a hermetic one from any environment, a
-#       non-hermetic one only from this one (OS plus C's recorded needs).
+#       non-hermetic one only from this one (OS plus C's recorded needs; the
+#       host a suite ran on is not compared, and an entry from a host whose OS
+#       isn't known is never offered). A command joining several checks, as
+#       `checks.sh suite` does, is non-hermetic when any check it joins is,
+#       and needs what any of them needs.
 #       No ledger, or nothing in it: []. Exit 0, 2 without T, C or L.
 #   checks.sh record [--dir D] [--ledger L] --commit S --command C --exit-code N --log F [--host H] [--seconds N]
 #       writes the ledger entry for C run on S in a fresh clone of it (the
@@ -184,10 +188,36 @@ host_os() {
   esac
 }
 
-# environment_of json command: {os, needs} for a recorded command here.
+# JOINED_JQ: jq definitions. joined($c) is the recorded checks command $c
+# runs: the one it equals, or those it joins as "( a ) && ( b )" (what
+# `checks.sh suite` and worker-suite.sh build); [] for any other command.
+JOINED_JQ='
+def split_joined($cs):
+  . as $s
+  | if $s == "" then []
+    else first(($cs[] | "( " + . + " )") as $p
+      | if $s == $p then [$p]
+        elif ($s | startswith($p + " && ")) then
+          ($s[(($p + " && ") | length):] | split_joined($cs)) as $rest
+          | if $rest == null then empty else [$p] + $rest end
+        else empty end) // null
+    end;
+def joined($c):
+  (.checks // []) as $checks
+  | [$checks[] | select(.command == $c)] as $exact
+  | if $exact != [] then [$exact[0]]
+    else ($c | split_joined([$checks[].command])) as $parts
+      | if $parts == null then []
+        else [$parts[] as $p | first($checks[] | select("( " + .command + " )" == $p))]
+        end
+    end;
+'
+
+# environment_of json command: {os, needs} for a recorded command here; a
+# joined command needs every capability any check it joins needs.
 environment_of() {
   printf '%s' "$1" | jq -c --arg c "$2" --arg os "$(host_os)" \
-    '{os: $os, needs: ([.checks[] | select(.command == $c) | .needs][0] // [])}'
+    "$JOINED_JQ"'{os: $os, needs: (reduce joined($c)[].needs[] as $n ([]; if any(.[]; . == $n) then . else . + [$n] end))}'
 }
 
 # ledger_key tree command environment: the entry's file name, without suffix.
@@ -215,7 +245,8 @@ ledger_open() {
 ledger_write() {
   local env="${7:-}" key="" hermetic=""
   [ -n "$env" ] || env=$(environment_of "$1" "$2")
-  hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" '[.checks[] | select(.command == $c) | .hermetic != false] | if length == 0 then true else .[0] end')
+  # a joined command is non-hermetic when any check it joins is
+  hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'all(joined($c)[]; .hermetic != false)')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
   cp "$6" "$LEDGER/$key.log"
   jq -n --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
@@ -235,7 +266,8 @@ cmd_ledger() {
   env=$(environment_of "$json" "$COMMAND")
   { for f in "$LEDGER"/*.json; do [ -f "$f" ] && cat "$f"; done; } |
     jq -cs --arg t "$TREE" --arg c "$COMMAND" --argjson env "$env" \
-      '[.[] | select(.tree == $t and .command == $c and (.hermetic or .environment == $env))]'
+      '[.[] | select(.tree == $t and .command == $c
+        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]'
 }
 
 cmd_record() {

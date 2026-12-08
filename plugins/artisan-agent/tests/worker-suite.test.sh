@@ -502,3 +502,17 @@ test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
   [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "no entry for the check run on the host"
   assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command ./suite.sh | jq length)" "the host's run is ledgered under its own command"
 }
+
+# Missing checks are joined as checks.sh suite joins them, each in its own
+# subshell, so one check's ; or || can't hide another's failure.
+test_ws_a_missing_checks_failure_is_not_hidden_by_the_next_checks_semicolon() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n- `echo b; true`: proven to fail on 2026-11-22, breaking: z\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "three checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  for f in "$TEST_TMPDIR"/run/ledger/*.json; do jq -e '.command != "echo lint ok"' "$f" >/dev/null && rm "$f"; done
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "( false ) && ( echo b; true ) false" "$(jq -r '"\(.command) \(.passed)"' <<<"$OUT")"
+}
