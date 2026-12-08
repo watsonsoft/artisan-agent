@@ -315,6 +315,7 @@ def recorded(repo):
 
 def write(repo, rows):
     rows = [{c: str(r.get(c, "") or "") for c in COLUMNS} for r in rows]
+    # The scan rides in an HTML comment; escaping ">" keeps "-->" out of it.
     baseline = json.dumps(scan(repo), separators=(",", ":")).replace(">", "\\u003e")
     body = ["", table(rows), "", BASELINE + baseline + " -->", ""]
     path = ci_md(repo)
@@ -326,8 +327,7 @@ def write(repo, rows):
     if any(h == SECTION for h, _ in parts):
         parts = [(h, body if h == SECTION else lines) for h, lines in parts]
     else:
-        insert = 1
-        parts.insert(insert, (SECTION, body))
+        parts.insert(1, (SECTION, body))  # after the title and preamble, before any other section
     out = []
     for heading, lines in parts:
         if heading:
@@ -383,8 +383,7 @@ def main(argv):
         try:
             rows = json.load(sys.stdin)
         except ValueError:
-            sys.stderr.write("ci-sketch.sh write: stdin is not a JSON array of rows\n")
-            return 2
+            rows = None
         if not isinstance(rows, list):
             sys.stderr.write("ci-sketch.sh write: stdin is not a JSON array of rows\n")
             return 2
