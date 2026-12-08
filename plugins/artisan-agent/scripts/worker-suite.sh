@@ -39,6 +39,11 @@
 #       worktree_setup_timeout) before the suite, so a project whose suite
 #       needs installed dependencies has them there; a failing setup is
 #       reported as setup, never as a red suite.
+#       A check needing a capability H lacks (its OS and its own host.json) is
+#       left out of CMD (checks.sh runnable, #575) and named on stderr and in
+#       left_out: [{command, needs, missing}]. With nothing left, nothing runs:
+#       {where: H, ran: false, commit, command, why, left_out}, exit 16 (or the
+#       ledger's record, when it has the others). preflight leaves them out too.
 #       counts are read from the log's last "N passed" and "N failed" (null
 #       when it has none); summary is the log's last line naming either.
 #       The results ledger (#546, ADR 0006): a suite that ran on H adds
@@ -129,6 +134,24 @@ ci_suite() {
   return "$rc"
 }
 
+# leave_out_unmet host command: sets RUN to what of command the host can run
+# and LEFT to the checks left out, naming each. 1 when the host's capabilities
+# can't be read.
+RUN="" LEFT='[]'
+leave_out_unmet() {
+  local caps="" out=""
+  RUN=$2 LEFT='[]'
+  (cd "$DIR" && "$SCRIPT_DIR/checks.sh" json 2>/dev/null) | jq -e 'any(.checks[]?; .needs != [])' >/dev/null || return 0
+  caps=$(suite_host_capabilities "$1") || return 1
+  out=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" runnable --command "$2" --capabilities "$caps") || die "could not tell which checks $1 can run"
+  RUN=$(jq -r .command <<<"$out")
+  LEFT=$(jq -c .left_out <<<"$out")
+  jq -r --arg h "$1" '.[] | "worker-suite.sh: left out \(.command) (needs: \(.needs | join(", ")); \($h) lacks \(.missing | join(", ")))"' <<<"$LEFT" >&2
+}
+
+# with_left_out: stdin's record, naming the checks left out (LEFT).
+with_left_out() { jq -c --argjson l "$LEFT" '. + (if $l == [] then {} else {left_out: $l} end)'; }
+
 # setup_settings: the project's worktree_setup and its time limit (#479), two
 # lines (the command, empty when unset; the seconds, 900 when unset), for the
 # clone to run before the suite. Read from DIR's project config.
@@ -154,7 +177,7 @@ last_count() {
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   local -a ci_args=()
-  local default_suite=0 entry=""
+  local default_suite=0 entry="" out=""
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -191,7 +214,18 @@ cmd_run() {
 
   if ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
+  elif ! leave_out_unmet "$host" "$cmd"; then
+    why="could not read what $host can run (its host.json)"
+  elif [ -z "$RUN" ]; then
+    if [ "$REUSED" != '[]' ]; then
+      rc=0; out=$(ledgered_suite "$sha" "$cmd") || rc=$?
+      with_left_out <<<"$out"; return "$rc"
+    fi
+    jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" \
+      '{where: $h, ran: false, commit: $s, command: $c, why: "nothing to run: \($h) lacks a capability every check needs"}' | with_left_out
+    return 16
   else
+    cmd=$RUN
     started=$(date +%s)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" || rc=$?
@@ -220,7 +254,7 @@ cmd_run() {
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
       summary: $sum, log: $l, seconds: $secs} + $e
-      + (if $reused == [] then {} else {ledger_reused: $reused} end)'
+      + (if $reused == [] then {} else {ledger_reused: $reused} end)' | with_left_out
   [ "$passed" = true ] || return 7
 }
 
@@ -290,7 +324,14 @@ cmd_preflight() {
     why="no suite host is set"
   elif ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
+  elif ! leave_out_unmet "$host" "$cmd"; then
+    why="could not read what $host can run (its host.json)"
+  elif [ -z "$RUN" ]; then
+    jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" \
+      '{where: $h, ok: null, commit: $s, command: $c, why: "nothing to start: \($h) lacks a capability every check needs"}' | with_left_out
+    return 16
   else
+    cmd=$RUN
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     remote_suite "$host" "$DIR" "$sha" "$(preflight_command "$cmd" "$secs")" "$log" "$setup" "$setup_secs" || rc=$?
     case "$rc" in

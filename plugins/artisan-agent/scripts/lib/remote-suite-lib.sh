@@ -70,6 +70,9 @@ suite_clone_script() {
   printf '%s\n' "$cmd"
 }
 
+# shellcheck source=capabilities-lib.sh
+. "${BASH_SOURCE[0]%/*}/capabilities-lib.sh"
+
 # suite_host_file: this machine's host.json.
 suite_host_file() { printf '%s\n' "${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json"; }
 
@@ -93,6 +96,26 @@ suite_host_is_local() {
     [ "$n" = "$host" ] && return 0
   done
   jq -e --arg h "$host" 'any(.own_names[]?; . == $h)' "$(suite_host_file)" >/dev/null 2>&1
+}
+
+# suite_host_capabilities HOST: what HOST can run (#575), as a JSON array:
+# this machine's own when it is HOST, else HOST's OS and its own host.json,
+# read over ssh. Non-zero when they can't be read.
+suite_host_capabilities() {
+  local out="" os="" declared=""
+  if suite_host_is_local "$1"; then
+    out=$("$SCRIPT_DIR/merge-gate.sh" show) || return 1
+    jq -c .capabilities <<<"$out"; return
+  fi
+  out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$1" \
+    'uname -s; f="${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json"; if [ -f "$f" ]; then cat "$f"; else echo "{}"; fi' 2>/dev/null) || return 1
+  case ${out%%$'\n'*} in
+    Darwin) os=macos ;;
+    MINGW* | MSYS* | CYGWIN*) os=windows ;;
+    *) os=linux ;;
+  esac
+  declared=$(tail -n +2 <<<"$out" | jq -ce '.capabilities // []') || return 1
+  capabilities_of "$os" "$declared"
 }
 
 # local_suite DIR SHA CMD LOG [SETUP [SECS]]: remote_suite's clone-run-remove,

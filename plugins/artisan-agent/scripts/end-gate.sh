@@ -1236,7 +1236,7 @@ cmd_urgent_finish() {
   fi
   mkdir -p "$RUN_DIR/merges"
   log="$RUN_DIR/merges/urgent-$U.suite.log"
-  if ! (cd "$wt" && priority_run sh -c "$suite") >"$log" 2>&1; then
+  if ! "$SCRIPT_DIR/merge-gate.sh" local --dir "$wt" --command "$suite" --log "$log" >/dev/null; then
     git -C "$wt" reset -q --hard "$pre"
     apply '.decisions += [{id: ((.decisions | length) + 1), kind: "exception", ticket: $t,
         question: "Merging main into the integration branch after urgent #\($t) shipped made the suite fail (merges/urgent-\($t).suite.log); the merge was undone. Fix the integration branch, or take it yourself?",

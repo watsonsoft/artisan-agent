@@ -1531,3 +1531,30 @@ test_mg_rate_limit_hit_while_polling_waits_then_parks_with_the_rate_limited_kind
   assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
   assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
 }
+
+# The local gate leaves out a check this machine lacks a capability for, and
+# names it (#575).
+local_needs_gate() { # runs the local gate on the joined suite of $@
+  mkdir -p needs home
+  { printf '## Checks\n\n'; printf -- '- %s\n' "$@"; } >needs/CODING_STANDARDS.md
+  local suite=
+  suite=$("$PLUGIN_ROOT/scripts/checks.sh" suite --dir needs)
+  RC=0
+  OUT=$(ARTISAN_HOME="$PWD/home" ARTISAN_HOST_OS=linux "$PLUGIN_ROOT/scripts/merge-gate.sh" local --dir needs --command "$suite" --log gate.log) || RC=$?
+}
+
+test_mg_local_leaves_out_a_check_this_machine_cannot_run_and_names_it() {
+  local_needs_gate '`echo unit ran`: x' '`echo ksp ran; false`: x (needs: ksp)' '`echo linux ran`: x (needs: linux)'
+  assert_eq 0 "$RC" "$OUT $(cat gate.log)"
+  assert_eq "left out echo ksp ran; false (needs: ksp; this machine lacks ksp)
+unit ran
+linux ran" "$(cat gate.log)"
+  assert_eq '["echo ksp ran; false"] ["ksp"]' "$(jq -r '"\([.left_out[].command] | tojson) \(.left_out[0].missing | tojson)"' <<<"$OUT")"
+}
+
+test_mg_local_with_every_check_left_out_passes_and_says_nothing_ran() {
+  local_needs_gate '`false`: x (needs: ci)'
+  assert_eq 0 "$RC" "$OUT"
+  assert_contains "$(cat gate.log)" "left out false (needs: ci; this machine lacks ci)"
+  assert_contains "$(cat gate.log)" "nothing run"
+}
