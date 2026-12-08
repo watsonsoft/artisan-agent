@@ -271,8 +271,21 @@ test_launch_stops_with_its_own_exit_when_the_runs_base_is_not_in_main() {
 
 # #438: the worker's brief names the machine it runs on, and on the suite host
 # says there is no ssh hop for the full suite.
+suite_host_is() { # name: this machine's suite_host
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  jq --arg h "$1" '.suite_host = $h' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+test_the_worker_brief_with_no_suite_host_names_none() {
+  setup_wave
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  if grep -qiE 'suite host is|home-wsl' "$RUN_DIR/prompts/1.1.md"; then fail "the brief names a suite host with none set"; fi
+}
+
 test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
   setup_wave
+  suite_host_is home-wsl
   ARTISAN_SUITE_HOST_NAMES=home-wsl start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
@@ -282,6 +295,7 @@ test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
 
 test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
   setup_wave
+  suite_host_is home-wsl
   ARTISAN_SUITE_HOST_NAMES=not-it start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
@@ -1305,8 +1319,21 @@ with_recorded_suite_and_fake_ssh() { # ssh-mode: up|down
   PATH="$TEST_TMPDIR/bin:$PATH"
 }
 
+test_launch_with_no_suite_host_skips_the_preflight() {
+  setup_wave
+  with_recorded_suite_and_fake_ssh up
+  printf '#!/bin/sh\ntouch "%s"\nexit 255\n' "$TEST_TMPDIR/ssh-called" >"$TEST_TMPDIR/bin/ssh"
+  touch "$PROJECT/BROKEN"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "a suite that would fail a preflight"
+  start_and_launch
+  assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"
+  [ ! -e "$TEST_TMPDIR/ssh-called" ] || fail "launch reached a host with none set"
+}
+
 test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   setup_wave
+  suite_host_is home-wsl
   with_recorded_suite_and_fake_ssh up
   touch "$PROJECT/BROKEN"
   git_quiet -C "$PROJECT" add -A
@@ -1333,7 +1360,19 @@ test_launch_preflight_prints_the_gh_version() {
 
 test_launch_goes_ahead_when_the_suite_host_does_not_answer() {
   setup_wave
+  suite_host_is home-wsl
   with_recorded_suite_and_fake_ssh down
   start_and_launch
   assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"
+}
+
+# #543: with no suite host, the full suite's CI run is a push the brief allows,
+# said without contradicting "the only push".
+test_the_worker_brief_with_no_suite_host_and_a_gate_workflow_allows_the_ci_run() {
+  setup_wave
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/1, pushing it through worker-ci.sh, so that push is allowed."
 }

@@ -66,7 +66,7 @@ op_find_run() {
 }
 
 # attempt run-id: the run's attempt, from the REST API. `gh run view --json
-# attempt` is not a field before gh 2.47, so on the home PC's gh 2.46 it
+# attempt` is not a field before gh 2.47, so on gh 2.46 it
 # failed and the gate waited out its deadline on every red run (#437).
 ga_attempt() {
   local a=""

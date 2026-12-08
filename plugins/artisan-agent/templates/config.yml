@@ -202,9 +202,9 @@ merge_gate:
 # start_wait_minutes (#386, #461): how long a gate run may wait for a runner
 # to start it. With no runner started by then, or when the push or dispatch
 # fails, the gate gets no CI verdict and parks the run (reason ci), naming the
-# commit; it never runs the suite here in CI's place. fallback_host is the
-# home PC that worker-suite.sh runs a worker's full suite on (home-wsl; ""
-# for none: a bare empty value means the default).
+# commit; it never runs the suite here in CI's place. Where a worker's full
+# suite runs is a machine setting, not a project one: suite_host in host.json
+# (machine-setup.sh suite-host, #543).
 # poll_seconds (#460): the merge gate's wait between reads of the CI run, 60
 # by default; it grows by half each poll up to four times that while the run
 # goes on. The gate read CI every 20 seconds until the run of
@@ -221,7 +221,6 @@ ci_gate:
   timeout_minutes: 30
   worker_inputs: {}
   runner_wait_minutes: [15, 30]
-  fallback_host: home-wsl
   start_wait_minutes: 10
   poll_seconds: 60
   rate_limit_threshold: 300

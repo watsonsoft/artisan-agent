@@ -680,3 +680,20 @@ test_capabilities_writes_the_host_json_it_reads_when_artisan_home_is_set() {
   ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities docker >/dev/null
   assert_eq '["docker"]' "$(ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities | jq -c .declared)"
 }
+
+# #543: the suite host is a machine setting with no default.
+test_suite_host_is_unset_until_recorded_and_none_clears_it() {
+  local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  assert_eq '{"suite_host":null}' "$("$s" suite-host)"
+  "$s" suite-host build-box >/dev/null
+  assert_eq '{"suite_host":"build-box"}' "$("$s" suite-host)"
+  assert_eq local "$(jq -r .merge_gate "$f")" "other keys are kept"
+  "$s" suite-host none >/dev/null
+  assert_eq '{"suite_host":null}' "$("$s" suite-host)"
+}
+
+test_suite_host_goes_where_the_pipeline_reads_it_with_artisan_home_set() {
+  export ARTISAN_HOME="$TEST_TMPDIR/ahome"
+  "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host build-box >/dev/null
+  assert_eq build-box "$(jq -r .suite_host "$ARTISAN_HOME/host.json")"
+}
