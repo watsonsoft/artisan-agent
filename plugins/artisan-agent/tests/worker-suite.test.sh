@@ -172,7 +172,7 @@ test_ws_order_with_no_suite_host_and_no_gate_workflow_nothing_runs() {
 
 test_ws_the_default_branch_is_never_pushed_for_a_ci_run() {
   setup_project; fake_ssh; gate_workflow
-  git -C "$P" merge -q agent/1
+  git -C "$P" add -A && git -C "$P" commit -q -m "gate workflow"
   RC=0; OUT=$(cd "$P" && "$WS" run --repo local/sample --log "$TEST_TMPDIR/suite.log" 2>/dev/null) || RC=$?
   assert_eq 17 "$RC" "$OUT"
   assert_contains "$(jq -r .why <<<"$OUT")" "default branch"
