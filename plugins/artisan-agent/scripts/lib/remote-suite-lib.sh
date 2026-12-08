@@ -12,9 +12,10 @@
 #       rerun rewrites it. Needs jq and SCRIPT_DIR (for config.sh).
 #   suite_host_is_local HOST
 #       This machine is HOST (#438): its short hostname or full hostname is
-#       HOST, or HOST is one of the space-separated names in
-#       ARTISAN_SUITE_HOST_NAMES (the machine setting for a host whose name
-#       isn't its hostname: an ssh alias the other machines use for it).
+#       HOST, or HOST is one of this machine's own names: own_names in its
+#       host.json (#570; machine-setup.sh suite-host --own-names), for a name
+#       that isn't its hostname, such as the ssh alias the other machines use
+#       for it, or one of the space-separated names in ARTISAN_SUITE_HOST_NAMES.
 #   remote_host_up HOST
 #       HOST answers ssh within 10 seconds, or is this machine (no ssh then).
 #       Fails for an empty HOST.
@@ -69,8 +70,12 @@ suite_clone_script() {
   printf '%s\n' "$cmd"
 }
 
+# suite_host_file: this machine's host.json.
+suite_host_file() { printf '%s\n' "${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json"; }
+
 suite_host_setting() {
-  local f="${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json" h=""
+  local f="" h=""
+  f=$(suite_host_file)
   if [ -f "$f" ]; then
     if ! h=$(jq -r 'if has("suite_host") then "=" + (.suite_host // "") else "" end' "$f" 2>/dev/null); then
       echo "suite host: $f is not readable JSON" >&2; h=""
@@ -87,7 +92,7 @@ suite_host_is_local() {
   for n in $(hostname -s 2>/dev/null) $(hostname 2>/dev/null) ${ARTISAN_SUITE_HOST_NAMES:-}; do
     [ "$n" = "$host" ] && return 0
   done
-  return 1
+  jq -e --arg h "$host" 'any(.own_names[]?; . == $h)' "$(suite_host_file)" >/dev/null 2>&1
 }
 
 # local_suite DIR SHA CMD LOG [SETUP [SECS]]: remote_suite's clone-run-remove,

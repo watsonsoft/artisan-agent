@@ -315,6 +315,30 @@ test_ws_a_different_host_still_goes_over_the_remote_transport() {
   assert_contains "$(head -1 "$FAKE_SSH_LOG")" "home-wsl true"
 }
 
+# #570: the machine's own names, recorded in host.json at machine setup, make it
+# the suite host without the environment variable.
+own_names() { # json array: host.json's own_names
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  jq --argjson n "$1" '.own_names = $n' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+test_ws_a_suite_host_among_host_jsons_own_names_runs_locally_with_no_ssh() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP ARTISAN_SUITE_HOST_NAMES
+  suite_host_setting home-wsl; own_names '["pc","home-wsl"]'
+  ws_default
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+  [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called: $(cat "$FAKE_SSH_LOG")"
+}
+
+test_ws_a_suite_host_not_among_the_own_names_is_reached_with_plain_ssh() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1; unset ARTISAN_SUITE_HOST_NAMES
+  suite_host_setting build-box; own_names '["home-wsl","build-box-2"]'
+  ws_default
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "build-box true"
+}
+
 test_ws_preflight_on_the_suite_host_runs_locally() {
   setup_project; fake_ssh; unset FAKE_SSH_UP
   export ARTISAN_SUITE_HOST_NAMES=home-wsl
