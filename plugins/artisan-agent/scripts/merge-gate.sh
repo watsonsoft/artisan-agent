@@ -122,7 +122,8 @@
 #       A failed start's why carries the provider's error text. A start that
 #       timed out (exit 76) left a run going: the gate looks for it for up to
 #       ARTISAN_CI_LATE_RUN_SECONDS (default 90) and cancels it, or names it to
-#       cancel by hand; the base check's and a new full run's start too (#591).
+#       cancel by hand; the base check's and a new full run's start too, whose
+#       why goes in base.unjudged and rerun.why (#591).
 #       A red record (exit 7) also holds failing_tests: what failed-tests
 #       read from the run's failed jobs (#176).
 #       --base (#195) is the integration tip before the merge (a merge
@@ -505,8 +506,10 @@ try_skip() {
 # minutes for nobody, so it is cancelled once listed (cancel_late, #591).
 START_ID= START_ERR= START_RUN='{}' START_LATE=
 gate_start() {
-  local rc=0 errf=""
+  local rc=0 errf="" before=""
   START_ERR= START_RUN='{}' START_LATE=
+  # An earlier run of this commit must not pass for the one started here.
+  before=$(find_run_on "$1" "$2" | jq -r '.id // empty')
   errf=$(mktemp)
   START_ID=$(ci start "$1" 2>"$errf") || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -514,25 +517,24 @@ gate_start() {
     [ -n "$START_ERR" ] || START_ERR="the provider's start gave no error text (exit $rc)"
   fi
   rm -f "$errf"
-  [ "$rc" -ne 76 ] || cancel_late "$@"
+  [ "$rc" -ne 76 ] || cancel_late "$@" "$before"
   return "$rc"
 }
 
-# cancel_late branch sha deadline: look for the unfinished run of sha on branch
-# for up to ARTISAN_CI_LATE_RUN_SECONDS (default 90, never past a deadline
+# cancel_late branch sha deadline before: look for a run of sha on branch other
+# than before (the newest listed ahead of the start) for up to ARTISAN_CI_LATE_RUN_SECONDS (default 90, never past a deadline
 # other than 0) and cancel it. Sets START_RUN, the run found, and START_LATE,
 # what happened, naming what the Artisan must cancel by hand when the gate
 # could not.
 cancel_late() {
-  local branch="$1" sha="$2" deadline="$3" secs=${ARTISAN_CI_LATE_RUN_SECONDS:-90} end=0 run="" id=""
+  local branch="$1" sha="$2" deadline="$3" before="$4" secs=${ARTISAN_CI_LATE_RUN_SECONDS:-90} end=0 run="" id=""
   end=$(($(date +%s) + secs))
   if [ "$deadline" -gt 0 ] && [ "$deadline" -lt "$end" ]; then end=$deadline; fi
   while :; do
-    # A completed run is an earlier one of this commit, or has nothing to stop.
     run=$(find_run_on "$branch" "$sha")
-    if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" != completed ]; then break; fi
+    if [ -n "$run" ] && [ "$(jq -r .id <<<"$run")" != "$before" ]; then break; fi
     if [ "$(date +%s)" -ge "$end" ]; then
-      START_LATE="no unfinished run was listed to cancel: cancel by hand the run of $CI_WF on $branch for $sha if one appears"
+      START_LATE="no new run was listed to cancel: cancel by hand the run of $CI_WF on $branch for $sha if one appears"
       printf 'merge-gate.sh: %s\n' "$START_LATE" >&2
       return 0
     fi
@@ -540,7 +542,9 @@ cancel_late() {
   done
   START_RUN=$run
   id=$(jq -r .id <<<"$run")
-  if ci cancel "$id" >/dev/null 2>&1; then
+  if [ "$(jq -r .status <<<"$run")" = completed ]; then
+    START_LATE="run $id had already finished"
+  elif ci cancel "$id" >/dev/null 2>&1; then
     START_LATE="cancelled run $id"
   else
     START_LATE="could not cancel run $id ($(jq -r .url <<<"$run")): cancel it by hand"
@@ -934,7 +938,7 @@ base_runner_retry() {
 # passed.
 base_check() {
   local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" bid="" btests='null' bbranch="$CI_BRANCH-base"
-  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false rid="$1" newid=""
+  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged="" rid="$1" newid="" rwhy=""
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
@@ -945,11 +949,15 @@ base_check() {
     if rerun_work "$id" "$CI_BRANCH" "$att0"; then
       rid=$RERUN_ID att0=$RERUN_AFTER
       [ "$rid" = "$id" ] || newid=$rid
-    else rdone=1; fi
+    else
+      rdone=1
+      [ -z "$START_LATE" ] || rwhy=$RERUN_WHY
+    fi
   fi
   if [ "$bdone" -ne 0 ]; then :
   elif ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_BASE" "$bbranch" >/dev/null 2>&1; then bdone=1
-  elif ! gate_start "$bbranch" "$CI_BASE" 0 || [ -z "$START_ID" ]; then bdone=1
+  elif ! gate_start "$bbranch" "$CI_BASE" 0 || [ -z "$START_ID" ]; then
+    bdone=1 bunjudged="its run did not start: $START_ERR${START_LATE:+; $START_LATE}"
   else bid=$START_ID
   fi
   end=$(($(date +%s) + window))
@@ -980,7 +988,7 @@ base_check() {
     base_runner_retry "$brun" "$window" "$bbranch"
     case "$BASE_RUNNER" in
       rerun) brun=$BASE_RUNNER_VIEW bconc=$(jq -r '.conclusion // ""' <<<"$brun") ;;
-      unjudged) bconc="" bunjudged=true ;;
+      unjudged) bconc="" bunjudged="no runner: its jobs were not acquired by Runner, even on a rerun" ;;
     esac
   fi
   delete_branch
@@ -994,7 +1002,7 @@ base_check() {
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
-      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --argjson bu "$bunjudged" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
+      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --arg bu "$bunjudged" --arg rw "$rwhy" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
     (.failing_tests.tests // []) as $mine | ($bt.tests // []) as $theirs
     | ($bc == "failure" or $bc == "timed_out") as $bred
     | [$mine[] | . as $x | select(any($theirs[]; .job == $x.job and .name == $x.name) | not)] as $new
@@ -1005,11 +1013,12 @@ base_check() {
        else "unchecked" end) as $v
     | . + {base_check: {verdict: $v,
             rerun: ({attempt: (if $rc == "" then null else $ra end), conclusion: (if $rc == "" then null else $rc end)}
-              + (if $rerunid == "" then {} else {run_id: ($rerunid | tonumber? // $rerunid)} end)),
+              + (if $rerunid == "" then {} else {run_id: ($rerunid | tonumber? // $rerunid)} end)
+              + (if $rw == "" then {} else {why: $rw} end)),
             base: ({sha: $bsha, branch: $bb, run_id: ($b.id // null), url: ($b.url // null),
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
                    + $bs
-                   + (if $bu then {unjudged: "no runner: its jobs were not acquired by Runner, even on a rerun"} else {} end))}}
+                   + (if $bu == "" then {} else {unjudged: $bu} end))}}
     | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
       elif $v == "new" and $bred and $theirs != [] then
         .failing_tests = {tests: $new, total: ($new | length), truncated: false, also_on_base: (($mine | length) - ($new | length))}
