@@ -51,7 +51,7 @@ OLD_VALUES = {"always": [], "mac": ["macos"], "never": ["ci"]}
 NEEDS = re.compile(r"\s*\(needs:\s*([^)]*?)\s*\)\s*$")
 NON_HERMETIC = re.compile(r"\s*\(non-hermetic\)\s*$")
 SCHEDULED = re.compile(r"\s*\(scheduled\)\s*$")
-UNPROVEN = re.compile(r"^unproven\b[\s,:;]*(?:because:)?\s*(.*)$")
+UNPROVEN = re.compile(r"^unproven\b[\s,:;]*(?:because:)?\s*(.*)$", re.IGNORECASE)
 WAIVER = re.compile(r"^[-*]\s+(?:`([^`]+)`|([^`:]+?))\s*:\s*(\S.*)$")
 CAPABILITY = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
@@ -160,15 +160,15 @@ def read(path):
     if body is None:
         out["reason"] = "%s has no ## Checks section" % os.path.basename(path)
         return out
-    seen = set()
+    seen = set()  # (scheduled, command): a command may be recorded both ways
     for line in bullets(body):
         check, scheduled = parse_check(line)
-        if check and check["command"].strip() and check["command"] not in seen:
-            seen.add(check["command"])
+        if check and check["command"].strip() and (scheduled, check["command"]) not in seen:
+            seen.add((scheduled, check["command"]))
             check["waiver"] = reasons.get(check["command"])
             out["scheduled" if scheduled else "checks"].append(check)
             if check["unproven"] is not None and check["waiver"] is None:
-                out["unwaived"].append(check["command"])
+                out["unwaived"] += [] if check["command"] in out["unwaived"] else [check["command"]]
     if out["checks"]:
         out["recorded"] = True
     elif out["scheduled"]:
@@ -183,7 +183,7 @@ def runs(script, command):
     other words, never inside a longer word or a comment."""
     want = r"(?<![^\s;&|(])" + re.escape(" ".join(command.split())) + r"(?![^\s;&|)])"
     lines = script.replace("\\\n", " ").split("\n")
-    return any(re.search(want, " ".join(l.split())) for l in lines if not l.strip().startswith("#"))
+    return any(re.search(want, " ".join(re.sub(r"(?<!\S)#.*", "", l).split())) for l in lines)
 
 
 def unrecorded(path, jobs):

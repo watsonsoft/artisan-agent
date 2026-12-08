@@ -500,3 +500,28 @@ shared" "$out"
   assert_eq 1 "$rc"
   assert_contains "$out" "missing.yml"
 }
+
+test_c_a_scheduled_line_never_hides_the_gate_line_and_unproven_reads_in_any_case() {
+  standards <<'MD'
+## Checks
+
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled)
+- `./audit.sh`: Unproven, because: no feed to break
+MD
+  local json=
+  json=$("$CHECKS" json --dir "$TEST_TMPDIR/m")
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c '[.checks[].command]')"
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c '[.scheduled[].command]')"
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c .unwaived)"
+}
+
+test_c_a_command_in_a_trailing_comment_is_not_run() {
+  standards <<'MD'
+## Checks
+
+- `npm test`: proven to fail on 2026-12-01, breaking: x
+MD
+  local d="$TEST_TMPDIR/m"
+  printf 'jobs:\n  build:\n    steps:\n      - run: |\n          make build # npm test later\n' >"$d/ci.yml"
+  assert_eq build "$("$CHECKS" unrecorded-jobs --dir "$d" --workflow ci.yml)"
+}

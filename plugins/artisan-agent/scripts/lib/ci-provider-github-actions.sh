@@ -401,14 +401,7 @@ YAML
   printf '%s\n' "$rel"
 }
 
-# checklist [dir]: the CI checklist (#196, references/ci.md). Read-only: reads
-# the repo's workflows, test configs, .artisan-agent/config.yml and
-# CODING_STANDARDS.md `## Checks`, and prints one markdown table, an item per
-# row marked present, missing or n/a, with a one-line how-to and a link. The
-# detection is a heuristic over text: it says what the files show, and the
-# Artisan decides. A subshell, so its variables stay its own. Exit 2 when dir
-# is no directory.
-# W is a path in DIR, or a file name in .github/workflows.
+# gate-jobs DIR W (scripts/ci-provider.sh): W is a path in DIR, or a file name in .github/workflows.
 op_gate_jobs() {
   local f="$1/.github/workflows/$2"
   [ -f "$f" ] || f="$1/$2"
@@ -416,6 +409,13 @@ op_gate_jobs() {
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-gate-jobs.py" "$f"
 }
 
+# checklist [dir]: the CI checklist (#196, references/ci.md). Read-only: reads
+# the repo's workflows, test configs, .artisan-agent/config.yml and
+# CODING_STANDARDS.md `## Checks`, and prints one markdown table, an item per
+# row marked present, missing or n/a, with a one-line how-to and a link. The
+# detection is a heuristic over text: it says what the files show, and the
+# Artisan decides. A subshell, so its variables stay its own. Exit 2 when dir
+# is no directory.
 op_checklist() (
 set +e +o pipefail
 
