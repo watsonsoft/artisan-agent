@@ -482,3 +482,23 @@ test_ws_a_failed_ledgered_check_makes_the_suite_red_without_a_rerun() {
   assert_eq 7 "$RC" "$OUT"
   assert_eq "ledger false" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
 }
+
+test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo lint >>%s/lint-ran`: proven to fail on 2026-11-22, breaking: y\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "checks.sh run --worker failed"
+  # the suite's own entry is gone (as when it needs what this machine lacks)
+  for f in "$TEST_TMPDIR"/run/ledger/*.json; do jq -e '.command == "./suite.sh"' "$f" >/dev/null && rm "$f"; done
+  rm -f "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the missing check did not run"
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/lint-ran" | tr -d ' ')" "the ledgered check ran a second time"
+  assert_eq "./suite.sh" "$(jq -r .command <<<"$OUT")"
+  assert_eq 1 "$(jq '.ledger_reused | length' <<<"$OUT")"
+  [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "no entry for the check run on the host"
+  assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command ./suite.sh | jq length)" "the host's run is ledgered under its own command"
+}

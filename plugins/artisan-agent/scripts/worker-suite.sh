@@ -49,6 +49,9 @@
 #       it), nothing runs again and the record is
 #                    {where: "ledger", ran: true, commit, command, passed,
 #                     counts: {passed: null, failed: null}, summary, ledger: [entries]}
+#       When only some are, CMD becomes the missing checks joined with &&,
+#       and the record adds ledger_reused: the entries it did not run again
+#       (passed is false when one of them failed).
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -174,7 +177,10 @@ cmd_run() {
     default_suite=1
   fi
   if [ "$default_suite" = 1 ] && [ -n "${ARTISAN_RUN_DIR:-}" ]; then
-    ledgered_suite "$sha" "$cmd" && return 0 || { rc=$?; [ "$rc" = 1 ] || return "$rc"; rc=0; }
+    ledger_lookup "$sha"
+    if [ "$REUSED" != '[]' ] && [ "$MISSING" = '[]' ]; then ledgered_suite "$sha" "$cmd"; return; fi
+    # run only what the ledger lacks, so no check runs twice
+    [ "$REUSED" = '[]' ] || cmd=$(jq -r 'join(" && ")' <<<"$MISSING")
   fi
   [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
   if [ -z "$host" ]; then ci_suite "$sha" "$cmd" ${ci_args[@]+"${ci_args[@]}"}; return; fi
@@ -198,43 +204,53 @@ cmd_run() {
     not_run "$sha" "$cmd" "$why" "$reason" "${reason:+$log}"; return
   fi
 
-  [ "$rc" -eq 0 ] || passed=false
+  [ "$rc" -eq 0 ] && jq -e 'all(.passed)' <<<"$REUSED" >/dev/null || passed=false
   np=$(last_count passed "$log"); nf=$(last_count failed "$log")
   summary=$(grep -E '[0-9]+ (passed|failed)' "$log" | tail -1 || true)
   echo "worker-suite.sh: full suite on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
   entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
     --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
     || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
-  jq -nc --argjson e "$entry" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
+  jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
     --argjson secs "$(( $(date +%s) - started ))" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
-      summary: $sum, log: $l, seconds: $secs} + $e'
+      summary: $sum, log: $l, seconds: $secs} + $e
+      + (if $reused == [] then {} else {ledger_reused: $reused} end)'
   [ "$passed" = true ] || return 7
 }
 
-# ledgered_suite commit command: when every recorded check the suite joins
-# has a ledger entry offered for reuse for commit's tree, prints the record
-# from those entries (exit 0 green, 7 red); else prints nothing, exit 1.
-ledgered_suite() {
-  local tree="" c="" e="" entries='[]' passed=""
+# ledger_lookup commit: which recorded checks already have a ledger entry
+# offered for reuse for commit's tree. Sets REUSED (a JSON array of the
+# newest entry for each) and MISSING (a JSON array of the commands without).
+REUSED='[]' MISSING='[]'
+ledger_lookup() {
+  local tree="" c="" e=""
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
     e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
       | jq -c 'sort_by(.written_at) | last // empty') || e=
-    [ -n "$e" ] || return 1
-    entries=$(jq -c --argjson e "$e" '. + [$e]' <<<"$entries")
+    if [ -n "$e" ]; then REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
+    else MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING"); fi
   done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
-  [ "$entries" != '[]' ] || return 1
-  passed=$(jq -r 'all(.passed)' <<<"$entries")
+}
+
+# entry_paths entries: the entries' own files (each sits beside its log).
+entry_paths() { jq -c '[.[] | (.log | sub("\\.log$"; ".json"))]' <<<"$1"; }
+
+# ledgered_suite commit command: the record when every recorded check is in
+# REUSED (exit 0 green, 7 red).
+ledgered_suite() {
+  local passed=""
+  passed=$(jq -r 'all(.passed)' <<<"$REUSED")
   echo "worker-suite.sh: every recorded check is in the ledger for this tree; not run again" >&2
-  jq -nc --arg s "$1" --arg c "$2" --argjson es "$entries" --argjson p "$passed" \
+  jq -nc --arg s "$1" --arg c "$2" --argjson es "$REUSED" --argjson paths "$(entry_paths "$REUSED")" --argjson p "$passed" \
     '{where: "ledger", ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: null, failed: null},
       summary: ([$es[] | "\(.command): \(if .passed then "passed" else "failed (exit \(.exit_code))" end)"] | join("; ")),
-      ledger: [$es[] | (.log | sub("\\.log$"; ".json"))]}'
+      ledger: $paths}'
   [ "$passed" = true ] || return 7
 }
 
