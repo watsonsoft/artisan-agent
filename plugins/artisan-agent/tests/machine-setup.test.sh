@@ -719,3 +719,17 @@ test_suite_host_refuses_own_names_with_no_name_and_unknown_options() {
   assert_status 2 "$s" suite-host --bogus
   assert_eq '{"suite_host":null,"own_names":[]}' "$("$s" suite-host)" "nothing was written"
 }
+
+test_suite_host_takes_own_names_literally_never_as_a_file_glob() {
+  local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh"
+  mkdir "$TEST_TMPDIR/glob" && touch "$TEST_TMPDIR/glob/a-file"
+  (cd "$TEST_TMPDIR/glob" && "$s" suite-host --own-names '*' >/dev/null)
+  assert_eq '["*"]' "$("$s" suite-host | jq -c .own_names)"
+}
+
+test_suite_host_fails_when_host_json_cannot_be_rewritten() {
+  local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  mkdir -p "$(dirname "$f")"; echo 'not json' >"$f"
+  assert_status 1 "$s" suite-host --own-names rig
+  assert_eq 'not json' "$(cat "$f")"
+}

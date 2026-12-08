@@ -191,11 +191,11 @@ cmd_merge_batch() {
 }
 
 cmd_suite_host() {
-  local f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp= want= names=null name=
+  local f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp= want= names=null
   local usage="usage: machine-setup.sh suite-host [NAME|none] [--own-names NAME...|none]"
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
   if [ $# -gt 0 ] && [ "$1" != --own-names ]; then
-    case "$1" in ''|-*) echo "$usage" >&2; return 2 ;; esac
+    case "$1" in -*) echo "$usage" >&2; return 2 ;; esac
     want=$1; shift
   fi
   if [ $# -gt 0 ]; then
@@ -203,11 +203,10 @@ cmd_suite_host() {
     shift
     names='[]'
     if [ "$*" != none ]; then
-      for name in $(printf '%s' "$*" | tr ',' ' '); do
-        case "$name" in -*|none) echo "$usage" >&2; return 2 ;; esac
-        names=$(jq -c --arg n "$name" '. + [$n] | unique' <<<"$names")
-      done
-      [ "$names" != '[]' ] || { echo "$usage" >&2; return 2; }
+      # split in jq, so a name is never expanded as a file glob
+      names=$(jq -nc --arg s "$*" '$s | [splits("[, \t\n]+") | select(. != "")] | unique')
+      jq -e 'length > 0 and all(.[]; . != "none" and (startswith("-") | not))' <<<"$names" >/dev/null \
+        || { echo "$usage" >&2; return 2; }
     fi
   fi
   if [ -z "$want" ] && [ "$names" = null ]; then
@@ -220,7 +219,8 @@ cmd_suite_host() {
   { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } \
     | jq --arg h "$want" --argjson n "$names" '
         (if $h == "" then . else .suite_host = (if $h == "none" then "" else $h end) end)
-        | (if $n == null then . else .own_names = $n end)' >"$tmp" && mv -f "$tmp" "$f"
+        | (if $n == null then . else .own_names = $n end)' >"$tmp" && mv -f "$tmp" "$f" \
+    || { rm -f "$tmp"; echo "not recorded: could not rewrite $f" >&2; return 1; }
   [ -z "$want" ] || echo "suite_host is $want in $f"
   [ "$names" = null ] || echo "own_names is $(jq -r 'if . == [] then "none" else join(" ") end' <<<"$names") in $f"
 }
