@@ -59,8 +59,8 @@
 # Optional capabilities; a provider without one exits 64, and the merge gate
 # takes its safe path (#541): a new full run in place of a failed-only rerun,
 # test names from the log alone, no infrastructure verdict, a run whose jobs
-# were cancelled with none failed read as no verdict, and a fixed poll with no
-# API wait:
+# were cancelled with none failed viewed as cancelled (no verdict), and a fixed
+# poll with no API wait:
 #   rerun-failed ID            rerun only the failed work on the same run
 #   test-report ID             structured test lines, "<job>\t\t<line>"
 #   infra-failure < VIEW       {infrastructure, flaky, failed_steps}
@@ -122,6 +122,17 @@ case "$op" in *[!a-z-]*) fn= ;; esac
 if [ -z "$fn" ] || ! declare -F "$fn" >/dev/null; then
   echo "ci-provider.sh: $PROVIDER does not support \"$op\"" >&2
   exit 64
+fi
+# With no runner-shortage signals, a "failed" run holding cancelled jobs and no
+# failed one never ran its work and the provider cannot say why: every reader
+# gets it as cancelled, which is no verdict (#541).
+if [ "$op" = view ] && ! declare -F op_runner_shortage >/dev/null; then
+  view=$("$fn" "$@") || exit $?
+  jq -c 'if (.conclusion | IN("failure", "timed_out"))
+        and any(.jobs[]?; .conclusion == "cancelled")
+        and all(.jobs[]?; .conclusion != "failure" and .conclusion != "timed_out")
+      then .conclusion = "cancelled" else . end' <<<"$view"
+  exit
 fi
 set +e
 "$fn" "$@"

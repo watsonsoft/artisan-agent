@@ -502,18 +502,6 @@ try_skip() {
 # for any other reason, or annotations it could not read): judged as before.
 no_runner_jobs() { ci runner-shortage <<<"$1" 2>/dev/null; }
 
-# never_ran run-view: with no runner-shortage signals (the operation exits 64),
-# a run holding cancelled jobs and no failed one never ran its work, whatever
-# it concluded: no verdict (#541).
-NEVER_RAN="jobs were cancelled and none failed, so they never ran and the provider cannot say why"
-never_ran() {
-  local rc=0
-  jq -e '(.jobs // []) | any(.[]; .conclusion == "cancelled")
-      and all(.[]; .conclusion != "failure" and .conclusion != "timed_out")' <<<"$1" >/dev/null 2>&1 || return 1
-  ci runner-shortage <<<"$1" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 64 ]
-}
-
 # rerun_work run-id branch attempt: run the failed work again. Sets RERUN_ID,
 # the run to wait on, and RERUN_AFTER, the attempt its result must be later
 # than. A provider that cannot rerun only the failed work (exit 64) starts a
@@ -759,6 +747,12 @@ cmd_ci() {
   # that attempt is the rerun, so it is not rerun again.
   attempt=$(jq -r '.attempt // 1' <<<"$view")
   case "$attempt" in '' | *[!0-9]*) attempt=1 ;; esac
+  # With no failed-only rerun the rerun was a new run (#541): another run of
+  # this commit stands for the later attempt.
+  if [ "$resume" -eq 1 ] && [ "$(ci capabilities 2>/dev/null | jq -r .rerun_failed)" = false ]; then
+    w=$(ci list-runs 2>/dev/null | jq --arg sha "$CI_SHA" '[.[] | select(.sha == $sha)] | length') || w=""
+    case "$w" in '' | *[!0-9]* | 0) ;; *) attempt=$w ;; esac
+  fi
   [ "$resume" -eq 1 ] && [ "$attempt" -gt 1 ] && [ -n "$CI_BASE" ] || attempt=""
   # Short of runners (#258): no verdict yet; rerun before judging. A resumed
   # gate whose later attempt is still short goes on rerunning, not checking.
@@ -769,14 +763,6 @@ cmd_ci() {
       conclusion=$(jq -r '.conclusion // ""' <<<"$view")
     fi
   fi
-  case "$conclusion" in
-    failure | timed_out)
-      if never_ran "$view"; then
-        delete_branch
-        record "$view" "$CI_WF concluded $conclusion for $CI_SHA, but its $NEVER_RAN"
-        return 19
-      fi ;;
-  esac
   case "$conclusion" in
     success)
       if [ -z "$attempt" ]; then delete_branch; record "$view" ""; return 0; fi
@@ -855,8 +841,7 @@ failed_step_summary() { ci step-summary "$1" 2>/dev/null || echo '{}'; }
 # `window` seconds. Sets BASE_RUNNER: "" the run is judged as it stands (no
 # runner shortage); rerun, with BASE_RUNNER_VIEW the rerun's run, to judge
 # it; unjudged, runners were still missing (or the rerun gave nothing in
-# time), so the base is no verdict. unrun, the same with no runner-shortage
-# signals to rerun on (never_ran).
+# time), so the base is no verdict.
 BASE_RUNNER= BASE_RUNNER_VIEW=
 base_runner_retry() {
   local brun="$1" window="$2" bbranch="$3" bid="" view="" rr="" att=1 end=0 wait="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL}
@@ -865,7 +850,6 @@ base_runner_retry() {
   [ -n "$bid" ] || return 0
   view=$(run_view_json "$bid") || return 0
   jq -e '(.conclusion // "") | IN("failure", "timed_out", "cancelled")' <<<"$view" >/dev/null 2>&1 || return 0
-  if never_ran "$view"; then BASE_RUNNER=unrun; return 0; fi
   no_runner_jobs "$view" >/dev/null || return 0
   BASE_RUNNER=unjudged
   for wait in $CI_RUNNER_WAITS; do sleep $((wait * 60)); break; done
@@ -893,7 +877,7 @@ base_runner_retry() {
 # passed.
 base_check() {
   local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" bid="" btests='null' bbranch="$CI_BRANCH-base"
-  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged="" rid="$1" newid=""
+  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false rid="$1" newid=""
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
@@ -938,8 +922,7 @@ base_check() {
     base_runner_retry "$brun" "$window" "$bbranch"
     case "$BASE_RUNNER" in
       rerun) brun=$BASE_RUNNER_VIEW bconc=$(jq -r '.conclusion // ""' <<<"$brun") ;;
-      unjudged) bconc="" bunjudged="no runner: its jobs were not acquired by Runner, even on a rerun" ;;
-      unrun) bconc="" bunjudged="its $NEVER_RAN" ;;
+      unjudged) bconc="" bunjudged=true ;;
     esac
   fi
   delete_branch
@@ -953,7 +936,7 @@ base_check() {
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
-      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --arg bu "$bunjudged" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
+      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --argjson bu "$bunjudged" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
     (.failing_tests.tests // []) as $mine | ($bt.tests // []) as $theirs
     | ($bc == "failure" or $bc == "timed_out") as $bred
     | [$mine[] | . as $x | select(any($theirs[]; .job == $x.job and .name == $x.name) | not)] as $new
@@ -968,7 +951,7 @@ base_check() {
             base: ({sha: $bsha, branch: $bb, run_id: ($b.id // null), url: ($b.url // null),
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
                    + $bs
-                   + (if $bu == "" then {} else {unjudged: $bu} end))}}
+                   + (if $bu then {unjudged: "no runner: its jobs were not acquired by Runner, even on a rerun"} else {} end))}}
     | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
       elif $v == "new" and $bred and $theirs != [] then
         .failing_tests = {tests: $new, total: ($new | length), truncated: false, also_on_base: (($mine | length) - ($new | length))}

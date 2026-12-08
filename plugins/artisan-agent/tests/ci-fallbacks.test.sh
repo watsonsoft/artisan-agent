@@ -86,7 +86,6 @@ test_fb_with_no_failed_only_rerun_a_base_short_of_runners_is_retried_with_a_new_
 test_fb_with_no_test_report_tests_come_from_the_log_and_an_unnamed_failure_is_unchecked() {
   setup_weak
   verified_ticket
-  echo "build step exited 1" >"$TEST_TMPDIR/unnamed"
   printf 'bash 5.2\tRun\t2026-01-01T00:00:00Z build step exited 1\n' >"$FAKE_GH_DIR/ci-log-failed"
   echo check.sh >"$FAKE_GH_DIR/ci-red-if-file"
   merge_1
@@ -114,7 +113,7 @@ test_fb_with_no_runner_signals_a_run_that_never_started_is_no_verdict_though_it_
   merge_1
   assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq "1 returned 0" "$(state_get '"\(.ci_park.ticket) \(.tickets["1"].status) \(.tickets["1"].failures // [] | length)"')"
-  assert_contains "$(state_get '.ci_park.why')" "never ran"
+  assert_contains "$(state_get '.ci_park.why')" "concluded cancelled"
   assert_eq 1 "$(fb_calls 'workflow run')" "no base check"
 }
 
@@ -127,8 +126,8 @@ test_fb_with_no_runner_signals_a_base_that_never_ran_is_unjudged() {
   echo '["macos"]' >"$FAKE_GH_DIR/ci-no-runner"
   echo 3 >"$FAKE_GH_DIR/ci-no-runner-from-run"
   merge_1
-  assert_eq "unchecked null" "$(state_get '.tickets["1"].suite.base_check | "\(.verdict) \(.base.conclusion)"')"
-  assert_contains "$(state_get '.tickets["1"].suite.base_check.base.unjudged')" "never ran"
+  assert_eq "unchecked cancelled" "$(state_get '.tickets["1"].suite.base_check | "\(.verdict) \(.base.conclusion)"')"
+
 }
 
 # The seconds the gate slept between polls of a run that never concludes.
@@ -149,3 +148,34 @@ test_fb_with_no_api_budget_the_gate_polls_at_a_fixed_interval() {
   assert_eq "4 4 4 " "$polls"
 }
 
+
+# fb_start: push HEAD as ci/np-1 and start a run of it on the weak provider.
+fb_cp() { "$SCRIPTS/ci-provider.sh" --provider weak --repo local/sample --workflow ci.yml "$@"; }
+fb_start() {
+  git_quiet -C "$PROJECT" push -f origin HEAD:refs/heads/ci/np-1
+  fb_cp start ci/np-1
+}
+
+# Every reader of a run (the merge gate, a worker's CI run) gets it this way.
+test_fb_with_no_runner_signals_every_reader_sees_a_run_that_never_ran_as_cancelled() {
+  setup_weak
+  echo '["bash 5.2", "macos"]' >"$FAKE_GH_DIR/ci-jobs"
+  echo '["macos"]' >"$FAKE_GH_DIR/ci-no-runner"
+  local id=""
+  id=$(fb_start)
+  assert_eq cancelled "$(fb_cp view "$id" --no-attempt | jq -r .conclusion)"
+  assert_eq failure "$(WEAK_KEEP=runner_signals fb_cp view "$id" | jq -r .conclusion)" "with signals, the gate judges it"
+}
+
+test_fb_with_no_failed_only_rerun_a_resumed_gate_takes_the_second_run_as_its_rerun() {
+  setup_weak
+  fb_log
+  echo check.sh >"$FAKE_GH_DIR/ci-red-if-file"
+  touch "$FAKE_GH_DIR/ci-red-once"
+  fb_start >/dev/null
+  fb_start >/dev/null
+  MG="$SCRIPTS/merge-gate.sh" mg_ci --provider weak --resume --base "$(git -C "$PROJECT" rev-parse HEAD)"
+  assert_eq 0 "$MG_STATUS" "$MG_OUT"
+  assert_eq flaky "$(jq -r .base_check.verdict <<<"$MG_OUT")"
+  assert_eq 2 "$(fb_calls 'workflow run')" "nothing is run again"
+}
