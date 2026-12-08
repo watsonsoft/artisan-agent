@@ -215,3 +215,93 @@ test_contract_an_unknown_operation_fails_as_unsupported() {
   fixture_setup
   assert_status 64 cp_ no-such-operation
 }
+
+# --------------------------------------------------------- setup operations
+# Further fixture hooks:
+#   fixture_repo uses|plain  a fresh checkout dir that uses the provider, or
+#                            one showing no sign of it; prints its path
+#   fixture_starter          a starter folder holding one definition,
+#                            gate.yml; prints its path
+
+contract_files() { (cd "$1" && find . -type f -not -path './.git/*' | sort | xargs cksum 2>/dev/null); }
+
+test_contract_detect_names_the_provider_only_for_a_repo_that_uses_it() {
+  fixture_setup
+  assert_eq "$CONTRACT_PROVIDER" "$(cp_ detect "$(fixture_repo uses)")"
+  local plain=""
+  plain=$(fixture_repo plain)
+  assert_status 1 cp_ detect "$plain"
+}
+
+test_contract_detect_with_no_provider_named_asks_every_adapter() {
+  fixture_setup
+  assert_contains "$("$CP" detect "$(fixture_repo uses)")" "$CONTRACT_PROVIDER"
+  local plain=""
+  plain=$(fixture_repo plain)
+  assert_status 1 "$CP" detect "$plain"
+}
+
+test_contract_install_starter_copies_the_definition_with_its_source_commit() {
+  fixture_setup
+  local d="" out=""
+  d=$(fixture_repo plain)
+  out=$(cp_ install-starter "$d" "$(fixture_starter)" abc1234)
+  [ -f "$d/$out" ] || fail "no installed file at $out"
+  assert_contains "$(cat "$d/$out")" abc1234
+  assert_status 0 cp_ manual-start-check "$d/$out"
+  assert_eq "$CONTRACT_PROVIDER" "$(cp_ detect "$d")"
+}
+
+test_contract_install_starter_never_overwrites() {
+  fixture_setup
+  local d="" s="" out="" before=""
+  d=$(fixture_repo plain)
+  s=$(fixture_starter)
+  out=$(cp_ install-starter "$d" "$s" abc1234)
+  echo mine >"$d/$out"
+  before=$(contract_files "$d")
+  assert_status 1 cp_ install-starter "$d" "$s" def5678
+  assert_eq "$before" "$(contract_files "$d")"
+}
+
+test_contract_install_starter_fails_on_a_folder_with_no_definition() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  mkdir -p "$TEST_TMPDIR/empty-starter"
+  assert_status 1 cp_ install-starter "$d" "$TEST_TMPDIR/empty-starter" abc1234
+}
+
+test_contract_schedule_check_writes_a_timed_definition_that_can_also_be_started() {
+  fixture_setup
+  local d="" out=""
+  d=$(fixture_repo plain)
+  out=$(cp_ schedule-check "$d" dependency-audit '17 5 * * 1' './audit.sh --all "x: y"')
+  assert_contains "$(cat "$d/$out")" '17 5 * * 1'
+  assert_contains "$(cat "$d/$out")" './audit.sh --all "x: y"'
+  assert_status 0 cp_ manual-start-check "$d/$out"
+}
+
+test_contract_schedule_check_never_overwrites_and_refuses_a_bad_name_or_timer() {
+  fixture_setup
+  local d="" before=""
+  d=$(fixture_repo plain)
+  cp_ schedule-check "$d" audit '0 5 * * *' true >/dev/null
+  before=$(contract_files "$d")
+  assert_status 1 cp_ schedule-check "$d" audit '0 6 * * *' false
+  assert_status 2 cp_ schedule-check "$d" '../audit' '0 5 * * *' true
+  assert_status 2 cp_ schedule-check "$d" other 'daily' true
+  assert_status 2 cp_ schedule-check "$d" other '0 5 * * *' $'a\nb'
+  assert_eq "$before" "$(contract_files "$d")"
+}
+
+test_contract_checklist_prints_one_row_per_item_and_changes_nothing() {
+  fixture_setup
+  local d="" before="" out=""
+  d=$(fixture_repo uses)
+  before=$(contract_files "$d")
+  out=$(cp_ checklist "$d")
+  assert_contains "$out" "| Item | Status |"
+  assert_eq 13 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "header, rule and 11 items"
+  assert_eq "$before" "$(contract_files "$d")"
+}

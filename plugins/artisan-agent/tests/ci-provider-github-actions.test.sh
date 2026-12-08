@@ -61,6 +61,24 @@ fixture_workflow() {
   echo "$f"
 }
 
+fixture_repo() {
+  local d="$TEST_TMPDIR/repo-$1-$RANDOM"
+  mkdir -p "$d"
+  git -C "$d" init -q -b main
+  if [ "$1" = uses ]; then
+    mkdir -p "$d/.github/workflows"
+    printf 'on:\n  push:\n' >"$d/.github/workflows/ci.yml"
+  fi
+  echo "$d"
+}
+
+fixture_starter() {
+  local d="$TEST_TMPDIR/starter"
+  mkdir -p "$d"
+  printf 'name: gate\non:\n  workflow_dispatch:\n' >"$d/gate.yml"
+  echo "$d"
+}
+
 # shellcheck source=ci-provider-contract.sh
 source "$TESTS_DIR/ci-provider-contract.sh"
 
@@ -210,4 +228,93 @@ test_ci_provider_the_merge_gate_reaches_ci_through_the_projects_provider() {
   local err=""
   err=$(cd "$P" && "$PLUGIN_ROOT/scripts/merge-gate.sh" minutes --repo a/b --workflow ci.yml 2>&1 >/dev/null) || true
   assert_contains "$err" 'no adapter for CI provider "jenkins"'
+}
+
+# ------------------------------------------- the GitHub adapter's setup operations
+
+test_ci_provider_github_detects_a_github_remote_with_no_workflow_yet() {
+  fixture_setup
+  local d="" url=""
+  d=$(fixture_repo plain)
+  git -C "$d" remote add origin https://example.com/github.com/o/n.git
+  assert_status 1 cp_ detect "$d"
+  git -C "$d" remote set-url origin https://notgithub.com/o/n.git
+  assert_status 1 cp_ detect "$d"
+  for url in git@github.com:o/n.git https://github.com/o/n ssh://git@github.com/o/n.git https://x-access-token:t@github.com/o/n; do
+    git -C "$d" remote set-url origin "$url"
+    assert_eq github-actions "$(cp_ detect "$d")" "$url"
+  done
+}
+
+test_ci_provider_github_scheduled_check_files_one_ticket_only_when_the_check_is_red() {
+  fixture_setup
+  local d="" y=""
+  d=$(fixture_repo plain)
+  y=$(cat "$d/$(cp_ schedule-check "$d" audit '0 5 * * *' ./audit.sh)")
+  assert_contains "$y" "issues: write"
+  assert_contains "$y" "if: failure() && steps.check.outcome == 'failure'"
+  # Run the ticket step itself against a stand-in gh.
+  local bin="$TEST_TMPDIR/bin" step="$TEST_TMPDIR/step.sh"
+  mkdir -p "$bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$*" in *--paginate*) cat "$OPEN" ;; *) echo "$*" >>"$CALLS" ;; esac' >"$bin/gh"
+  chmod +x "$bin/gh"
+  printf '%s\n' "$y" | awk '/- name: File a ticket/ { on = 1 } on && body { sub(/^          /, ""); print } on && /run: \|/ { body = 1 }' >"$step"
+  export OPEN="$TEST_TMPDIR/open" CALLS="$TEST_TMPDIR/calls"
+  : >"$OPEN"; : >"$CALLS"
+  (cd "$TEST_TMPDIR" && PATH="$bin:$PATH" GITHUB_REPOSITORY=o/n RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" bash -e "$step") || fail "the step failed"
+  assert_contains "$(cat "$CALLS")" "repos/o/n/issues"
+  assert_contains "$(cat "$CALLS")" "title=Scheduled check red: audit"
+  assert_contains "$(cat "$CALLS")" "labels[]=needs-triage"
+  : >"$CALLS"
+  echo "Scheduled check red: audit" >"$OPEN"
+  (cd "$TEST_TMPDIR" && PATH="$bin:$PATH" GITHUB_REPOSITORY=o/n RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" bash -e "$step") || fail "the step failed"
+  assert_eq "" "$(cat "$CALLS")" "an open ticket is not filed twice"
+}
+
+test_ci_provider_github_checklist_output_is_unchanged_through_the_adapter() {
+  fixture_setup
+  local f=""
+  for f in riley claudia none; do
+    assert_eq "$(cat "$TESTS_DIR/fixtures/ci-checklist-expected/$f.md")" \
+      "$(cp_ checklist "$TESTS_DIR/fixtures/ci-checklist/$f")" "$f"
+  done
+}
+
+test_ci_provider_github_detects_the_ssh_over_443_and_capitalised_hosts() {
+  fixture_setup
+  local d="" url=""
+  d=$(fixture_repo plain)
+  git -C "$d" remote add origin x
+  for url in ssh://git@ssh.github.com:443/o/n.git git@GitHub.com:o/n.git; do
+    git -C "$d" remote set-url origin "$url"
+    assert_eq github-actions "$(cp_ detect "$d")" "$url"
+  done
+}
+
+test_ci_provider_github_detect_with_no_directory_reads_the_current_one() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo uses)
+  assert_eq github-actions "$(cd "$d" && cp_ detect)"
+}
+
+test_ci_provider_github_setup_writes_never_follow_a_dangling_link() {
+  fixture_setup
+  local d="" out="$TEST_TMPDIR/outside"
+  d=$(fixture_repo plain)
+  mkdir -p "$d/.github/workflows"
+  ln -s "$out" "$d/.github/workflows/gate.yml"
+  ln -s "$out" "$d/.github/workflows/scheduled-audit.yml"
+  assert_status 1 cp_ install-starter "$d" "$(fixture_starter)" abc1234
+  assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  [ ! -e "$out" ] || fail "wrote through the link"
+}
+
+test_ci_provider_github_scheduled_check_clones_the_whole_history() {
+  fixture_setup
+  local d="" y=""
+  d=$(fixture_repo plain)
+  y=$(cat "$d/$(cp_ schedule-check "$d" secrets '0 5 * * *' ./scan.sh)")
+  case "$y" in *--depth*) fail "a shallow clone hides history from the check" ;; esac
 }
