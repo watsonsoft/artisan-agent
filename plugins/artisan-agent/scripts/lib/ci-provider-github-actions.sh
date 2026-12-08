@@ -408,6 +408,14 @@ YAML
 # detection is a heuristic over text: it says what the files show, and the
 # Artisan decides. A subshell, so its variables stay its own. Exit 2 when dir
 # is no directory.
+# W is a path in DIR, or a file name in .github/workflows.
+op_gate_jobs() {
+  local f="$1/.github/workflows/$2"
+  [ -f "$f" ] || f="$1/$2"
+  [ -f "$f" ] || { echo "ci-provider.sh: no gate workflow $2 in $1" >&2; return 1; }
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-gate-jobs.py" "$f"
+}
+
 op_checklist() (
 set +e +o pipefail
 

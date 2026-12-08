@@ -11,6 +11,18 @@ Each check also says **what it needs** (#542): `(needs: a, b)`, committed at the
 
 A check whose result depends on more than the tree, the command and the machine's OS and needs (the network, a clock, an outside service) ends its line with `(non-hermetic)`, before or after its needs. The results ledger (below) never reuses its result in another environment.
 
+**Unproven checks, waivers and scheduled checks** (#550). A check that can't be broken on purpose is recorded as unproven, with why; it runs and blocks like any other:
+
+```
+- `<command>`: unproven, because: <reason>
+```
+
+It needs a waiver. A project's waivers are the lines of `CODING_STANDARDS.md` `## Waivers`, each with a reason: ``- `<command>`: <reason>`` for a check, `- <standard>: <reason>` for a team standard the project skips. A line with no reason waives nothing. `checks.sh unwaived` prints each unproven check with no waiver line.
+
+A scheduled check (GLOSSARY.md) ends its line with `(scheduled)`. `checks.sh json` lists it under `scheduled`, apart from `checks`, so no worker, verifier or merge gate runs it.
+
+**Every blocking job is recorded.** `checks.sh unrecorded-jobs` names each job of the gate workflow that can block a merge and runs no recorded check, so setup can have it recorded or taken out. A job runs a check when one of its shell scripts holds the check's command as written, with or without more arguments. A job with `continue-on-error: true` blocks nothing and is not named.
+
 **One reader.** Nothing parses that section except `${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh` (`json`, `list`, `suite`, `run`; usage at its top, tested in `tests/checks.test.sh` on what setup really writes). The worker, the verifier and the plan step all go through it.
 
 | Who | With checks recorded | With none recorded |

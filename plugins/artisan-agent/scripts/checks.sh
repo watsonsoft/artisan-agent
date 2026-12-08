@@ -9,10 +9,22 @@
 # Usage:
 #   checks.sh json  [--file F | --dir D]
 #       the recorded checks as JSON: {recorded, file, checks: [{command,
-#       proven_on, break, needs}], reason (when none)}. needs lists the
+#       proven_on, break, needs, hermetic, unproven, waiver}], scheduled,
+#       waivers: [{subject, reason}], unwaived, reason (when none)}. unproven
+#       is why a check marked unproven has no proof (null for the others),
+#       waiver the reason of its `## Waivers` line (#550); a check marked
+#       "(scheduled)" is only in scheduled, so no command here runs it. needs lists the
 #       capabilities of "(needs: a, b)" (#542; [] when the line doesn't say;
 #       an old runs_locally mac reads as macos, never as ci).
 #       Exit 0, or 1 for a needs or runs_locally that can't be read.
+#   checks.sh unwaived [--file F | --dir D]
+#       one line per unproven check, scheduled or not, that has no waiver
+#       line. Exit 0.
+#   checks.sh unrecorded-jobs [--file F | --dir D] [--workflow W]
+#       one line per job of the gate workflow W (default: D's config,
+#       ci_gate.workflow) that can block a merge and runs no recorded check.
+#       Exit 0; 1 a workflow that can't be read; 16 no gate workflow; 64 a CI
+#       provider that can't list jobs.
 #   checks.sh list  [--file F | --dir D]
 #       one recorded command per line. 16 when none (the reason on stderr).
 #   checks.sh suite [--file F | --dir D]
@@ -105,7 +117,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= WORKFLOW= DIR= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -117,6 +129,7 @@ parse() { # the options shared by every command
       --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
       --worker) WORKER=1; shift ;;
       --leave-ci) LEAVE_CI=1; shift ;;
+      --workflow) [ $# -ge 2 ] || usage; WORKFLOW=$2; shift 2 ;;
       --suite) [ $# -ge 2 ] || usage; SUITE=$2; shift 2 ;;
       --ledger) [ $# -ge 2 ] || usage; LEDGER=$2; shift 2 ;;
       --tree) [ $# -ge 2 ] || usage; TREE=$2; shift 2 ;;
@@ -134,6 +147,7 @@ parse() { # the options shared by every command
   [ -z "$SUITE" ] || [ "$WORKER" = 1 ] || usage
   [ "$LEAVE_CI" = 0 ] || [ "$WORKER" = 0 ] || usage
   [ -n "$dir" ] || dir=$(top)
+  DIR=$dir
   [ -n "$FILE" ] || FILE="$dir/CODING_STANDARDS.md"
   case "$FILE" in /*) ;; *) FILE="$(pwd)/$FILE" ;; esac
   [ -n "$IN" ] || IN=$(top)
@@ -176,6 +190,23 @@ cmd_ci_only() {
   local json=""
   json=$(recorded_json)
   ci_only_json "$json" | jq -r '.[].command'
+}
+
+# Reads DIR's own config, not the main checkout's: setup runs this on its
+# worktree, before the config it writes has landed.
+cmd_unrecorded_jobs() {
+  local cfg='{}' jobs=""
+  if [ -f "$DIR/.artisan-agent/config.yml" ]; then
+    cfg=$("$SCRIPT_DIR/config.sh" show --file "$DIR/.artisan-agent/config.yml") || die "could not read $DIR/.artisan-agent/config.yml"
+  fi
+  [ -n "$WORKFLOW" ] || WORKFLOW=$(printf '%s' "$cfg" | jq -r '.ci_gate.workflow // empty')
+  if [ -z "$WORKFLOW" ]; then
+    echo "checks.sh: no gate workflow (ci_gate.workflow, or --workflow)" >&2
+    exit 16
+  fi
+  jobs=$("$SCRIPT_DIR/ci-provider.sh" --provider "$(printf '%s' "$cfg" | jq -r '.ci_gate.provider // "github-actions"')" \
+    gate-jobs "$DIR" "$WORKFLOW") || exit $?
+  printf '%s' "$jobs" | python3 -I "$SCRIPT_DIR/lib/checks.py" "$FILE" --unrecorded || die "could not compare $FILE with $WORKFLOW"
 }
 
 # host_os: macos, linux or windows (ARTISAN_HOST_OS stands in for uname, as
@@ -394,6 +425,8 @@ case "$cmd" in
   json) recorded_json ;;
   list) commands_or_16 "$(recorded_json)" ;;
   suite) cmd_suite ;;
+  unwaived) recorded_json | jq -r '.unwaived[]' ;;
+  unrecorded-jobs) cmd_unrecorded_jobs ;;
   run) cmd_run ;;
   ci-only) cmd_ci_only ;;
   ledger) cmd_ledger ;;
