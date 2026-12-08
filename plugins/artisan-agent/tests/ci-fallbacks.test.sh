@@ -1,0 +1,151 @@
+# Fallbacks when a provider lacks a capability (#541, ADR 0007): the merge
+# gate on a fake provider that declares fewer capabilities gives slower or
+# blunter verdicts, never a red one for the missing capability. Built on
+# merge-gate.test.sh's run, with the plugin's scripts copied so the fake
+# adapter sits beside the real one.
+
+. "$TESTS_DIR/merge-gate.test.sh"
+# Only this file's tests run here.
+for _f in $(declare -F | awk '$3 ~ /^test_/ && $3 !~ /^test_fb_/ {print $3}'); do unset -f "$_f"; done
+unset _f
+
+# setup_weak: setup_ci, on the weak provider.
+setup_weak() {
+  setup_ci
+  local d="$TEST_TMPDIR/plugin" e=""
+  mkdir -p "$d"
+  for e in "$PLUGIN_ROOT"/* "$PLUGIN_ROOT"/.claude-plugin; do
+    case "${e##*/}" in scripts | tests) ;; *) ln -s "$e" "$d/${e##*/}" ;; esac
+  done
+  cp -R "$PLUGIN_ROOT/scripts" "$d/scripts"
+  cp "$TESTS_DIR/fixtures/ci-provider-weak/ci-provider-weak.sh" "$d/scripts/lib/"
+  SCRIPTS="$d/scripts"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate += {provider: "weak", runner_wait_minutes: [0]}'
+}
+
+fb_log() { cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"; }
+fb_calls() { grep -c "^$1" "$FAKE_GH_DIR/calls" || true; }
+
+test_fb_with_no_failed_only_rerun_a_commit_that_passes_a_new_full_run_is_flaky() {
+  setup_weak
+  verified_ticket
+  fb_log
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  touch "$FAKE_GH_DIR/ci-red-once"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "flaky 9002 success" "$(state_get '.tickets["1"].suite.base_check | "\(.verdict) \(.rerun.run_id) \(.rerun.conclusion)"')"
+  assert_eq 0 "$(fb_calls 'run rerun')"
+  assert_contains "$(cat "$RUN_DIR"/results/findings/*.jsonl "$RUN_DIR/state.json")" "passed on a new full run (9002)"
+}
+
+test_fb_with_no_failed_only_rerun_the_base_check_starts_a_new_full_run_and_judges_the_base() {
+  setup_weak
+  verified_ticket
+  fb_log
+  echo check.sh >"$FAKE_GH_DIR/ci-red-if-file"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 3 "$(fb_calls 'workflow run')" "the merge run, a new full run of it, and the base"
+  assert_eq 0 "$(fb_calls 'run rerun')"
+  # The log alone names the tests, so the base is red and nobody is charged.
+  assert_contains "$(state_get '[.decisions[] | select(.kind == "base-red")][0].question')" "tests/save.spec.ts:48"
+  assert_eq "0" "$(state_get '.tickets["1"].failures // [] | length')"
+}
+
+test_fb_with_no_failed_only_rerun_a_runner_shortage_is_retried_with_a_new_full_run() {
+  setup_weak
+  export WEAK_KEEP=runner_signals
+  verified_ticket
+  echo '["bash 5.2", "macos"]' >"$FAKE_GH_DIR/ci-jobs"
+  echo '["macos"]' >"$FAKE_GH_DIR/ci-no-runner"
+  echo 1 >"$FAKE_GH_DIR/ci-no-runner-runs"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "9002 9002 success" "$(state_get '.tickets["1"].suite | "\(.run_id) \(.runner_reruns[0].run_id) \(.conclusion)"')"
+  assert_eq 0 "$(fb_calls 'run rerun')"
+}
+
+test_fb_with_no_failed_only_rerun_a_base_short_of_runners_is_retried_with_a_new_full_run() {
+  setup_weak
+  export WEAK_KEEP=runner_signals
+  verified_ticket
+  fb_log
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo '["bash 5.2", "macos"]' >"$FAKE_GH_DIR/ci-jobs"
+  echo '["macos"]' >"$FAKE_GH_DIR/ci-no-runner"
+  # Runs: 1 the merge commit, 2 its new full run, 3 the base, 4 the base again.
+  echo 3 >"$FAKE_GH_DIR/ci-no-runner-from-run"
+  echo 3 >"$FAKE_GH_DIR/ci-no-runner-runs"
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "9004 success" "$(state_get '.tickets["1"].suite.base_check.base | "\(.run_id) \(.conclusion)"')"
+  assert_eq 0 "$(fb_calls 'run rerun')"
+}
+
+test_fb_with_no_test_report_tests_come_from_the_log_and_an_unnamed_failure_is_unchecked() {
+  setup_weak
+  verified_ticket
+  echo "build step exited 1" >"$TEST_TMPDIR/unnamed"
+  printf 'bash 5.2\tRun\t2026-01-01T00:00:00Z build step exited 1\n' >"$FAKE_GH_DIR/ci-log-failed"
+  echo check.sh >"$FAKE_GH_DIR/ci-red-if-file"
+  merge_1
+  assert_eq unchecked "$(state_get '.tickets["1"].suite.base_check.verdict')"
+  assert_eq 0 "$(fb_calls 'api repos/local/sample/check-runs')" "no annotation is read"
+  assert_eq null "$(state_get '.base_park | tojson')"
+}
+
+test_fb_with_no_signals_a_cancelled_run_is_no_verdict_and_the_run_parks() {
+  setup_weak
+  verified_ticket
+  echo cancelled >"$FAKE_GH_DIR/ci-outcome"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "1 returned 0" "$(state_get '"\(.ci_park.ticket) \(.tickets["1"].status) \(.tickets["1"].failures // [] | length)"')"
+}
+
+# GitHub's shape of a run no runner took: it concludes failure, with jobs
+# cancelled and none failed.
+test_fb_with_no_runner_signals_a_run_that_never_started_is_no_verdict_though_it_reads_failed() {
+  setup_weak
+  verified_ticket
+  echo '["bash 5.2", "macos"]' >"$FAKE_GH_DIR/ci-jobs"
+  echo '["macos"]' >"$FAKE_GH_DIR/ci-no-runner"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "1 returned 0" "$(state_get '"\(.ci_park.ticket) \(.tickets["1"].status) \(.tickets["1"].failures // [] | length)"')"
+  assert_contains "$(state_get '.ci_park.why')" "never ran"
+  assert_eq 1 "$(fb_calls 'workflow run')" "no base check"
+}
+
+test_fb_with_no_runner_signals_a_base_that_never_ran_is_unjudged() {
+  setup_weak
+  verified_ticket
+  fb_log
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo '["bash 5.2", "macos"]' >"$FAKE_GH_DIR/ci-jobs"
+  echo '["macos"]' >"$FAKE_GH_DIR/ci-no-runner"
+  echo 3 >"$FAKE_GH_DIR/ci-no-runner-from-run"
+  merge_1
+  assert_eq "unchecked null" "$(state_get '.tickets["1"].suite.base_check | "\(.verdict) \(.base.conclusion)"')"
+  assert_contains "$(state_get '.tickets["1"].suite.base_check.base.unjudged')" "never ran"
+}
+
+# The seconds the gate slept between polls of a run that never concludes.
+fb_polls() { # provider
+  mkdir -p "$TEST_TMPDIR/bin"
+  printf '#!/bin/sh\necho "$1" >>"%s/sleeps"\nexec %s 1\n' "$TEST_TMPDIR" "$(command -v sleep)" >"$TEST_TMPDIR/bin/sleep"
+  chmod +x "$TEST_TMPDIR/bin/sleep"
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  MG="$SCRIPTS/merge-gate.sh"
+  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_CI_POLL_SECONDS=4 mg_ci --provider "$1" --deadline "$(($(date +%s) + 4))"
+  head -n 3 "$TEST_TMPDIR/sleeps" | tr '\n' ' '
+}
+
+test_fb_with_no_api_budget_the_gate_polls_at_a_fixed_interval() {
+  setup_weak
+  local polls=""
+  polls=$(fb_polls weak)
+  assert_eq "4 4 4 " "$polls"
+}
+

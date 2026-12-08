@@ -2399,7 +2399,7 @@ note_flaky() {
   if [ -n "$names" ]; then title="Flaky test: $names"
   else title="Flaky merge gate: $(jq -r '"\(.workflow) run \(.run_id)"' <<<"$r")"; fi
   why=$(jq -r --arg l "$label" --arg n "${names:-no test named in its log}" '
-    "The merge gate for \($l) went red on run \(.run_id) (\(.url)) and passed when its failed jobs were rerun (attempt \(.base_check.rerun.attempt)), so it merged and was charged nothing. Failing on the first try: \($n). The base ran as run \(.base_check.base.run_id // "none") (\(.base_check.base.url // "no url")): \(.base_check.base.conclusion // "no verdict"). A test that fails and passes on the same commit is flaky; make it reliable or retry it in the job."' <<<"$r")
+    "The merge gate for \($l) went red on run \(.run_id) (\(.url)) and passed \(if .base_check.rerun.run_id then "on a new full run (\(.base_check.rerun.run_id))" else "when its failed jobs were rerun (attempt \(.base_check.rerun.attempt))" end), so it merged and was charged nothing. Failing on the first try: \($n). The base ran as run \(.base_check.base.run_id // "none") (\(.base_check.base.url // "no url")): \(.base_check.base.conclusion // "no verdict"). A test that fails and passes on the same commit is flaky; make it reliable or retry it in the job."' <<<"$r")
   "$SCRIPT_DIR/findings.sh" add "$RUN_DIR" "$from" "$title" "$why" >/dev/null 2>&1 \
     || echo "wave.sh: could not log the flaky-test finding ($title); file it by hand" >&2
 }
