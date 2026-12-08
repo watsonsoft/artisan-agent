@@ -528,11 +528,11 @@ packet() {
 remote_line() {
   local there= all=
   git -C "$MAIN" remote get-url origin >/dev/null 2>&1 || return 0
-  there=$(git -C "$MAIN" ls-remote origin "refs/heads/pr/$RUN_ID/*" "refs/heads/ci/$RUN_ID-*" \
-    $(get -r '(.pushed // {}) | keys[] | "refs/heads/" + .') 2>/dev/null | sed 's|^.*refs/heads/||' || true)
+  # shellcheck disable=SC2046
+  there=$(git -C "$MAIN" ls-remote origin $(run_remote_refs) 2>/dev/null | sed 's|^.*refs/heads/||' || true)
   all=$(printf '%s\n' "run/$RUN_ID" "runs/$RUN_ID" "pr/$RUN_ID/*" "retro/$RUN_ID" $there \
     | grep . | awk '!seen[$0]++ { printf "%s`%s`", (n++ ? ", " : ""), $0 }')
-  printf ' It also approves deleting the branches the run made on origin, each once merged: %s (\`approve --keep-branches\` keeps them).' "$all"
+  printf ' It also approves deleting the branches the run made on origin, each once merged: %s (`approve --keep-branches` keeps them).' "$all"
 }
 
 cmd_packet() { [ $# -eq 1 ] || usage; open_run "$1"; packet; }
@@ -1045,6 +1045,7 @@ cmd_finish() {
     if [ -n "$waiting" ]; then echo "Run $RUN_ID has ended; designs still waiting on their PR's merge:$waiting."
     else echo "Run $RUN_ID has ended; every design it ships is retired."; fi
     release_lock   # the chat may have taken it back since (#454)
+    end_snapshot   # again, in case the first push of it failed
     tidy_run
     return 0
   fi

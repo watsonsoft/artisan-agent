@@ -1101,6 +1101,7 @@ test_the_packet_lists_the_runs_remote_branches_and_approval_covers_them() {
   local out=
   out=$("$E" packet "$RUN_DIR")
   assert_contains "$out" 'branches the run made on origin, each once merged: `run/r1`, `runs/r1`, `pr/r1/*`, `retro/r1`'
+  assert_contains "$out" '(`approve --keep-branches` keeps them)'
   "$E" open "$RUN_DIR" >/dev/null
   "$E" approve "$RUN_DIR" >/dev/null
   assert_eq true "$(state_get '.end_gate.remote_cleanup.approved')"

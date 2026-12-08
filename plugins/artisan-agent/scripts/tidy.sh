@@ -11,10 +11,9 @@
 #
 # A branch is merged when its tip is on origin/<default>, or inside the head of
 # a PR the run cut that merged into <default> (a squash or rebase merge), or gh
-# reports a PR merged into <default> whose head is that tip. A worker branch
-# whose ticket is in a merged PR (cut by cherry-pick) counts too, while it has
-# nothing past the ticket's merge commit; so does the integration branch at a
-# ticket's merge commit once every merged ticket is in a merged PR.
+# reports a PR merged into <default> whose head is that tip. The integration
+# branch, or the branch of a ticket in a merged PR (cut by cherry-pick), counts
+# too when merging it into <default> would change nothing (git 2.38 or later).
 #
 # Once the run has ended (end_gate.status), with its PRs still open or not:
 #   - the worker, verifier and hands-on worktrees (<run-id>-<ticket>.<n>,
@@ -151,20 +150,20 @@ fi
 [ -z "$all_merged" ] || fast_forward
 
 # 2. the run's worktrees and branches
-carried_by_ticket() { # tip branch: its work is in a merged PR cut by cherry-pick
-  local t= m=
+# A PR cut by cherry-pick leaves no commit of the branch on the default branch.
+# Then the integration branch, or the branch of a ticket in a merged PR, counts
+# as merged only when merging it into the default branch would change nothing.
+nothing_left_to_merge() { # tip branch
+  local t= tree=
   if [ "$2" = "$(integration_branch)" ]; then
-    for t in $(get -r '.tickets // {} | to_entries[] | select(.value.merge_commit != null) | .key'); do
-      case "$carried" in *" $t "*) ;; *) return 1 ;; esac
-    done
-    get -e --arg c "$1" 'any((.tickets // {})[]; .merge_commit == $c)' >/dev/null
-    return
+    [ -n "${carried// /}" ] || return 1
+  else
+    t=$(get -r --arg b "$2" '[.tickets // {} | to_entries[] | select(.value.branch == $b) | .key] | first // empty')
+    [ -n "$t" ] || return 1
+    case "$carried" in *" $t "*) ;; *) return 1 ;; esac
   fi
-  t=$(get -r --arg b "$2" '[.tickets // {} | to_entries[] | select(.value.branch == $b) | .key] | first // empty')
-  [ -n "$t" ] || return 1
-  case "$carried" in *" $t "*) ;; *) return 1 ;; esac
-  m=$(get -r --arg t "$t" '.tickets[$t].merge_commit // empty')
-  [ -n "$m" ] && git -C "$MAIN" merge-base --is-ancestor "$1" "$m" 2>/dev/null
+  tree=$(git -C "$MAIN" merge-tree --write-tree "$ref" "$1" 2>/dev/null) || return 1
+  [ "$tree" = "$(git -C "$MAIN" rev-parse "$ref^{tree}")" ]
 }
 
 merged_tip() { # tip branch: merged, as the header says
@@ -173,7 +172,7 @@ merged_tip() { # tip branch: merged, as the header says
   for h in $merged_heads; do
     git -C "$MAIN" merge-base --is-ancestor "$1" "$h" 2>/dev/null && return 0
   done
-  carried_by_ticket "$1" "$2" && return 0
+  nothing_left_to_merge "$1" "$2" && return 0
   heads=$(gh pr list -R "$repo" --head "$2" --state all --json state,headRefOid,baseRefName \
     -q '.[] | "\(.state) \(.headRefOid) \(.baseRefName)"' 2>/dev/null || true)
   printf '%s\n' "$heads" | grep -qxE "MERGED $1( $base)?"
@@ -243,8 +242,8 @@ done
 # 3. the run's branches on origin, as approved at the end gate
 [ "$(get -r '.end_gate.remote_cleanup.approved // false')" = true ] || exit 0
 [ "$ref" != "$base" ] || exit 0
-rows=$(git -C "$MAIN" ls-remote origin "refs/heads/run/$RUN_ID" "refs/heads/runs/$RUN_ID" "refs/heads/retro/$RUN_ID" \
-  "refs/heads/pr/$RUN_ID/*" "refs/heads/ci/$RUN_ID-*" $(get -r '(.pushed // {}) | keys[] | "refs/heads/" + .') 2>/dev/null) \
+# shellcheck disable=SC2046
+rows=$(git -C "$MAIN" ls-remote origin $(run_remote_refs) 2>/dev/null) \
   || { echo "tidy: kept the branches on origin: it could not be read"; exit 0; }
 while read -r sha full; do
   [ -n "$sha" ] || continue

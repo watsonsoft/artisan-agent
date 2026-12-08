@@ -257,11 +257,19 @@ test_a_worker_branch_in_a_cherry_picked_merged_pr_goes() {
   git_quiet clone "$ORIGIN" "$wt"
   echo t12 >"$wt/t12.txt"
   git_quiet -C "$wt" add -A
-  git_quiet -C "$wt" commit -m "squash"
+  git_quiet -C "$wt" commit -m "squash, one change dropped in review"
   git_quiet -C "$wt" push origin main
   echo "MERGED $(git -C "$wt" rev-parse HEAD) main" >"$TEST_TMPDIR/prs/5"
   "$TIDY" "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "yes" "$(has_branch agent/12)" "w.txt is not on main"
+  assert_eq "yes" "$(has_branch run/r1)"
+  echo work >"$wt/w.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "the rest"
+  git_quiet -C "$wt" push origin main
+  "$TIDY" "$RUN_DIR" >/dev/null 2>&1
   assert_eq "no" "$(has_branch agent/12)"
+  assert_eq "no" "$(has_branch run/r1)"
 }
 
 test_approved_remote_branches_are_deleted_once_merged_and_unmerged_ones_kept() {
