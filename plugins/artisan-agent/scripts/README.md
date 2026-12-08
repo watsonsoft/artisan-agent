@@ -308,11 +308,12 @@ The rest of the `merge-gate.sh ci` row, one clause per line:
 - and the record's `base_check.verdict` says `flaky` (the rerun passed: exit 0), `base-red` (the base fails the same named tests), `new` (`failing_tests` only those new against a red base) or `unchecked` (no verdict, or the failing tests couldn't be named on one side: never `base-red`). `--resume` waits on the run already dispatched there
 - with no push or dispatch. `--skip-path` (`wave.sh` passes `merge_gate_skip_paths`, #168): when the newest green run of the workflow on an ancestor of the commit is followed only by changes to those paths
 - nothing is pushed or dispatched and the record is green with `skipped: true` and `relied_on {run_id, url, sha}`; `wave.sh` then logs a `merge-gate-skipped` event.
-- No green ancestor, or any other path changed, dispatches as usual. `--reuse-run ID --reuse-sha W` (`wave.sh` passes the verified worker's branch run, #194: its CI-only checks' run, else its full suite's, #548; never a results ledger entry)
+- No green ancestor, or any other path changed, dispatches as usual. `--reuse-run ID --reuse-sha W` (`wave.sh` passes the verified worker's branch run, #194)
 - checked first: when run ID concluded `success` for exactly W and W's tree is the merge commit's tree, nothing is pushed or dispatched and the record is green with `reused: ID` and `relied_on`; `wave.sh` logs `merge-gate-reused`; a reused run is green, so it never enters the base check
 - the run is read from GitHub (#212): it must be a `workflow_dispatch` run of the gate workflow
 - and its name must show at least one `key=value` input, each at the default the workflow file declares at W
 - otherwise the gate logs `not reusing run ID: <why>` on stderr and runs CI
+- The run `wave.sh` offers is the worker's CI-only checks' run, else its full suite's (#548); it never offers a results ledger entry, and a local gate always runs the suite.
 - A run short of runners (#258): its only jobs that did not pass are `cancelled` with GitHub's "not acquired by Runner" annotation (`gh api repos/O/N/check-runs/<job id>/annotations`) and every job that ran passed. That is no verdict yet: no base check, no attempt
 - the gate waits each of `--runner-waits` minutes (default `15 30`), reruns only those jobs on the same run (`gh run rerun --failed`), waits up to a fresh M minutes for that attempt and judges it again; the record gains `runner_reruns: [{attempt, waited_minutes, jobs, conclusion}]`
 - with the waits used up and runners still missing it exits 19, its `why` starting `no runner:` and naming the jobs; a cancel without the annotation, or beside a failed job, is judged as before
