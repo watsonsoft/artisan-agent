@@ -592,7 +592,7 @@ test_ws_a_ledgered_check_is_not_rerun_and_an_unmet_one_is_still_named() {
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   [ ! -e "$TEST_TMPDIR/ran" ] && [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran again, or ran the unmet check"
-  assert_eq "ledger ./ksp.sh" "$(jq -r '"\(.where) \(.left_out[0].command)"' <<<"$OUT")"
+  assert_eq "ledger ./suite.sh ./ksp.sh" "$(jq -r '"\(.where) \(.command) \(.left_out[0].command)"' <<<"$OUT")"
 }
 
 test_ws_preflight_leaves_out_a_check_the_host_cannot_run() {
@@ -601,4 +601,13 @@ test_ws_preflight_leaves_out_a_check_the_host_cannot_run() {
   ws_preflight
   assert_eq 0 "$RC" "$OUT"
   [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+}
+
+test_ws_checks_that_cannot_be_read_run_nothing() {
+  needs_project ksp
+  printf -- '- `./x.sh`: x (needs: a gpu)\n' >>"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "an unreadable needs"
+  ws_run --command ./ksp.sh
+  assert_eq 1 "$RC" "$OUT"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran without knowing the needs"
 }

@@ -40,7 +40,10 @@
 #       FILE, at background priority unless host.json says
 #       local_suite_priority: normal (lib/priority-lib.sh, #248; a note on
 #       stderr when a priority tool is missing). Prints {mode: "local",
-#       command, passed}. Exit 0 green, 7 red, 1 a bad local_suite_priority
+#       command, passed}. A check in CMD this machine lacks a capability for
+#       is left out and named in FILE and in left_out: [{command, needs,
+#       missing}] (checks.sh runnable, #575); with none left, nothing runs and
+#       it passes. Exit 0 green, 7 red, 1 a bad local_suite_priority
 #       (start refuses a local gate with one before it starts).
 #   ci, find, failed-tests, infra-failure and minutes reach CI through
 #   ci-provider.sh (ADR 0007) and take [--provider P]; without it the

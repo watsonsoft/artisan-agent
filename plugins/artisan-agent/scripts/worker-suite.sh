@@ -139,9 +139,10 @@ ci_suite() {
 # can't be read.
 RUN="" LEFT='[]'
 leave_out_unmet() {
-  local caps="" out=""
+  local caps="" out="" json=""
   RUN=$2 LEFT='[]'
-  (cd "$DIR" && "$SCRIPT_DIR/checks.sh" json 2>/dev/null) | jq -e 'any(.checks[]?; .needs != [])' >/dev/null || return 0
+  json=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json) || die "could not read the recorded checks, so what $1 can run is unknown"
+  jq -e 'any(.checks[]?; .needs != [])' <<<"$json" >/dev/null || return 0
   caps=$(suite_host_capabilities "$1") || return 1
   out=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" runnable --command "$2" --capabilities "$caps") || die "could not tell which checks $1 can run"
   RUN=$(jq -r .command <<<"$out")
@@ -218,6 +219,8 @@ cmd_run() {
     why="could not read what $host can run (its host.json)"
   elif [ -z "$RUN" ]; then
     if [ "$REUSED" != '[]' ]; then
+      # the record's command is what the ledger holds, never a check left out
+      cmd=$(jq -r 'map(.command) | if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end' <<<"$REUSED")
       rc=0; out=$(ledgered_suite "$sha" "$cmd") || rc=$?
       with_left_out <<<"$out"; return "$rc"
     fi
