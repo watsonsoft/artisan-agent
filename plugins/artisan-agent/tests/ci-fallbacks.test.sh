@@ -1,6 +1,6 @@
-# Fallbacks when a provider lacks a capability (#541, ADR 0007): the merge
-# gate on a fake provider that declares fewer capabilities gives slower or
-# blunter verdicts, never a red one for the missing capability. Built on
+# Fallbacks when a provider lacks a provider feature (#541, ADR 0007): the
+# merge gate on a fake provider that declares fewer provider features gives
+# slower or blunter verdicts, never a red one for the missing feature. Built on
 # merge-gate.test.sh's run, with the plugin's scripts copied so the fake
 # adapter sits beside the real one.
 

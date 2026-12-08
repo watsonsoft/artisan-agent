@@ -41,14 +41,14 @@ contract_start() {
   printf '%s\n' "$id"
 }
 
-test_contract_capabilities_names_the_provider_and_each_optional_capability() {
+test_contract_capabilities_names_the_provider_and_each_provider_feature() {
   fixture_setup
   local c=""
   c=$(cp_ capabilities)
   assert_eq "$CONTRACT_PROVIDER" "$(jq -r .provider <<<"$c")"
   assert_eq "true true true true true" \
     "$(jq -r '[.rerun_failed, .test_report, .infra_signals, .runner_signals, .api_budget] | map(type == "boolean") | map(tostring) | join(" ")' <<<"$c")" \
-    "every optional capability is answered true or false"
+    "every provider feature is answered true or false"
 }
 
 test_contract_start_returns_the_handle_of_the_run_it_started() {
