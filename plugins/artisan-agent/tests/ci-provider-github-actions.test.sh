@@ -23,7 +23,8 @@ fixture_setup() {
   PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
   export PATH ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=5
   CONTRACT_ARGS=(--provider github-actions --repo local/sample --workflow ci.yml)
-  printf '%s\t\t%s\n' "bash 5.2" "not ok 1 contract test fails" >"$FAKE_GH_DIR/ci-log-failed"
+  # Colour (CSI), a charset reset and a hyperlink (OSC), as test runners print.
+  printf '%s\t\t%s\n' "bash 5.2" $'\e[1;31mnot ok\e(B\e[m 1 \e]8;;file:///t\acontract test\e]8;;\e\\ fails\e[0K' >"$FAKE_GH_DIR/ci-log-failed"
 }
 
 fixture_outcome() {
@@ -99,6 +100,17 @@ test_ci_provider_github_start_skips_a_run_already_on_the_ref() {
   b=$(contract_start red)
   assert_eq failure "$(cp_ view "$b" | jq -r .conclusion)"
   assert_eq success "$(cp_ view "$a" | jq -r .conclusion)"
+}
+
+# --------------------------------------------------- the GitHub adapter's log
+
+test_ci_provider_github_log_reads_through_a_gh_with_no_escape_flag() {
+  # gh 2.46 prints escape codes as they are and rejects the flag.
+  fixture_setup
+  touch "$FAKE_GH_DIR/gh-old"
+  local id=""
+  id=$(contract_start red)
+  assert_contains "$(cp_ log "$id")" "$(fixture_log_text)"
 }
 
 # --------------------------------------------------- choosing the provider
