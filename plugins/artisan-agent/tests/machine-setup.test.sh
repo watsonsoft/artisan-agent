@@ -684,16 +684,38 @@ test_capabilities_writes_the_host_json_it_reads_when_artisan_home_is_set() {
 # #543: the suite host is a machine setting with no default.
 test_suite_host_is_unset_until_recorded_and_none_clears_it() {
   local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
-  assert_eq '{"suite_host":null}' "$("$s" suite-host)"
+  assert_eq '{"suite_host":null,"own_names":[]}' "$("$s" suite-host)"
   "$s" suite-host build-box >/dev/null
-  assert_eq '{"suite_host":"build-box"}' "$("$s" suite-host)"
+  assert_eq '{"suite_host":"build-box","own_names":[]}' "$("$s" suite-host)"
   assert_eq local "$(jq -r .merge_gate "$f")" "other keys are kept"
   "$s" suite-host none >/dev/null
-  assert_eq '{"suite_host":null}' "$("$s" suite-host)"
+  assert_eq '{"suite_host":null,"own_names":[]}' "$("$s" suite-host)"
 }
 
 test_suite_host_goes_where_the_pipeline_reads_it_with_artisan_home_set() {
   export ARTISAN_HOME="$TEST_TMPDIR/ahome"
   "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host build-box >/dev/null
   assert_eq build-box "$(jq -r .suite_host "$ARTISAN_HOME/host.json")"
+}
+
+# #570: the names other machines use for this one, recorded at machine setup.
+test_suite_host_records_this_machines_own_names_and_none_clears_them() {
+  local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh"
+  "$s" suite-host home-wsl --own-names home-wsl,pc >/dev/null
+  assert_eq '{"suite_host":"home-wsl","own_names":["home-wsl","pc"]}' "$("$s" suite-host)"
+  "$s" suite-host build-box >/dev/null
+  assert_eq '{"suite_host":"build-box","own_names":["home-wsl","pc"]}' "$("$s" suite-host)" "a new host keeps the names"
+  "$s" suite-host --own-names rig >/dev/null
+  assert_eq '{"suite_host":"build-box","own_names":["rig"]}' "$("$s" suite-host)" "names alone keep the host"
+  "$s" suite-host --own-names none >/dev/null
+  assert_eq '{"suite_host":"build-box","own_names":[]}' "$("$s" suite-host)"
+}
+
+test_suite_host_refuses_own_names_with_no_name_and_unknown_options() {
+  local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh"
+  assert_status 2 "$s" suite-host --own-names
+  assert_status 2 "$s" suite-host --own-names --bogus
+  assert_status 2 "$s" suite-host a b
+  assert_status 2 "$s" suite-host --bogus
+  assert_eq '{"suite_host":null,"own_names":[]}' "$("$s" suite-host)" "nothing was written"
 }
