@@ -1056,3 +1056,22 @@ test_v_a_spot_check_that_disagrees_discards_the_attempts_entries_reruns_all_and_
   assert_eq needs-triage "$(jq -r '[.labels[] | .name? // .] | join(",")' "$issue")"
   assert_contains "$(jq -r .body "$issue")" "Found by the verifier of #1"
 }
+
+test_v_a_spot_check_mismatch_is_filed_though_the_verifier_runs_the_checks_again() {
+  setup_wave
+  two_checks
+  cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF2'
+key=$(basename "$ARTISAN_RESULT_FILE" .result.json)
+cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md")
+eval "$cmd" >/dev/null || true
+eval "$cmd" >/dev/null || true   # the second run finds no cover, and overwrites the results
+jq '{acceptance: [.[] | {criterion: ., met: true, evidence: {diff: "hello.txt"}}]}' \
+  "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
+EOF2
+  returned_ticket
+  hand_in agent/1 1.1 "$RUN_DIR/ledger"
+  touch "$TEST_TMPDIR/red"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  grep -q "Spot check disagreed" "$FAKE_GH_DIR"/issue-*.json || fail "the mismatch was not filed"
+}

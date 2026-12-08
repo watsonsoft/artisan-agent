@@ -75,7 +75,8 @@
 #       from their entries ("reused": true). The output adds spot_check:
 #       {command, seed, agreed, passed, discarded (entries removed), writer}.
 #       When the run fails where the entry passed, every entry that entry's
-#       writer wrote is discarded
+#       writer wrote is discarded (only that entry when it names no writer),
+#       spot_check is also written at once to FILE's name with .spot-mismatch,
 #       and every other check is run too. Without full cover, or from a
 #       checkout that is not clean, every check runs, as without --reuse.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
@@ -423,6 +424,9 @@ EOF
       spot=$(jq -nc --arg c "$cmd" --arg s "$seed" --argjson a "$agreed" --argjson rc "$rc" --argjson d "$gone" --arg w "$writer" \
         '{command: $c, seed: $s, agreed: $a, passed: ($rc == 0), discarded: $d,
           writer: (if $w == "" then null else $w end)}')
+      # A mismatch is also kept beside --out at once: a later run overwrites
+      # the results, and a session stopped mid-rerun never writes them.
+      if [ "$agreed" = false ] && [ -n "$OUT" ]; then printf '%s\n' "$spot" >"${OUT%.json}.spot-mismatch"; fi
     fi
     if [ -n "$LEDGER_TREE" ] && [ -n "$(git -C "$IN" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
       LEDGER_TREE=
