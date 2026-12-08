@@ -1739,13 +1739,16 @@ finish_merge() {
       git -C "$wt" reset -q --hard "$pre"
       die "#$t not merged: $NO_GATE_WORKFLOW"
     }
-    # The worker's green run on its branch is offered for reuse (#194).
+    # The worker's green run on its branch is offered for reuse (#194): the
+    # one for its CI-only checks, else its full suite's (#543, #548). Never a
+    # results ledger entry (ADR 0006).
     # merge-gate.sh reads the run itself (#212): it reuses it only when it is
     # a dispatch of the gate workflow whose name shows it ran in full and this
     # merge's tree is the tree it tested. The evidence's full is not relied on.
     ci=$(jq -c --argjson r "$(get -c --arg t "$t" --arg c "$TIP" '.tickets[$t].evidence
-        | if . != null and .commit == $c and (.checks.ci_run.run_id // null) != null and (.checks.ci_run.sha // null) != null
-          then {run_id: .checks.ci_run.run_id, sha: .checks.ci_run.sha} else null end')" \
+        | if . == null or .commit != $c then null else
+            [.checks.ci_run, (.tests | objects | .full_suite | objects | .ci_run)
+             | objects | select(.run_id != null and .sha != null) | {run_id, sha}] | first end')" \
       'if $r == null then . else . + {reuse: $r} end' <<<"$ci")
   fi
   # The ticket's gates so far, as merge_one read them while nothing has been

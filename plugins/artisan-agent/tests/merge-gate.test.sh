@@ -1531,3 +1531,73 @@ test_mg_rate_limit_hit_while_polling_waits_then_parks_with_the_rate_limited_kind
   assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
   assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
 }
+
+# ---- only a CI-confirmed run stands in for the merge gate (#548, ADR 0006)
+
+# Ticket 1 verified, with a green ledger entry for the suite on the tree the
+# merge will have (the base has not moved, so the worker's tree).
+ledgered_ticket() {
+  verified_ticket
+  local commit="" suite=""
+  commit=$(state_get '.tickets["1"].evidence.commit')
+  suite=$(state_get '.plan.suite_command')
+  : >"$TEST_TMPDIR/ledger.log"
+  "$SCRIPTS/checks.sh" record --in "$PROJECT" --ledger "$RUN_DIR/ledger" --commit "$commit" \
+    --command "$suite" --exit-code 0 --log "$TEST_TMPDIR/ledger.log" >/dev/null
+  assert_eq 1 "$("$SCRIPTS/checks.sh" ledger --dir "$PROJECT" --ledger "$RUN_DIR/ledger" \
+    --tree "$(git -C "$PROJECT" rev-parse "$commit^{tree}")" --command "$suite" | jq length)" "the entry is on offer"
+}
+
+test_mg_a_ledger_entry_for_the_merge_tree_does_not_stand_in_for_the_ci_gate() {
+  setup_ci
+  ledgered_ticket
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(dispatches)" "the gate ran CI"
+  assert_eq "null 9001" "$(state_get '.tickets["1"].suite | "\(.reused // null) \(.run_id)"')"
+}
+
+test_mg_a_local_gate_runs_the_suite_even_with_a_ledger_entry_for_the_merge_tree() {
+  setup_ci
+  export ARTISAN_MERGE_GATE=local
+  ledgered_ticket
+  rm -f "$TEST_TMPDIR/suite-ran-here"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the local gate did not run the suite"
+  assert_eq "local true" "$(state_get '.tickets["1"].suite | "\(.mode) \(.passed)"')"
+}
+
+# A worker with no suite host runs its full suite on CI on its branch (#543):
+# that run is in tests.full_suite.ci_run, not in the verifier's checks.
+suite_run_on_ci() { # run-conclusion
+  setup_ci
+  gate_workflow "$PROJECT"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m workflow
+  git_quiet -C "$PROJECT" branch -f run/r1 main
+  git_quiet -C "$PROJECT" push -q origin main
+  verified_ticket
+  local commit=""
+  commit=$(state_get '.tickets["1"].evidence.commit')
+  jq -n --arg sha "$commit" --arg c "$1" '{databaseId: 9100, workflowName: "ci.yml", headBranch: "agent/1",
+    displayTitle: "ci (macos=true)", headSha: $sha, event: "workflow_dispatch", status: "completed", conclusion: $c,
+    url: "https://github.com/local/sample/actions/runs/9100", jobs: [{name: "e2e", conclusion: $c}]}' >"$FAKE_GH_DIR/run-9100.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].evidence.tests.full_suite =
+    {where: "ci", ran: true, commit: $sha, passed: true, ci_run: {run_id: 9100, sha: $sha}}' --arg sha "$commit"
+}
+
+test_mg_the_workers_full_suite_run_on_ci_is_reused_for_the_same_tree() {
+  suite_run_on_ci success
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "9100 true" "$(state_get '.tickets["1"].suite | "\(.reused) \(.passed)"')"
+  assert_eq 0 "$(dispatches)" "the merge gate dispatched nothing"
+}
+
+test_mg_a_full_suite_run_the_provider_does_not_confirm_green_runs_the_gate() {
+  suite_run_on_ci failure
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "null 1" "$(state_get '.tickets["1"].suite.reused // null') $(dispatches)"
+}
