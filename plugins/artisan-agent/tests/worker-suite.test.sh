@@ -419,3 +419,14 @@ test_ws_preflight_not_found_text_in_a_suite_that_did_not_exit_127_is_no_missing_
   assert_eq 7 "$RC" "$OUT"
   assert_eq "" "$(jq -r '.reason // ""' <<<"$OUT")"
 }
+
+# A CI run with no verdict still makes a valid tests.full_suite.
+test_ws_a_ci_run_with_no_verdict_is_19_and_says_what_ran_instead() {
+  setup_project; fake_ssh; gate_workflow
+  git -C "$P" remote set-url origin "$TEST_TMPDIR/nowhere.git"
+  ws_default --repo local/sample
+  assert_eq 19 "$RC" "$OUT"
+  assert_eq "ci false" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "could not push"
+  assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
+}

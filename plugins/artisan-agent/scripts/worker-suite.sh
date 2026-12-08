@@ -110,7 +110,7 @@ ci_suite() {
   esac
   jq -nc --arg s "$sha" --arg c "$wf" --argjson rc "$rc" --argjson r "$rec" '
     {where: "ci", ran: ($rc != 19), commit: $s, command: $c}
-    + (if $rc == 19 then {why: $r.why} else
+    + (if $rc == 19 then {why: $r.why, instead: "the guard tests and the covering tests, here"} else
         {passed: ($rc == 0), counts: {passed: null, failed: null},
          summary: "\($r.workflow) concluded \($r.conclusion): \($r.url)"} end)
     + {ci_run: $r}'
