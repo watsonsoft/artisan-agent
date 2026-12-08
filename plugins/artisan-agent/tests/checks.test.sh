@@ -289,3 +289,130 @@ test_c_setup_refuses_a_needs_answer_the_reader_would_reject() {
     assert_contains "$out" "must be capability names" "$bad"
   done
 }
+
+# The results ledger (#546, ADR 0006): checks.sh writes an entry per check it
+# runs, only from a clean checkout of a committed tree, keyed by tree, command
+# and environment (OS plus the check's needs), with its log kept.
+
+test_c_a_check_line_can_mark_itself_non_hermetic_beside_its_needs() {
+  mkdir -p p
+  printf '## Checks\n\n- `./a`: x\n- `./b`: x (non-hermetic)\n- `./c`: x (needs: macos) (non-hermetic)\n- `./d`: x (non-hermetic) (needs: ksp)\n' >p/CODING_STANDARDS.md
+  local json=
+  json=$("$CHECKS" json --dir p)
+  assert_eq '[true,false,false,false]' "$(printf '%s' "$json" | jq -c '[.checks[].hermetic]')"
+  assert_eq '[[],[],["macos"],["ksp"]]' "$(printf '%s' "$json" | jq -c '[.checks[].needs]')"
+  assert_eq './a ./b ./c ./d' "$(printf '%s' "$json" | jq -r '[.checks[].command] | join(" ")')"
+}
+
+# A committed project p with two checks, one of them non-hermetic.
+ledger_project() {
+  mkdir -p p
+  git -C p init -q
+  printf '## Checks\n\n- `echo unit ok`: x\n- `echo e2e ok`: x (non-hermetic)\n' >p/CODING_STANDARDS.md
+  git -C p add -A
+  git -C p -c user.name=t -c user.email=t@t commit -q -m checks
+}
+
+test_c_a_clean_committed_checkout_writes_a_ledger_entry_per_check() {
+  ledger_project
+  local out= tree=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  assert_eq 2 "$(ls led/*.json | wc -l | tr -d ' ')"
+  local entry=
+  entry=$(printf '%s' "$out" | jq -r '.results[0].ledger')
+  [ -f "$entry" ] || fail "results[0].ledger names no file: $entry"
+  assert_eq "$tree" "$(jq -r .tree "$entry")"
+  assert_eq "echo unit ok" "$(jq -r .command "$entry")"
+  assert_eq '{"os":"linux","needs":[]}' "$(jq -c .environment "$entry")"
+  assert_eq true "$(jq -r .passed "$entry")"
+  assert_eq "unit ok" "$(cat "$(jq -r .log "$entry")")"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r '.results[1].ledger')")" "the e2e check is non-hermetic"
+}
+
+test_c_a_dirty_worktree_writes_no_ledger_entry_and_says_why() {
+  ledger_project
+  echo scratch >p/untracked
+  local out=
+  out=$("$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  [ ! -e led ] || [ -z "$(ls led)" ] || fail "a dirty worktree wrote ledger entries: $(ls led)"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[0].ledger')"
+  assert_contains "$(printf '%s' "$out" | jq -r .ledger.why)" "uncommitted"
+}
+
+test_c_a_worker_ledgers_to_the_run_folder_and_runs_each_check_once() {
+  ledger_project
+  printf '## Checks\n\n- `echo x >>../count; echo ok`: x\n' >p/CODING_STANDARDS.md
+  git -C p -c user.name=t -c user.email=t@t commit -qam one
+  local out=
+  out=$(ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$CHECKS" run --worker --dir p --in p --suite ./other) || fail "run failed: $out"
+  assert_eq 1 "$(wc -l <count | tr -d ' ')" "the check ran once"
+  assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger')" "$TEST_TMPDIR/run/ledger/"
+}
+
+test_c_lookup_offers_a_non_hermetic_entry_only_in_its_own_environment() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local tree=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  local look=
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command "$2" | jq length; }
+  assert_eq 1 "$(look linux 'echo e2e ok')" "non-hermetic, same environment"
+  assert_eq 0 "$(look macos 'echo e2e ok')" "non-hermetic, another environment"
+  assert_eq 1 "$(look macos 'echo unit ok')" "hermetic, another environment"
+  assert_eq 0 "$(look linux 'echo other')" "another command"
+  assert_eq 0 "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree 0000 --command 'echo unit ok' | jq length)" "another tree"
+}
+
+test_c_a_suite_joining_a_non_hermetic_check_is_offered_only_in_its_own_environment() {
+  ledger_project
+  local suite= tree= out=
+  suite=$("$CHECKS" suite --dir p)
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command "$suite" \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "the suite joins a non-hermetic check"
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command "$suite" | jq length; }
+  assert_eq 0 "$(look macos)" "another environment"
+  assert_eq 1 "$(look linux)" "its own environment"
+}
+
+test_c_a_suite_entry_needs_what_any_check_it_joins_needs() {
+  mkdir -p p
+  git -C p init -q
+  printf '## Checks\n\n- `echo a`: x (needs: ksp)\n- `echo b`: x (needs: gpu)\n- `echo c`: x\n' >p/CODING_STANDARDS.md
+  git -C p add -A
+  git -C p -c user.name=t -c user.email=t@t commit -q -m checks
+  local suite= out=
+  suite=$("$CHECKS" suite --dir p)
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command "$suite" \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq '["ksp","gpu"]' "$(jq -c .environment.needs "$(printf '%s' "$out" | jq -r .ledger)")"
+  assert_eq true "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "every joined check is hermetic"
+}
+
+test_c_a_command_that_is_no_recorded_check_nor_a_join_of_them_is_not_offered_in_another_environment() {
+  ledger_project
+  local tree= out=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command 'echo unit ok && echo e2e ok' \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "its checks can't be told"
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok && echo e2e ok' | jq length; }
+  assert_eq 0 "$(look macos)" "another environment"
+  assert_eq 1 "$(look linux)" "its own environment"
+}
+
+test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
+  ledger_project
+  printf '## Checks\n\n- `echo built >artifact`: x\n- `echo after`: x\n' >p/CODING_STANDARDS.md
+  git -C p -c user.name=t -c user.email=t@t commit -qam dirtying
+  local out=
+  out=$("$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[0].ledger')" "the dirtying check"
+  assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger_why')" "changed the checkout"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[1].ledger')" "a check after it runs on a dirty tree"
+}

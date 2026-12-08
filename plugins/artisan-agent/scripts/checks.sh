@@ -23,7 +23,7 @@
 #       one that needs a capability this machine lacks (merge-gate.sh show's
 #       capabilities; no machine has ci), whatever its merge gate mode.
 #       Prints nothing when there is none or with none recorded. Exit 0.
-#   checks.sh run   [--file F | --dir D] [--in DIR] [--out FILE] [--worker [--suite CMD] | --leave-ci] [-- FOUND...]
+#   checks.sh run   [--file F | --dir D] [--in DIR] [--out FILE] [--ledger L] [--worker [--suite CMD] | --leave-ci] [-- FOUND...]
 #       runs every recorded check (sh -c, in DIR), all of them, in order, and
 #       prints the results as JSON (the evidence record's "checks"):
 #         {recorded: true, file, results: [{command, passed, exit_code,
@@ -52,7 +52,37 @@
 #       is refused (exit 1) before any check runs.
 #       --out also writes the JSON to FILE (atomically) and each check's full
 #       output beside it, in FILE's name with .logs/<n>.log.
+#       --ledger writes each recorded check's result to the results ledger
+#       L (default: ARTISAN_RUN_DIR/ledger when that is set; none otherwise;
+#       #546, ADR 0006), and only when DIR is a clean checkout of a committed
+#       tree: nothing uncommitted, nothing untracked. An entry,
+#       L/<key>.json beside its log L/<key>.log, is keyed by tree, command and
+#       environment (this machine's OS plus the check's needs):
+#         {tree, commit, command, environment: {os, needs}, hermetic, passed,
+#          exit_code, result, seconds, log, written_at}
+#       and a later run of the same key replaces it. Each result then names
+#       its entry in "ledger", and the output adds ledger: {dir, tree,
+#       commit}; from a dirty checkout no entry is written and ledger is
+#       {dir, written: false, why}. A check that leaves the checkout changed
+#       writes no entry, nor does any check after it: each such result says
+#       why in ledger_why. A FOUND command is never ledgered.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
+#   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
+#       the ledger entries offered for reuse here, as a JSON array: those for
+#       tree T and command C, a hermetic one from any environment, a
+#       non-hermetic one only from this one (OS plus C's recorded needs; the
+#       host a suite ran on is not compared, and an entry from a host whose OS
+#       isn't known is never offered). A command joining several checks, as
+#       `checks.sh suite` does, is non-hermetic when any check it joins is,
+#       and needs what any of them needs. A command that is neither a
+#       recorded check nor such a join is non-hermetic.
+#       No ledger, or nothing in it: []. Exit 0, 2 without T, C or L.
+#   checks.sh record [--dir D] [--ledger L] --commit S --command C --exit-code N --log F [--host H] [--seconds N]
+#       writes the ledger entry for C run on S in a fresh clone of it (the
+#       worker's full suite, worker-suite.sh), so the suite's result is in the
+#       ledger too and its environment names the host it ran on ({os, needs,
+#       host}; os null unless H is this machine). Prints {ledger: <entry>}, or
+#       {ledger: null, ledger_why} with no ledger. Exit 0, 1 unknown S, 2 usage.
 #
 # F defaults to D/CODING_STANDARDS.md; D and DIR default to the top of the
 # git checkout holding the current directory (or the current directory).
@@ -75,7 +105,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE=
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -88,6 +118,14 @@ parse() { # the options shared by every command
       --worker) WORKER=1; shift ;;
       --leave-ci) LEAVE_CI=1; shift ;;
       --suite) [ $# -ge 2 ] || usage; SUITE=$2; shift 2 ;;
+      --ledger) [ $# -ge 2 ] || usage; LEDGER=$2; shift 2 ;;
+      --tree) [ $# -ge 2 ] || usage; TREE=$2; shift 2 ;;
+      --command) [ $# -ge 2 ] || usage; COMMAND=$2; shift 2 ;;
+      --commit) [ $# -ge 2 ] || usage; COMMIT=$2; shift 2 ;;
+      --exit-code) [ $# -ge 2 ] || usage; EXIT_CODE=$2; shift 2 ;;
+      --log) [ $# -ge 2 ] || usage; LOGFILE=$2; shift 2 ;;
+      --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
+      --seconds) [ $# -ge 2 ] || usage; SECONDS_TOOK=$2; shift 2 ;;
       --) shift; FOUND=("$@"); break ;;
       *) usage ;;
     esac
@@ -140,6 +178,122 @@ cmd_ci_only() {
   ci_only_json "$json" | jq -r '.[].command'
 }
 
+# host_os: macos, linux or windows (ARTISAN_HOST_OS stands in for uname, as
+# in merge-gate.sh).
+host_os() {
+  if [ -n "${ARTISAN_HOST_OS:-}" ]; then printf '%s\n' "$ARTISAN_HOST_OS"; return 0; fi
+  case "$(uname -s)" in
+    Darwin) echo macos ;;
+    MINGW* | MSYS* | CYGWIN*) echo windows ;;
+    *) echo linux ;;
+  esac
+}
+
+# JOINED_JQ: jq definitions. joined($c) is the recorded checks command $c
+# runs: the one it equals, or those it joins as "( a ) && ( b )" (what
+# `checks.sh suite` and worker-suite.sh build); [] for any other command.
+JOINED_JQ='
+def split_joined($cs):
+  . as $s
+  | if $s == "" then []
+    else first(($cs[] | "( " + . + " )") as $p
+      | if $s == $p then [$p]
+        elif ($s | startswith($p + " && ")) then
+          ($s[(($p + " && ") | length):] | split_joined($cs)) as $rest
+          | if $rest == null then empty else [$p] + $rest end
+        else empty end) // null
+    end;
+def joined($c):
+  (.checks // []) as $checks
+  | [$checks[] | select(.command == $c)] as $exact
+  | if $exact != [] then [$exact[0]]
+    else ($c | split_joined([$checks[].command])) as $parts
+      | if $parts == null then []
+        else [$parts[] as $p | first($checks[] | select("( " + .command + " )" == $p))]
+        end
+    end;
+'
+
+# environment_of json command: {os, needs} for a recorded command here; a
+# joined command needs every capability any check it joins needs.
+environment_of() {
+  printf '%s' "$1" | jq -c --arg c "$2" --arg os "$(host_os)" \
+    "$JOINED_JQ"'{os: $os, needs: (reduce joined($c)[].needs[] as $n ([]; if any(.[]; . == $n) then . else . + [$n] end))}'
+}
+
+# ledger_key tree command environment: the entry's file name, without suffix.
+ledger_key() { printf '%s\0%s\0%s' "$1" "$2" "$3" | git hash-object --stdin; }
+
+# ledger_open: sets LEDGER_TREE and LEDGER_COMMIT when IN is a clean
+# checkout of a committed tree, else LEDGER_WHY.
+LEDGER_TREE= LEDGER_COMMIT= LEDGER_WHY= LEDGER_DIRTIED=
+ledger_open() {
+  if ! LEDGER_COMMIT=$(git -C "$IN" rev-parse --verify -q HEAD 2>/dev/null); then
+    LEDGER_WHY="$IN is not a git checkout with a commit"
+  elif [ -n "$(git -C "$IN" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
+    LEDGER_WHY="uncommitted or untracked changes in $IN: a ledger entry comes only from a clean checkout of a committed tree"
+  else
+    LEDGER_TREE=$(git -C "$IN" rev-parse 'HEAD^{tree}')
+    mkdir -p "$LEDGER" || die "could not make the ledger $LEDGER"
+    LEDGER=$(cd "$LEDGER" && pwd)
+    return 0
+  fi
+  LEDGER_COMMIT=
+}
+
+# ledger_write json command rc result seconds logfile [environment]: writes
+# the entry and prints its path.
+ledger_write() {
+  local env="${7:-}" key="" hermetic=""
+  [ -n "$env" ] || env=$(environment_of "$1" "$2")
+  # a joined command is non-hermetic when any check it joins is; a command
+  # that is neither a recorded check nor a join of them can't be vouched for
+  hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'joined($c) | length > 0 and all(.[]; .hermetic != false)')
+  key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
+  cp "$6" "$LEDGER/$key.log"
+  jq -n --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
+    --argjson hermetic "$hermetic" --argjson rc "$3" --arg r "$4" --argjson sec "$5" \
+    --arg log "$LEDGER/$key.log" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{tree: $tree, commit: $commit, command: $c, environment: $env, hermetic: $hermetic,
+      passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at}' \
+    >"$LEDGER/$key.json.tmp.$$"
+  mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json"
+  printf '%s\n' "$LEDGER/$key.json"
+}
+
+cmd_ledger() {
+  [ -n "$TREE" ] && [ -n "$COMMAND" ] && [ -n "$LEDGER" ] || usage
+  local json="" env="" f=""
+  json=$(recorded_json)
+  env=$(environment_of "$json" "$COMMAND")
+  { for f in "$LEDGER"/*.json; do [ -f "$f" ] && cat "$f"; done; } |
+    jq -cs --arg t "$TREE" --arg c "$COMMAND" --argjson env "$env" \
+      '[.[] | select(.tree == $t and .command == $c
+        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]'
+}
+
+cmd_record() {
+  [ -n "$COMMIT" ] && [ -n "$COMMAND" ] && [ -n "$LOGFILE" ] || usage
+  case "$EXIT_CODE$SECONDS_TOOK" in *[!0-9]*) usage ;; esac
+  [ -n "$EXIT_CODE" ] || usage
+  if [ -z "$LEDGER" ]; then
+    jq -nc '{ledger: null, ledger_why: "no ledger: ARTISAN_RUN_DIR is not set and no --ledger was given"}'
+    return 0
+  fi
+  local json="" env="" os=null last=""
+  LEDGER_COMMIT=$(git -C "$IN" rev-parse --verify -q "$COMMIT^{commit}") || die "no commit $COMMIT in $IN"
+  LEDGER_TREE=$(git -C "$IN" rev-parse "$COMMIT^{tree}")
+  mkdir -p "$LEDGER" || die "could not make the ledger $LEDGER"
+  LEDGER=$(cd "$LEDGER" && pwd)
+  json=$(recorded_json)
+  # shellcheck source=lib/remote-suite-lib.sh
+  . "$SCRIPT_DIR/lib/remote-suite-lib.sh"
+  if [ -z "$HOST" ] || suite_host_is_local "$HOST"; then os=$(jq -nc --arg o "$(host_os)" '$o'); fi
+  env=$(environment_of "$json" "$COMMAND" | jq -c --argjson os "$os" --arg h "$HOST" '.os = $os | .host = (if $h == "" then null else $h end)')
+  last=$(awk 'NF { l = $0 } END { print l }' "$LOGFILE" | cut -c1-200)
+  jq -nc --arg e "$(ledger_write "$json" "$COMMAND" "$EXIT_CODE" "$last" "$SECONDS_TOOK" "$LOGFILE" "$env")" '{ledger: $e}'
+}
+
 cmd_run() {
   local json= recorded= logs= i=0 t0=0 took=0 rc= cmd= last= results='[]' out= suite= skipped='[]' ci='[]'
   json=$(recorded_json)
@@ -161,6 +315,7 @@ EOF
   if [ "$WORKER$LEAVE_CI" != 00 ] && [ "$recorded" = true ]; then
     ci=$(ci_only_json "$json")
   fi
+  if [ -n "$LEDGER" ] && [ "$recorded" = true ]; then ledger_open; fi
   if [ -n "$OUT" ]; then
     logs="${OUT%.json}.logs"
     mkdir -p "$(dirname "$OUT")" "$logs"
@@ -188,16 +343,35 @@ EOF
     last=$(awk 'NF { l = $0 } END { print l }' "$tmp" | cut -c1-200)
     local log=
     if [ -n "$logs" ]; then cp "$tmp" "$logs/$i.log"; log="$logs/$i.log"; fi
-    results=$(printf '%s' "$results" | jq -c --arg c "$cmd" --argjson rc "$rc" --arg r "$last" --arg log "$log" --argjson sec "$took" \
-      '. + [{command: $c, passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec} + (if $log != "" then {log: $log} else {} end)]')
+    local entry="" entry_why=""
+    if [ -n "$LEDGER_TREE" ] && [ -n "$(git -C "$IN" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
+      LEDGER_TREE=
+      LEDGER_DIRTIED="this check changed the checkout, so neither it nor a check after it is ledgered"
+      entry_why=$LEDGER_DIRTIED
+    elif [ -n "$LEDGER_TREE" ]; then
+      entry=$(ledger_write "$json" "$cmd" "$rc" "$last" "$took" "$tmp")
+    elif [ -n "$LEDGER_DIRTIED" ]; then
+      entry_why="an earlier check changed the checkout"
+    fi
+    results=$(printf '%s' "$results" | jq -c --arg c "$cmd" --argjson rc "$rc" --arg r "$last" --arg log "$log" --argjson sec "$took" --arg entry "$entry" --arg why "$entry_why" \
+      '. + [{command: $c, passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec} + (if $log != "" then {log: $log} else {} end)
+            + (if $entry != "" then {ledger: $entry} else {} end)
+            + (if $why != "" then {ledger_why: $why} else {} end)]')
   done
   rm -f "$tmp"
-  out=$(jq -n --argjson j "$json" --argjson res "$results" --argjson skipped "$skipped" --argjson ci "$ci" --args '
+  local ledger_info=null
+  if [ -n "$LEDGER_COMMIT" ]; then
+    ledger_info=$(jq -nc --arg d "$LEDGER" --arg t "$(git -C "$IN" rev-parse "$LEDGER_COMMIT^{tree}")" --arg c "$LEDGER_COMMIT" '{dir: $d, tree: $t, commit: $c}')
+  elif [ -n "$LEDGER_WHY" ]; then
+    ledger_info=$(jq -nc --arg d "$LEDGER" --arg w "$LEDGER_WHY" '{dir: $d, written: false, why: $w}')
+  fi
+  out=$(jq -n --argjson ledger "$ledger_info" --argjson j "$json" --argjson res "$results" --argjson skipped "$skipped" --argjson ci "$ci" --args '
     $ARGS.positional as $found
     | if $j.recorded then
         {recorded: true, file: $j.file, results: $res,
          not_run: ($skipped + [$found[] | select(. as $f | [$j.checks[].command] | index($f) | not)])}
         + (if $ci == [] then {} else {ci_only: [$ci[].command]} end)
+        + (if $ledger == null then {} else {ledger: $ledger} end)
       else
         {recorded: false, file: $j.file, reason: $j.reason,
          fallback: ("no recorded checks (\($j.reason)): found "
@@ -222,5 +396,7 @@ case "$cmd" in
   suite) cmd_suite ;;
   run) cmd_run ;;
   ci-only) cmd_ci_only ;;
+  ledger) cmd_ledger ;;
+  record) cmd_record ;;
   *) usage ;;
 esac
