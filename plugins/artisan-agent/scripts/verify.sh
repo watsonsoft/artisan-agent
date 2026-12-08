@@ -383,7 +383,7 @@ cmd_start() {
     ckrec=${ckrec%%$'\n'*}
     if [ "$ckrec" = true ]; then
       printf -- '- The recorded checks (%s, `## Checks`; each proven to fail at setup). Run exactly these, from your checkout, with this one command. It writes their results where the judge reads them; a verdict without them is an error. Where the results ledger already holds every one for this commit, the command runs one of them, picked at random, and takes the others from the ledger: run no other yourself:\n' "$std"
-      printf '    $ %q run --reuse%s --file %q --out %q\n' "$PLUGIN_DIR/scripts/checks.sh" \
+      printf '    $ %q run%s --file %q --out %q --reuse\n' "$PLUGIN_DIR/scripts/checks.sh" \
         "$([ "$worker" = 0 ] || printf ' --worker'; [ "$leaveci" = 0 ] || printf ' --leave-ci'; [ -z "$leave" ] || printf ' --suite %q' "$leave")" "$std" "$cout"
       [ -z "$cklines" ] || printf '%s\n' "$cklines"
       printf '  A red one makes every criterion it bears on unmet: cite it in that criterion'"'"'s evidence.checks. If you can'"'"'t tie it to any criterion, every criterion is unmet.\n'

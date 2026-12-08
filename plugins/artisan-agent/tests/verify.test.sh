@@ -1014,8 +1014,11 @@ test_v_a_ledger_that_does_not_cover_the_commit_leaves_every_check_to_run() {
   make_project
   two_checks
   hand_in HEAD 1.1 "$TEST_TMPDIR/ledger"
-  rm "$(grep -l '"command": "echo two' "$TEST_TMPDIR/ledger"/*.json)"
   local wt="$TEST_TMPDIR/hand-in-1.1" out=
+  out=$("$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/empty-ledger")
+  assert_eq "one two" "$(ran)" "an empty ledger covers nothing"
+  : >"$TEST_TMPDIR/ran"
+  rm "$(grep -l '"command": "echo two' "$TEST_TMPDIR/ledger"/*.json)"
   out=$("$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/ledger")
   assert_eq "one two" "$(ran)"
   assert_eq null "$(jq -c .spot_check <<<"$out")"

@@ -283,7 +283,7 @@ offered() {
   local env="" f=""
   env=$(environment_of "$1" "$3")
   for f in "$LEDGER"/*.json; do
-    [ -f "$f" ] && jq -c --arg f "$f" '{file: $f, entry: .}' "$f"
+    if [ -f "$f" ]; then jq -c --arg f "$f" '{file: $f, entry: .}' "$f"; fi
   done | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
     '[.[] | select(.entry | .tree == $t and .command == $c
        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]
