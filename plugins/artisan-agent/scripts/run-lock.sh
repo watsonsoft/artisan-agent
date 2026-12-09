@@ -12,6 +12,8 @@
 #       on the tracker (gh), an open ticket labelled in-run. Runs whose folder
 #       is live here don't count. Any found: exit 4, printing one line each,
 #       "branch run/<id>", "snapshot runs/<id>" or "ticket #<n> <title>".
+#       Neither branch counts for a run that ended here or whose snapshot says
+#       it ended (a stale snapshot of one ended here is named on stderr, #611).
 #       A remote or tracker it can't reach is skipped, with "remote not
 #       checked: …" or "tracker not checked: …" on stderr, as before #430.
 #   --local     only the lock here, as before #430 (no network): the hooks and
@@ -71,7 +73,7 @@ is_in() { # word list...
 # Lines for run/ and runs/ branches on the remote; "remote not checked" on
 # stderr when it can't be read.
 remote_runs() { # main remote here-ids...
-  local main=$1 remote=$2 heads= head= sha= ref= id= state=
+  local main=$1 remote=$2 heads= head= sha= ref= id= state= ended=' '
   shift 2
   export GIT_TERMINAL_PROMPT=0
   git -C "$main" remote get-url "$remote" >/dev/null 2>&1 \
@@ -84,23 +86,29 @@ remote_runs() { # main remote here-ids...
   git -C "$main" fetch -q "$remote" "+refs/heads/$head:refs/remotes/$remote/$head" \
     "+refs/heads/run/*:refs/remotes/$remote/run/*" "+refs/heads/runs/*:refs/remotes/$remote/runs/*" 2>/dev/null \
     || { echo "run-lock.sh: remote not checked: could not fetch from $remote" >&2; return 0; }
+  # Snapshots first: an ended one frees its run/<id> too (#611, #649).
   while read -r sha ref; do
-    case "$ref" in
-      refs/heads/run/*)
-        id=${ref#refs/heads/run/}
-        is_in "$id" "$@" && continue
-        git -C "$main" merge-base --is-ancestor "$sha" "refs/remotes/$remote/$head" 2>/dev/null && continue
-        echo "branch run/$id"
-        ;;
-      refs/heads/runs/*)
-        id=${ref#refs/heads/runs/}
-        is_in "$id" "$@" && continue
-        state=$(git -C "$main" show "$sha:.artisan-agent/runs/$id/state.json" 2>/dev/null || true)
-        jq -e '(.end_gate.status // "") == "ended"' <<<"$state" >/dev/null 2>&1 && continue
-        echo "snapshot runs/$id"
-        ;;
-    esac
-  done < <(awk '$1 != "ref:" && $2 ~ /^refs\/heads\/runs?\// { print $1, $2 }' <<<"$heads")
+    case "$ref" in refs/heads/runs/*) ;; *) continue ;; esac
+    id=${ref#refs/heads/runs/}
+    is_in "$id" "$@" && continue
+    state=$(git -C "$main" show "$sha:.artisan-agent/runs/$id/state.json" 2>/dev/null || true)
+    if jq -e '(.end_gate.status // "") == "ended"' <<<"$state" >/dev/null 2>&1; then
+      ended="$ended$id "
+    elif run_ended "$main/.artisan-agent/runs/$id"; then
+      echo "run-lock.sh: runs/$id is stale: the run ended here" >&2
+    else
+      echo "snapshot runs/$id"
+    fi
+  done < <(awk '$1 != "ref:" { print $1, $2 }' <<<"$heads")
+  while read -r sha ref; do
+    case "$ref" in refs/heads/run/*) ;; *) continue ;; esac
+    id=${ref#refs/heads/run/}
+    is_in "$id" "$@" && continue
+    case "$ended" in *" $id "*) continue ;; esac
+    run_ended "$main/.artisan-agent/runs/$id" && continue
+    git -C "$main" merge-base --is-ancestor "$sha" "refs/remotes/$remote/$head" 2>/dev/null && continue
+    echo "branch run/$id"
+  done < <(awk '$1 != "ref:" { print $1, $2 }' <<<"$heads")
 }
 
 # Lines for open in-run tickets not in a run here; "tracker not checked" on
