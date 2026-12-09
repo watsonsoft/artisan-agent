@@ -191,3 +191,11 @@ test_a_stack_nothing_picks_for_keeps_a_blank_row_of_its_own() {
   plan
   assert_eq "jobs|lint||none" "$(picked '.category == "lint"')"
 }
+
+# A coverage tool only reports: the check fails on the floor the ratchet holds.
+test_the_starter_coverage_check_holds_a_threshold() {
+  setup
+  plan
+  assert_contains "$(jq -r '.rows[] | select(.category == "coverage") | .proof' <<<"$PLAN")" \
+    'below the floor coverage-ratchet.sh holds'
+}

@@ -1,6 +1,6 @@
 # Starter standards
 
-The neutral starter `/artisan-agent:ci` plans from where a team has no pick (#554). It has the shape of an Agent standards repo's `CODING_STANDARDS.md`, so a team can copy a line into theirs and change it.
+The neutral starter `/artisan-agent:ci` plans from where a team has no pick (#554). It has the shape of an Agent standards repo's `CODING_STANDARDS.md`, so a team can copy a line into theirs and change it. Every coverage pick runs under the coverage ratchet (`coverage-ratchet.sh`), which is its threshold.
 
 A category line is `- <category>: <the deliberate break that proves its check fails>`. A pick line is ``- <stack>, <category>: `<tool>`, over `<alternative>`: <why it lost>``, ending with `(needs: a, b)` or `(scheduled)` where they apply. The stack is a name the architecture sketch uses, or `any` for one check over the whole repo. The test levels (`unit tests`, `integration tests`, `e2e tests`) are planned from the sketch whatever the categories say.
 
@@ -11,7 +11,7 @@ A category line is `- <category>: <the deliberate break that proves its check fa
 - unit tests: an assertion in a unit test inverted
 - integration tests: an assertion in an integration test inverted
 - e2e tests: an assertion in a user journey's test inverted
-- coverage: a function added with no test
+- coverage: untested code added until coverage falls below the floor coverage-ratchet.sh holds
 - SAST: a call to `eval` on user input added
 - dependency audit: a dependency with a known advisory added
 - secrets: a fake access key committed
