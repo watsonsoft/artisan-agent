@@ -108,3 +108,11 @@ Examples:
 How the project's CI is built (sharding, caching, skipping a passed tree, retries and quarantine, the gate command, timings) is a checklist setup prints after the checks, `references/ci.md` (#196).
 
 Out of scope here: reading `pr-boundaries` (#71), proving checks fail (setup, `skills/setup/PROJECT.md`), team- or individual-level checks.
+
+## Coverage ratchet and quarantine (#551)
+
+The plugin ships two checks a project copies into its own repo from `${CLAUDE_PLUGIN_ROOT}/templates/ci/`, so CI runs them without the plugin. Each is recorded under `## Checks` like any other.
+
+**Coverage ratchet** (`coverage-ratchet.sh`): the floor is committed in `.artisan-agent/coverage-floor`. An existing repo's starts at its measured coverage, rounded down, and a new repo's at the team floor (`init`). Only the Artisan raises it. A tool with a threshold flag gets the floor through that flag (`coverage-ratchet.sh floor`). A tool without one (kcov, Unity) gets `check --report <file>` as a comparison step after it. Prove it by deleting a test.
+
+**Quarantine** (`quarantine-check.sh`): `quarantine.txt` lists known-flaky tests, one per line as `<test> <owner ticket> expires <YYYY-MM-DD> <why>`. `run -- <test command>` runs the tests, and a quarantined one can't fail it. An expired entry fails it. The command writes each failed test's name to `$QUARANTINE_FAILED`.
