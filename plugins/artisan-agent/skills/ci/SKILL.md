@@ -1,6 +1,6 @@
 ---
 name: ci
-description: CI planning skill. Scans the repo's build files, workflows, Dockerfiles, deploy configs and journeys, reads its personas, ADRs and README, shows one architecture sketch (a row per component with its stack, the I/O it owns, the user journeys it serves and its deploy target, blank where nothing states it), lets the Artisan correct it once, and keeps it in .artisan-agent/ci.md; a rerun shows what the repo changed since. Use when project setup hands off to it, when the Artisan says "set up CI", "plan CI", "show the architecture sketch" or runs /artisan-agent:ci, or after a yes to the CI question at craft.
+description: CI planning skill. Scans the repo's build files, workflows, Dockerfiles, deploy configs and journeys, reads its personas, ADRs and README, shows one architecture sketch (a row per component with its stack, the I/O it owns, the user journeys it serves and its deploy target, blank where nothing states it), lets the Artisan correct it once, and keeps it in .artisan-agent/ci.md, then proposes the CI plan, one row per check, for approval; a rerun shows what the repo changed since. Use when project setup hands off to it, when the Artisan says "set up CI", "plan CI", "show the architecture sketch" or runs /artisan-agent:ci, or after a yes to the CI question at craft.
 ---
 
 Wherever you put something in front of the Artisan, follow `${CLAUDE_PLUGIN_ROOT}/ARTISAN.md`. Use the glossary's words: architecture sketch, component, user journey, persona.
@@ -18,4 +18,15 @@ The script is `${CLAUDE_PLUGIN_ROOT}/skills/ci/scripts/ci-sketch.sh`; run it wit
 5. **The Artisan corrects it once.** Take their corrections in one round: fill blanks, fix cells, add or remove rows. Ask about nothing they left alone.
 6. **Write it.** Drop the source names you added in step 3, then pipe the corrected rows, as a JSON array, to `ci-sketch.sh write`. It writes the sketch section of `.artisan-agent/ci.md`, keeps every other section of that file, and records the current scan for the next rerun's diff. Check it with `ci-sketch.sh read`. The file is committed with the setup PR, or with this skill's own PR when run alone.
 
-The next journey step is Approve the CI plan. This skill doesn't build it yet: after writing the sketch, tell the Artisan it is recorded in `.artisan-agent/ci.md` and stop.
+Then go on to the plan.
+
+## Approve the CI plan
+
+The script is `${CLAUDE_PLUGIN_ROOT}/skills/ci/scripts/ci.sh`; run it with `bash` from the repo root.
+
+1. **Plan.** Run `ci.sh plan`. From the recorded sketch it plans one row per check: unit tests for every component, integration tests where it owns I/O, e2e tests where it serves a user journey, and each check category, from the Agent standards repo's picks or the starter catalogue (`${CLAUDE_PLUGIN_ROOT}/templates/ci/starter-standards.md`). It writes the `## CI plan` section of `.artisan-agent/ci.md` and prints the plan as JSON. A standards repo or pick line it can't read stops it: show the error rather than planning without the team's picks.
+2. **Show the plan.** When `drift` isn't empty, put that line first. Then one table with the rows as written: component, category, tool, the strongest alternative and why it lost, `needs`, how it's proven, gate or scheduled, and where the pick comes from. Waivers and unproven checks are rows of their own, so keep every one. A row with no tool has no pick anywhere: say so and ask which to use. A waiver skips checks only when it names the category as the table writes it (`e2e tests`, or `dependency audit at the gate`); point out one that reads like a skip but left its rows in.
+3. **Show the drafted picks.** When `drafts` isn't empty, list those lines as picks the team hasn't made, for the Artisan to add to the standards repo's `## Check tools`. Don't write to that repo yourself.
+4. **Wait for approval.** Nothing is built, installed or filed until the Artisan approves the plan. A change they ask for goes into the table in `.artisan-agent/ci.md`, or into the sketch, a waiver or the team's picks followed by `ci.sh plan` again, which rewrites the table.
+
+The next journey step is Build or pick recommendations. This skill doesn't build it yet: after approval, tell the Artisan the plan is recorded in `.artisan-agent/ci.md` and stop.
