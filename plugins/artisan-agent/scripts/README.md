@@ -316,7 +316,7 @@ The rest of the `merge-gate.sh ci` row, one clause per line:
 - the run is read from GitHub (#212): it must be a `workflow_dispatch` run of the gate workflow
 - and its name must show at least one `key=value` input, each at the default the workflow file declares at W
 - otherwise the gate logs `not reusing run ID: <why>` on stderr and runs CI
-- The run `wave.sh` offers is the worker's CI-only checks' run, else its full suite's (#548); it never offers a results ledger entry, and a local gate always runs the suite.
+- The run `wave.sh` offers is the worker's CI-only checks' run, else its full suite's (#548); it never offers a results ledger entry, and a local gate always runs the suite, less any check the machine lacks a capability for (#575).
 - A run short of runners (#258): its only jobs that did not pass are `cancelled` with GitHub's "not acquired by Runner" annotation (`gh api repos/O/N/check-runs/<job id>/annotations`) and every job that ran passed. That is no verdict yet: no base check, no attempt
 - the gate waits each of `--runner-waits` minutes (default `15 30`), reruns only those jobs on the same run (`gh run rerun --failed`), waits up to a fresh M minutes for that attempt and judges it again; the record gains `runner_reruns: [{attempt, waited_minutes, jobs, conclusion}]`
 - with the waits used up and runners still missing it exits 19, its `why` starting `no runner:` and naming the jobs; a cancel without the annotation, or beside a failed job, is judged as before
