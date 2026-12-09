@@ -129,11 +129,16 @@
 #                  minutes_per_merge, from_runs, note?}, the expected CI
 #                  minutes per merge from the gate workflow's recent runs
 #                  (merge-gate.sh minutes). Absent on a local machine.
-#   local_gate_skipped_checks  [{command, needs}]: on a local merge gate,
-#                  the recorded checks this machine can't run (checks.sh
+#   unrunnable_checks  [{command, needs, missing, fixes}]: with no gate
+#                  workflow, the recorded checks this machine can't run
+#                  (checks.sh unrunnable, #576): every attempt fails on one.
+#                  Shown under "Needs your attention" with the fixes; never
+#                  blocks approval. [] when none.
+#   local_gate_skipped_checks  [{command, needs}]: on a local merge gate
+#                  with a gate workflow, the recorded checks this machine can't run (checks.sh
 #                  ci-only), which the gate never covers (#462, #542); shown under "Needs your
 #                  attention" with the mode's source; never blocks approval.
-#                  [] on a CI gate or with no recorded checks.
+#                  [] on a CI gate, with no gate workflow or with no recorded checks.
 #
 # Estimates, in estimated dollars:
 #   history   when past merged tickets on the same model have logged costs
@@ -334,8 +339,14 @@ cmd_build() {
   # a CI gate.
   local unmet=""
   unmet=$("$SCRIPT_DIR/checks.sh" ci-only ${where[@]+"${where[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))') || exit 1
-  out=$(printf '%s' "$out" | jq --argjson c "$checks" --argjson unmet "$unmet" '.local_gate_skipped_checks =
-    (if .merge_gate_mode.mode == "local" and $c.recorded
+  # With no gate workflow no CI run covers such a check either (#576), so it is
+  # flagged as one nothing can run, whatever the gate mode.
+  local unrunnable='[]'
+  if [ -z "$(jq -r '.config.ci_gate.workflow // empty' <<<"$out")" ]; then
+    unrunnable=$("$SCRIPT_DIR/checks.sh" unrunnable --json ${where[@]+"${where[@]}"}) || exit 1
+  fi
+  out=$(printf '%s' "$out" | jq --argjson c "$checks" --argjson unmet "$unmet" --argjson none "$unrunnable" '.unrunnable_checks = $none | .local_gate_skipped_checks =
+    (if .merge_gate_mode.mode == "local" and $c.recorded and (.config.ci_gate.workflow // "") != ""
      then [$c.checks[] | select(.command as $k | $unmet | index($k)) | {command, needs}] else [] end)')
   if [ "$gate" = ci ]; then
     wf=$(printf '%s' "$out" | jq -r '.config.ci_gate.workflow // empty')
@@ -608,8 +619,10 @@ cmd_render() {
         (if .delay_minutes > 0 then "Building this by hand delays the run\(if .on_critical_path then " (it is on the critical path)" else " (its hands-on time exceeds its slack)" end): the run finishes about \(.delay_minutes) minutes later, and \(.dependents | map(ticket(.)) | join(", ") | if . == "" then "nothing" else . end) waits for it. Confirm the delay, or choose a ticket off the critical path." else "\(if .on_critical_path then "On the critical path, but no delay is expected" else "Off the critical path" end): the run is not delayed. It is held without dispatch, built in its own worktree, and goes through the same verifier, suite and merge as a worker'"'"'s ticket." end),
         "" end),
       ( if (($p.human_check_flags // []) + ($p.open_decision_flags // [])) == [] and $p.worktree_setup_warning == null
-              and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] then empty
+              and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] and ($p.unrunnable_checks // []) == [] then empty
         else "### Needs your attention" end ),
+      ( ($p.unrunnable_checks // [])[]
+        | "**This machine can'"'"'t run `\(.command)` (`needs: \(.needs | join(", "))`) and the project records no gate workflow**, so every attempt of every ticket fails on it. Fixes: \(.fixes). A warning only: it does not block approval.", "" ),
       ( ($p.open_decision_flags // []) | if length == 0 then empty else
         "| Ticket | Open decision | Harm | Recommendation |",
         "|---|---|---|---|",
@@ -714,8 +727,7 @@ cmd_render() {
           elif ($p.merge_gate_mode.source | endswith("/config.yml")) then "the project config (`merge_gate: \($p.merge_gate_mode.setting)` in `.artisan-agent/config.yml`)"
           elif ($p.merge_gate_mode.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \($p.merge_gate_mode.setting)`)"
           else "the default (`auto`: CI with a recorded gate workflow, else local)" end). \(
-          if $p.merge_gate_mode.setting == "auto" then "Record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`) to run it on CI."
-          elif $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "Set `ARTISAN_MERGE_GATE=ci` to run it on CI."
+          if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "Set `ARTISAN_MERGE_GATE=ci` to run it on CI."
           else "Set `merge_gate: ci` there to run it on CI." end) A warning only: it does not block approval.",
           "" ) end ),
       ( $p.merge_gate // null | if . == null or .mode != "ci" then empty else
