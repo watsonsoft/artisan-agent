@@ -94,7 +94,7 @@ test_existing_code_without_tests_becomes_ready_for_agent_tickets() {
 test_the_starter_pins_every_third_party_action_by_sha() {
   setup
   build
-  local uses
+  local uses=""
   uses=$(grep -hE '^\s*-?\s*uses:' "$R"/.github/workflows/*.yml || true)
   [ -n "$uses" ] || fail "the starter uses no action at all"
   printf '%s\n' "$uses" | grep -vqE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' && fail "an action isn't pinned by SHA: $uses"
@@ -107,7 +107,7 @@ test_run_alone_the_skill_opens_its_own_pr() {
   local gh="$TEST_TMPDIR/gh"
   printf '#!/usr/bin/env bash\necho "$@" >>"%s/gh.log"\necho https://example.com/pr/1\n' "$TEST_TMPDIR" >"$gh"
   chmod +x "$gh"
-  local out
+  local out=""
   out=$(GH_BIN="$gh" "$CI" pr --repo "$R") || fail "ci.sh pr failed"
   assert_contains "$out" "https://example.com/pr/1"
   git -C "$TEST_TMPDIR/origin.git" rev-parse --verify -q artisan/ci-harness >/dev/null || fail "the branch wasn't pushed"
