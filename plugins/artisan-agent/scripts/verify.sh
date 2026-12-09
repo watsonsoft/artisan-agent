@@ -681,6 +681,16 @@ cmd_judge() {
   local id="verify-$t" cls= verdict=
   cls=$(classify "$id" "$v")
   case "$cls" in running*) state_die 8 "verify.sh: #$t's verifier is still running" ;; esac
+  # The verifier stage ended (#549): every verifier of this worker attempt,
+  # summed, so judging again changes nothing.
+  local ex="$RUN_DIR/results/$id.$v.exit.json"
+  jq -e . "$ex" >/dev/null 2>&1 || ex=/dev/null
+  apply "$STATE_JQ_DEFS"'
+    (($ex[0].finished_at? | iso_epoch) // $now) as $end
+    | .tickets[$t].verifications |= map(if .attempt == $v then .seconds = ([$end - .started_at, 0] | max) else . end)
+    | stage_seconds($t; $n; "verifier";
+        [.tickets[$t].verifications[] | select(.worker_attempt == $n) | .seconds // 0] | add)' \
+    --arg t "$t" --argjson v "$v" --argjson n "$n" --slurpfile ex "$ex"
   verdict="$RUN_DIR/results/$id.$v.result.json"
 
   local vcost= wcost=
