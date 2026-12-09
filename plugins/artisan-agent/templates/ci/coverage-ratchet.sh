@@ -30,7 +30,7 @@ read_report() {
   [ -f "$1" ] || die "no coverage report at $1"
   case "$1" in
     *.json) jq -er '.percent_covered' "$1" || die "$1 has no percent_covered" ;;
-    *.xml) sed -n 's/.*<Linecoverage>\([^<]*\)<\/Linecoverage>.*/\1/p' "$1" | sed -n 1p ;;
+    *.xml) sed -n 's/.*<Linecoverage>\([^<%]*\)%\{0,1\}<\/Linecoverage>.*/\1/p' "$1" | sed -n 1p ;;
     *) die "can't read $1: pass --percent" ;;
   esac
 }

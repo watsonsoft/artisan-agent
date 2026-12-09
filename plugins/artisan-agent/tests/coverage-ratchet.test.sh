@@ -67,3 +67,9 @@ test_a_missing_floor_or_unreadable_coverage_fails() {
   echo high >.artisan-agent/coverage-floor
   assert_status 2 "$RATCHET" check --percent 100
 }
+
+test_a_summary_that_writes_the_percent_sign_is_read() {
+  echo '<Linecoverage>71.4%</Linecoverage>' >Summary.xml
+  "$RATCHET" init --percent 71 >/dev/null
+  assert_status 0 "$RATCHET" check --report Summary.xml
+}

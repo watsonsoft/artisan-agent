@@ -69,3 +69,17 @@ test_no_list_quarantines_nothing() {
   assert_status 1 "$CHECK" run -- bash suite.sh x
   assert_status 2 "$CHECK" --list nowhere.txt check
 }
+
+# A runner killed part way has tests it never ran, whatever it had named.
+test_a_killed_run_is_never_excused() {
+  echo 'x #1 expires 2027-01-01' >quarantine.txt
+  assert_status 137 "$CHECK" run -- sh -c 'echo x >"$QUARANTINE_FAILED"; kill -9 $$'
+}
+
+test_a_day_its_month_does_not_have_is_not_a_date() {
+  local day=
+  for day in 2099-02-30 2099-04-31; do
+    echo "x #1 expires $day" >quarantine.txt
+    assert_status 1 "$CHECK" check
+  done
+}

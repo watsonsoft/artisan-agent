@@ -9,8 +9,8 @@
 #   run    run the test command, then check the list. The command writes each
 #          failed test's name, one per line, to $QUARANTINE_FAILED (F, or a
 #          temporary file; emptied first). Its failure passes only when every
-#          name there has a live entry. A failure that names no test (a crash)
-#          is never excused. A name with no live entry fails, whatever the
+#          name there has a live entry. A failure that names no test, or a
+#          command ended by a signal, is never excused. A name with no live entry fails, whatever the
 #          command's status.
 #
 # L (default quarantine.txt; absent means empty) has one entry per line:
@@ -21,7 +21,7 @@
 #
 # Exit status: 0 passes; 1 an expired or unreadable entry, or a failure that
 # isn't quarantined; 2 usage. run keeps the status of a command that failed
-# naming no test. QUARANTINE_TODAY=YYYY-MM-DD replaces today (UTC).
+# naming no test or was ended by a signal. QUARANTINE_TODAY=YYYY-MM-DD replaces today (UTC).
 
 set -euo pipefail
 
@@ -40,14 +40,15 @@ read_list() {
     n=$((n + 1))
     line=${line%$'\r'}
     case "$line" in ''|'#'*) continue ;; esac
-    if [[ ! $line =~ $entry_re ]]; then
+    if [[ ! $line =~ $entry_re ]] || [[ ${BASH_REMATCH[3]} =~ -(02-3|(04|06|09|11)-31) ]]; then
       echo "quarantine-check: $list line $n is not '<test> <ticket> expires <YYYY-MM-DD> <why>': $line" >&2
       bad=1
       continue
     fi
+    [[ $line =~ $entry_re ]]
     name=${BASH_REMATCH[1]} ticket=${BASH_REMATCH[2]} until=${BASH_REMATCH[3]}
     if [[ $today > $until ]]; then
-      echo "quarantine-check: $list line $n: $name ($ticket) expired on $until: fix the test, or have the Artisan extend it" >&2
+      echo "quarantine-check: $list line $n: $name ($ticket) expired on $until: fix the test or renew the entry" >&2
       bad=1
     else
       live="$live$name"$'\t'"$ticket"$'\n'
@@ -103,7 +104,10 @@ case "$command" in
         excused=0
       fi
     done <"$failed"
-    [ "$status" -eq 0 ] || [ "$named" -eq 1 ] || exit "$status"
+    # Over 128 is a signal: tests after it never ran.
+    if [ "$status" -gt 128 ] || { [ "$status" -ne 0 ] && [ "$named" -eq 0 ]; }; then
+      exit "$status"
+    fi
     [ "$excused" -eq 1 ] || exit 1
     exit "$bad"
     ;;
