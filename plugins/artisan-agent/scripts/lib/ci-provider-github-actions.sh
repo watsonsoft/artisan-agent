@@ -346,11 +346,26 @@ op_install_starter() {
   done
 }
 
+# ga_board DIR: "number owner" of the board DIR's config names, or nothing.
+ga_board() {
+  local f="$1/.artisan-agent/config.yml" out=""
+  # A board comes from the project's config or its Agent standards repo's.
+  [ -f "$f" ] && grep -Eq '^(tracker|agent_standards_repo|team_guardrails_repo):' "$f" || return 0
+  out=$("$(dirname "${BASH_SOURCE[0]}")/../config.sh" get tracker.board --file "$f") || return 1
+  out=$(jq -r 'if (.owner // "") != "" and .number != null then "\(.number) \(.owner)" else empty end' <<<"$out") || return 1
+  [ -z "$out" ] || [[ $out =~ ^[0-9]+\ (@me|[A-Za-z0-9_-]+)$ ]] || { echo "tracker.board.owner in $f is not a login" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
 # schedule-check dir name cron command: writes a workflow that runs command on
 # the default branch on the cron timer (UTC), or by hand, and prints its path.
 # A red check files a needs-triage ticket, once while one is open; a failed
 # checkout files none. It uses no GitHub Action and a hosted runner. The ticket
-# is filed on the runner, which has no plugin and so no tracker.sh.
+# is filed on the runner, which has no plugin and so no tracker.sh. When dir's
+# config names a board (tracker.board, references/tracker-board.md), the ticket
+# is added to it with the PROJECT_TOKEN secret, as the job's token can't write a
+# user or organization Project; a ticket left off a board is named in the step
+# summary. The board is read now, so a changed one needs the workflow rewritten.
 op_schedule_check() {
   local usage="usage: schedule-check DIR NAME CRON COMMAND (NAME of a-z, 0-9 and -; CRON of five fields; COMMAND on one line)"
   [ $# -eq 4 ] && [ -d "$1" ] || { echo "$usage" >&2; return 2; }
@@ -359,6 +374,9 @@ op_schedule_check() {
   case "$3$4" in *$'\n'*) echo "$usage" >&2; return 2 ;; esac
   [[ $3 =~ ^$field(\ $field){4}$ ]] && [ -n "$4" ] || { echo "$usage" >&2; return 2; }
   [ ! -e "$1/$rel" ] && [ ! -L "$1/$rel" ] || { echo "$rel is already there" >&2; return 1; }
+  local board="" token_env=""
+  board=$(ga_board "$1") || { echo "$rel was not written: the board setting can't be used" >&2; return 1; }
+  [ -z "$board" ] || token_env=$'\n          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}'
   mkdir -p "$1/.github/workflows" || return 1
   {
     cat <<YAML
@@ -388,14 +406,32 @@ YAML
       - name: File a ticket
         if: failure() && steps.check.outcome == 'failure'
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: \${{ github.token }}$token_env
           RUN_URL: \${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}
         run: |
           title="Scheduled check red: $2"
           open=\$(gh api --paginate "repos/\$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title')
           if printf '%s\\n' "\$open" | grep -qxF "\$title"; then exit 0; fi
           printf 'The scheduled check went red: %s\\n' "\$RUN_URL" >"\$RUNNER_TEMP/ticket.md"
-          gh api "repos/\$GITHUB_REPOSITORY/issues" -f "title=\$title" -F "body=@\$RUNNER_TEMP/ticket.md" -f 'labels[]=needs-triage'
+          url=\$(gh api "repos/\$GITHUB_REPOSITORY/issues" -f "title=\$title" -F "body=@\$RUNNER_TEMP/ticket.md" -f 'labels[]=needs-triage' --jq .html_url)
+YAML
+    if [ -z "$board" ]; then
+      cat <<'YAML'
+          why='the project names none'
+YAML
+    else
+      cat <<YAML
+          if [ -z "\$PROJECT_TOKEN" ]; then
+            why='the PROJECT_TOKEN secret is not set'
+          elif GH_TOKEN="\$PROJECT_TOKEN" gh project item-add ${board%% *} --owner '${board#* }' --url "\$url"; then
+            exit 0
+          else
+            why='gh project item-add failed'
+          fi
+YAML
+    fi
+    cat <<'YAML'
+          echo "$url is not on the board: $why" >>"$GITHUB_STEP_SUMMARY"
 YAML
   } >"$1/$rel" || return 1
   printf '%s\n' "$rel"
