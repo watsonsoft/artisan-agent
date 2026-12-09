@@ -272,9 +272,9 @@ ticket_step() { # PROJECT_TOKEN
     RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" GITHUB_STEP_SUMMARY="$SUMMARY" bash -e "$TEST_TMPDIR/step.sh") >/dev/null || fail "the step failed"
 }
 
-board_config() { # DIR
+board_config() { # DIR [OWNER] [NUMBER]
   mkdir -p "$1/.artisan-agent"
-  printf '%s\n' 'tracker:' '  board:' '    owner: acme' '    number: 4' >"$1/.artisan-agent/config.yml"
+  printf '%s\n' 'tracker:' '  board:' "    owner: ${2:-acme}" "    number: ${3:-4}" >"$1/.artisan-agent/config.yml"
 }
 
 test_ci_provider_github_scheduled_check_files_one_ticket_only_when_the_check_is_red() {
@@ -343,12 +343,11 @@ test_ci_provider_github_scheduled_check_writes_nothing_when_the_board_setting_is
   fixture_setup
   local d="" owner=""
   d=$(fixture_repo plain)
-  board_config "$d"
   for owner in '"a b"' '"x;id"'; do
-    sed -i "s/owner: .*/owner: $owner/" "$d/.artisan-agent/config.yml"
+    board_config "$d" "$owner"
     assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
   done
-  sed -i "s/number: .*/number: four/" "$d/.artisan-agent/config.yml"
+  board_config "$d" acme four
   assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
   [ ! -e "$d/.github/workflows/scheduled-audit.yml" ] || fail "wrote a workflow"
 }
