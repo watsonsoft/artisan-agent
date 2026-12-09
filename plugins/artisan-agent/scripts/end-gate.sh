@@ -96,7 +96,7 @@
 #   end-gate.sh urgent-finish <run-dir> <ticket>
 #       once the Artisan has merged that PR: merges main into the integration
 #       branch in its worktree, runs the plan's full suite there at background
-#       priority (lib/priority-lib.sh, #248; red undoes the merge, queues a
+#       priority (merge-gate.sh local, #248, #575; red undoes the merge, queues a
 #       decision, exit 7), marks the ticket merged and
 #       takes the in-run label off. 6 while the PR is not merged.
 #
