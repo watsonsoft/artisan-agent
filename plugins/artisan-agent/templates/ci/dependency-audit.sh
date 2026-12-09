@@ -6,8 +6,8 @@
 #        dependency-audit.sh full
 #   gate  the merge gate's audit: fails only on an advisory against a
 #         dependency this tree adds or bumps since it left REF (default: a pull
-#         request's base branch, else origin's default branch). Both sides are
-#         scanned now, so a new advisory against an old dependency passes.
+#         request's base branch, else origin's default branch; on that branch
+#         itself, since the commit before). Both sides are scanned now, so a new advisory against an old dependency passes.
 #   full  every dependency: the scheduled check's audit of main.
 #
 # With no osv-scanner on PATH it downloads the pinned release below, because a
@@ -23,7 +23,7 @@ die() { echo "dependency-audit: $*" >&2; exit 2; }
 
 # The pinned release into $tmp, run only when its checksum matches.
 install_scanner() {
-  local asset= sum= got=
+  local asset= sum=
   case "$(uname -s) $(uname -m)" in
     "Linux x86_64") asset=linux_amd64 sum=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 ;;
     "Linux aarch64") asset=linux_arm64 sum=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81 ;;
@@ -32,10 +32,14 @@ install_scanner() {
     *) die "no osv-scanner on PATH, and no pinned release for $(uname -sm)" ;;
   esac
   scanner=$tmp/osv-scanner
-  curl -fsSL --retry 3 -o "$scanner" "https://github.com/google/osv-scanner/releases/download/v$version/osv-scanner_$asset" ||
-    die "can't download osv-scanner $version"
-  if command -v sha256sum >/dev/null; then got=$(sha256sum "$scanner"); else got=$(shasum -a 256 "$scanner"); fi
-  [ "${got%% *}" = "$sum" ] || die "the downloaded osv-scanner $version fails its checksum"
+  python3 -I -c 'import hashlib, sys, urllib.request
+url, path, want = sys.argv[1:]
+data = urllib.request.urlopen(url, timeout=120).read()
+if hashlib.sha256(data).hexdigest() != want:
+    sys.exit("checksum mismatch")
+open(path, "wb").write(data)' \
+    "https://github.com/google/osv-scanner/releases/download/v$version/osv-scanner_$asset" "$scanner" "$sum" ||
+    die "no osv-scanner $version: the download or its checksum failed"
   chmod +x "$scanner"
 }
 
@@ -87,15 +91,29 @@ if [ "$command" = full ]; then
   exit 0
 fi
 
-[ -n "$ref" ] || ref=origin/${GITHUB_BASE_REF:-HEAD}
+if [ -z "$ref" ]; then
+  ref=origin/${GITHUB_BASE_REF:-HEAD}
+  # actions/checkout sets no origin/HEAD.
+  [ "$ref" != origin/HEAD ] || git -C "$root" rev-parse -q --verify "$ref" >/dev/null || ref=origin/main
+fi
 base=$(git -C "$root" merge-base HEAD "$ref") ||
   die "no merge base with $ref: fetch the full history (fetch-depth: 0) or pass --base"
-mkdir "$tmp/base"
-git -C "$root" archive "$base" | tar -x -C "$tmp/base" || die "can't read the tree at $base"
+# On the base branch itself (a push to main), the change is the last commit.
+if [ "$base" = "$(git -C "$root" rev-parse HEAD)" ]; then
+  base=$(git -C "$root" rev-parse -q --verify 'HEAD^1') || base=$(git -C "$root" rev-parse HEAD)
+fi
+# Every committed file, whatever .gitattributes leaves out of an archive.
+GIT_INDEX_FILE="$tmp/index" git -C "$root" read-tree "$base" &&
+  GIT_INDEX_FILE="$tmp/index" git -C "$root" checkout-index --all --prefix="$tmp/base/" ||
+  die "can't read the tree at $base"
+mkdir -p "$tmp/base"
 scan "$tmp/base" "$tmp/before"
 scan "$root" "$tmp/head"
-# Added or bumped: a lockfile's package and version the base didn't have.
-awk -F'\t' 'FILENAME == ARGV[1] { seen[$1, $2, $3, $4] = 1; next } !(($1, $2, $3, $4) in seen)' \
-  "$tmp/before" "$tmp/head" >"$tmp/new"
+# Added or bumped: a lockfile's package and version the base didn't have. A
+# renamed lockfile is the same lockfile.
+git -C "$root" -c core.quotePath=false diff -M --name-status --diff-filter=R "$base" >"$tmp/renames"
+awk -F'\t' 'FILENAME == ARGV[1] { moved[$2] = $3; next }
+  FILENAME == ARGV[2] { file = ($1 in moved) ? moved[$1] : $1; seen[file, $2, $3, $4] = 1; next }
+  !(($1, $2, $3, $4) in seen)' "$tmp/renames" "$tmp/before" "$tmp/head" >"$tmp/new"
 report "$tmp/new" "dependency-audit: this change adds or bumps vulnerable dependencies:"
 echo "dependency-audit: nothing added or bumped since $ref has a known advisory"

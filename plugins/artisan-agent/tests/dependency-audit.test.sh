@@ -80,7 +80,41 @@ test_the_gate_compares_with_origins_default_branch_or_the_pull_requests_base() {
   git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   assert_status 1 env -u GITHUB_BASE_REF "$AUDIT" gate
   git update-ref refs/remotes/origin/release HEAD
+  echo 'is-odd 3.0.0' >>deps.lock
+  commit later
   assert_status 0 env GITHUB_BASE_REF=release "$AUDIT" gate
+}
+
+# actions/checkout sets no origin/HEAD, and on a push to main the tree is its
+# own merge base.
+test_a_push_to_main_audits_what_its_last_commit_added() {
+  toy_project
+  echo 'lodash 4.17.15' >"$FEED"
+  git checkout -q main
+  echo 'lodash 4.17.15' >>deps.lock
+  commit add
+  git update-ref refs/remotes/origin/main HEAD
+  assert_status 1 env -u GITHUB_BASE_REF "$AUDIT" gate
+}
+
+test_a_renamed_lockfile_adds_no_dependency() {
+  toy_project
+  echo 'left-pad 1.0.0' >"$FEED"
+  mkdir web
+  git mv deps.lock web/deps.lock
+  commit move
+  assert_status 0 "$AUDIT" gate --base main
+}
+
+test_a_lockfile_left_out_of_archives_is_still_compared() {
+  toy_project
+  echo 'left-pad 1.0.0' >"$FEED"
+  echo 'deps.lock export-ignore' >.gitattributes
+  commit attributes
+  git branch -f main HEAD
+  echo 'is-odd 3.0.0' >>deps.lock
+  commit add
+  assert_status 0 "$AUDIT" gate --base main
 }
 
 test_an_audit_that_cannot_run_is_never_a_pass() {
@@ -113,13 +147,14 @@ test_the_scheduled_full_audit_files_a_ticket_when_red() {
   assert_contains "$(cat "$TEST_TMPDIR/calls")" "title=Scheduled check red: dependency-audit"
 }
 
-# A runner with no osv-scanner: curl serves $SERVED, whatever was asked for.
+# A runner with no osv-scanner: the download gets $SERVED, whatever it asks for.
 no_scanner() {
   toy_project
   mv "$TEST_TMPDIR/bin/osv-scanner" "$TEST_TMPDIR/served"
-  export SERVED="$TEST_TMPDIR/served"
-  printf '%s\n' '#!/usr/bin/env bash' 'while [ "$1" != -o ]; do shift; done' 'cp "$SERVED" "$2"' >"$TEST_TMPDIR/bin/curl"
-  chmod +x "$TEST_TMPDIR/bin/curl"
+  export SERVED="$TEST_TMPDIR/served" REAL_PYTHON=""
+  REAL_PYTHON=$(command -v python3)
+  printf '%s\n' '#!/usr/bin/env bash' 'exec "$REAL_PYTHON" "$1" "$2" "$3" "file://$SERVED" "${@:5}"' >"$TEST_TMPDIR/bin/python3"
+  chmod +x "$TEST_TMPDIR/bin/python3"
   PATH="$TEST_TMPDIR/bin:/usr/bin:/bin" # so an installed osv-scanner is not found
 }
 

@@ -113,7 +113,7 @@ Out of scope here: reading `pr-boundaries` (#71), proving checks fail (setup, `s
 
 ## Coverage ratchet and quarantine (#551)
 
-The plugin ships two checks a project copies into its own repo from `${CLAUDE_PLUGIN_ROOT}/templates/ci/`, so CI runs them without the plugin. Each is recorded under `## Checks` like any other.
+The plugin ships checks a project copies into its own repo from `${CLAUDE_PLUGIN_ROOT}/templates/ci/`, so CI runs them without the plugin. Each is recorded under `## Checks` like any other.
 
 **Coverage ratchet** (`coverage-ratchet.sh`): the floor is committed in `.artisan-agent/coverage-floor`. An existing repo's starts at its measured coverage, rounded down, and a new repo's at the team floor (`init`). Only the Artisan raises it. A tool with a threshold flag gets the floor through that flag (`coverage-ratchet.sh floor`). A tool without one (kcov, Unity) gets `check --report <file>` as a comparison step after it. Prove it by deleting a test.
 
@@ -121,7 +121,7 @@ The plugin ships two checks a project copies into its own repo from `${CLAUDE_PL
 
 ## Dependency audit (#557)
 
-`${CLAUDE_PLUGIN_ROOT}/templates/ci/dependency-audit.sh` is copied into a project like the two checks above. It runs OSV-Scanner, and downloads a pinned, checksummed release where none is on PATH. It records as two lines, shown here for a copy in `ci/`:
+`${CLAUDE_PLUGIN_ROOT}/templates/ci/dependency-audit.sh` is copied into a project like the checks above. It runs OSV-Scanner, and downloads a pinned, checksummed release where none is on PATH. Setup records it as two lines, shown here for a copy in `ci/`:
 
 ```
 - `bash ci/dependency-audit.sh gate`: proven to fail on <YYYY-MM-DD>, breaking: <a vulnerable dependency added> (non-hermetic)
