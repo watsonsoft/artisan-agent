@@ -515,6 +515,30 @@ MD
   assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c .unwaived)"
 }
 
+test_c_a_check_this_machine_cant_meet_with_no_gate_workflow_is_named_with_its_fixes() {
+  standards <<'MD'
+## Checks
+
+- `sh test.sh`: proven to fail on 2026-12-01, breaking: x
+- `sh gpu.sh`: proven to fail on 2026-12-01, breaking: y (needs: gpu)
+- `sh e2e.sh`: proven to fail on 2026-12-01, breaking: z (needs: ci)
+MD
+  local d="$TEST_TMPDIR/m" out=
+  out=$("$CHECKS" unrunnable --dir "$d")
+  assert_eq 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "one line per such check"
+  assert_not_contains "$out" 'sh test.sh'
+  assert_contains "$out" '`sh gpu.sh` (needs: gpu; this machine lacks gpu)'
+  assert_contains "$out" 'no gate workflow'
+  assert_contains "$out" 'record a gate workflow (`ci_gate.workflow`'
+  assert_contains "$out" 'unproven with a waiver'
+  assert_contains "$out" 'declare `gpu` on a machine that has it (`machine-setup.sh capabilities`)'
+  assert_contains "$out" 'no machine can declare `ci`'
+  # With a gate workflow the worker's CI run covers them: nothing to name.
+  mkdir -p "$d/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >"$d/.artisan-agent/config.yml"
+  assert_eq "" "$("$CHECKS" unrunnable --dir "$d")"
+}
+
 test_c_a_command_in_a_trailing_comment_is_not_run() {
   standards <<'MD'
 ## Checks

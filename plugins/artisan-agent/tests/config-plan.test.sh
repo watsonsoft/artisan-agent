@@ -925,6 +925,7 @@ test_a_local_merge_gate_warns_of_checks_that_never_run_locally() {
 MD
   write_draft "$TEST_TMPDIR/draft.json"
   set_host_gate local
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
   assert_eq '["sh e2e.sh"]' "$(jq -c '[.local_gate_skipped_checks[].command]' "$TEST_TMPDIR/plan.json")"
   local view=
@@ -953,7 +954,7 @@ test_the_plan_names_the_merge_gate_mode_and_where_it_came_from() {
   assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "The merge gate runs on CI, set by this machine's host.json"
 }
 
-test_the_plan_says_what_auto_chose_and_how_to_get_ci_without_a_gate_workflow() {
+test_the_plan_says_what_auto_chose_without_a_gate_workflow() {
   make_project
   record_checks
   printf -- '- `sh e2e.sh`: x (needs: ci)\n' >>"$PROJECT/CODING_STANDARDS.md"
@@ -963,7 +964,32 @@ test_the_plan_says_what_auto_chose_and_how_to_get_ci_without_a_gate_workflow() {
   local view=
   view=$(plan render "$TEST_TMPDIR/plan.json")
   assert_contains "$view" 'The merge gate runs locally, set by the default (`auto`: CI with a recorded gate workflow, else local).'
-  assert_contains "$view" 'Record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`) to run it on CI.'
+  assert_contains "$view" 'record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`)'
+}
+
+test_the_plan_flags_a_check_nothing_can_run_with_no_gate_workflow() {
+  make_project
+  record_checks
+  printf -- '- `sh e2e.sh`: x (needs: ci)\n' >>"$PROJECT/CODING_STANDARDS.md"
+  write_draft "$TEST_TMPDIR/draft.json"
+  local mode= view=
+  for mode in local ci; do
+    set_host_gate "$mode"
+    (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+    assert_eq '[{"command":"sh e2e.sh","needs":["ci"],"missing":["ci"]}]' \
+      "$(jq -c '[.unrunnable_checks[] | {command, needs, missing}]' "$TEST_TMPDIR/plan.json")" "$mode gate"
+    assert_eq '[]' "$(jq -c .local_gate_skipped_checks "$TEST_TMPDIR/plan.json")" "no CI run covers it"
+    view=$(plan render "$TEST_TMPDIR/plan.json")
+    assert_contains "$view" "### Needs your attention"
+    assert_contains "$view" "can't run \`sh e2e.sh\`"
+    assert_contains "$view" "every attempt of every ticket fails"
+    assert_contains "$view" 'record a gate workflow (`ci_gate.workflow`'
+    assert_contains "$view" "unproven with a waiver"
+    assert_contains "$view" 'no machine can declare `ci`'
+  done
+  printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[]' "$(jq -c .unrunnable_checks "$TEST_TMPDIR/plan.json")" "a gate workflow covers it"
 }
 
 test_a_project_that_gates_on_ci_with_no_gate_workflow_is_refused_at_the_plan_step() {

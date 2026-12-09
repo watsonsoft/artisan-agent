@@ -20,6 +20,12 @@
 #   checks.sh unwaived [--file F | --dir D]
 #       one line per unproven check, scheduled or not, that has no waiver
 #       line. Exit 0.
+#   checks.sh unrunnable [--file F | --dir D] [--json]
+#       the checks nothing can run (#576): each recorded check needing a
+#       capability this machine lacks, on a project (D's config) with no
+#       gate workflow, so no CI run covers it either. One line per check
+#       with the fixes; --json: [{command, needs, missing, fixes}]. Prints
+#       nothing ([]) when there is none. Exit 0.
 #   checks.sh unrecorded-jobs [--file F | --dir D] [--workflow W]
 #       one line per job of the gate workflow W (default: D's config,
 #       ci_gate.workflow) that can block a merge and runs no recorded check.
@@ -137,7 +143,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= WORKFLOW= DIR= COMMAND= CAPS= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0 REUSE=0
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= WORKFLOW= DIR= COMMAND= CAPS= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0 REUSE=0 JSON=0
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -149,6 +155,7 @@ parse() { # the options shared by every command
       --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
       --worker) WORKER=1; shift ;;
       --reuse) REUSE=1; shift ;;
+      --json) JSON=1; shift ;;
       --leave-ci) LEAVE_CI=1; shift ;;
       --workflow) [ $# -ge 2 ] || usage; WORKFLOW=$2; shift 2 ;;
       --suite) [ $# -ge 2 ] || usage; SUITE=$2; shift 2 ;;
@@ -207,6 +214,29 @@ ci_only_json() {
   caps=$(machine_capabilities) || exit 1
   printf '%s' "$1" | jq -c --argjson caps "$caps" '
     [.checks[] | {command, needs, missing: (.needs - $caps)} | select(.missing != [])]'
+}
+
+cmd_unrunnable() {
+  local json="" ci='[]' cfg='{}' found=""
+  json=$(recorded_json)
+  if [ -f "$DIR/.artisan-agent/config.yml" ]; then
+    cfg=$("$SCRIPT_DIR/config.sh" show --file "$DIR/.artisan-agent/config.yml") || die "could not read $DIR/.artisan-agent/config.yml"
+  fi
+  if [ -z "$(jq -r '.ci_gate.workflow // ""' <<<"$cfg")" ]; then ci=$(ci_only_json "$json"); fi
+  # An unproven check still runs and blocks (#550), so that fix drops the
+  # needs: too. The OS is detected and ci is no machine's, so neither is declared.
+  found=$(printf '%s' "$ci" | jq -c '
+    def names: map("`" + . + "`") | join(", ");
+    map(. + {fixes: ([
+      "record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`)",
+      "record the check as unproven with a waiver, dropping its `needs:` (it then runs on this machine and still blocks)",
+      (.missing as $m | ["macos", "linux", "windows"] as $os
+       | if any($m[]; . == "ci") then "no machine can declare `ci`, so only those two apply"
+         elif ($m - $os) == $m then "or declare \($m | names) on a machine that has it (`machine-setup.sh capabilities`)"
+         else "or run the pipeline on a machine that has \($m | names) (the OS is detected; declare the rest with `machine-setup.sh capabilities`)" end)
+    ] | join("; "))})')
+  if [ "$JSON" = 1 ]; then printf '%s\n' "$found"; return 0; fi
+  printf '%s' "$found" | jq -r '.[] | "`\(.command)` (needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", "))) and the project records no gate workflow, so every attempt of every ticket fails on it. Fixes: \(.fixes)."'
 }
 
 machine_capabilities() {
@@ -548,6 +578,7 @@ case "$cmd" in
   list) commands_or_16 "$(recorded_json)" ;;
   suite) cmd_suite ;;
   unwaived) recorded_json | jq -r '.unwaived[]' ;;
+  unrunnable) cmd_unrunnable ;;
   unrecorded-jobs) cmd_unrecorded_jobs ;;
   run) cmd_run ;;
   ci-only) cmd_ci_only ;;
