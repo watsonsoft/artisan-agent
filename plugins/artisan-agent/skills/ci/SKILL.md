@@ -29,4 +29,9 @@ The script is `${CLAUDE_PLUGIN_ROOT}/skills/ci/scripts/ci.sh`; run it with `bash
 3. **Show the drafted picks.** When `drafts` isn't empty, list those lines as picks the team hasn't made, for the Artisan to add to the standards repo's `## Check tools`. Don't write to that repo yourself.
 4. **Wait for approval.** Nothing is built, installed or filed until the Artisan approves the plan. A change they ask for goes into the table in `.artisan-agent/ci.md`, or into the sketch, a waiver or the team's picks followed by `ci.sh plan` again, which rewrites the table.
 
-The next journey step is Build or pick recommendations. This skill doesn't build it yet: after approval, tell the Artisan the plan is recorded in `.artisan-agent/ci.md` and stop.
+## Build or pick recommendations
+
+What follows depends on the repo, after the Artisan approves the plan.
+
+- **A repo with its own CI** (a workflow file or a recorded check) gets recommendations. Run `ci.sh recommend`. It lists each planned check the repo's CI doesn't run, numbered, in the `## Recommendations` section of `.artisan-agent/ci.md`, and prints `{existing, recommendations, unpicked}`. It changes no workflow file. Show the table, and the `unpicked` rows (checks with no tool) as a line under it. The Artisan names which to file, by number. File those with `ci.sh file N...` (add `--tracker-repo OWNER/NAME` when the tracker isn't the clone's remote, and `--label` to replace `ready-for-agent`); it files through `tracker.sh`, so the project's board convention applies, and records each ticket number beside its row. Nothing is filed without a named number, and a rerun of `ci.sh recommend` keeps the tickets already filed. Exit 4 means the repo has no CI of its own: that is the build path, which this skill doesn't have yet.
+- **A new repo** is the build path. This skill doesn't build it yet: tell the Artisan the plan is recorded in `.artisan-agent/ci.md` and stop.

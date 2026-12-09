@@ -12,6 +12,22 @@
 #        ci.sh copied [--repo DIR]   record in ci.md the Agent standards repo
 #                                    commit a starter workflow was copied
 #                                    from; a later plan says when it moved.
+#        ci.sh recommend [--repo DIR]
+#                                    on a repo with its own CI (a workflow or a
+#                                    recorded check): the approved plan's rows
+#                                    its CI doesn't run, as numbered
+#                                    recommendations, written to the
+#                                    "## Recommendations" section of ci.md and
+#                                    printed as {existing, recommendations,
+#                                    unpicked}. A workflow file is never
+#                                    changed and nothing is filed.
+#        ci.sh file N... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...
+#                                    file the recommendations the Artisan named
+#                                    as tickets, through tracker.sh (kind
+#                                    recommendation), label ready-for-agent
+#                                    unless --label says otherwise; prints
+#                                    [{id, ticket, url}]. One already filed is
+#                                    skipped; an unknown number files nothing.
 #
 # A row is {kind (check, waiver or unproven), component, category, tool,
 # alternative, needs, proof, when (gate or scheduled), source (team, starter,
@@ -20,7 +36,10 @@
 # in templates/ci/starter-standards.md, the starter catalogue itself.
 #
 # Exit status: 0 ok, 1 a standards repo, pick line or check line that can't be
-# read, 2 bad usage, 3 no architecture sketch. Nothing is built or installed.
+# read (recommend and file: no plan or recommendations recorded, an unknown
+# number, a ticket that could not be filed), 2 bad usage, 3 no architecture
+# sketch, 4 recommend on a repo with no CI of its own. Nothing is built or
+# installed.
 set -euo pipefail
 
 SKILL_SCRIPTS=$(cd "$(dirname "$0")" && pwd)
@@ -29,21 +48,41 @@ PLUGIN=$(cd "$SKILL_SCRIPTS/../../.." && pwd)
 . "$PLUGIN/scripts/lib/config-lib.sh"
 
 die() { printf 'ci.sh: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: ci.sh plan|copied [--repo DIR]\n' >&2; exit 2; }
+usage() { printf 'usage: ci.sh plan|copied|recommend [--repo DIR] | ci.sh file N... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
-cmd=$1 repo=.
+cmd=$1 repo= tracker_repo=
+labels='[]'
+ids=()
 shift
-case $cmd in plan | copied) ;; *) usage ;; esac
+case $cmd in plan | copied | recommend | file) ;; *) usage ;; esac
 while [ $# -gt 0 ]; do
-  [ "$1" = --repo ] && [ $# -ge 2 ] || usage
-  repo=$2
-  shift 2
+  case $1 in
+    --repo) [ $# -ge 2 ] || usage; repo=$2; shift 2 ;;
+    --tracker-repo) [ "$cmd" = file ] && [ $# -ge 2 ] || usage; tracker_repo=$2; shift 2 ;;
+    --label) [ "$cmd" = file ] && [ $# -ge 2 ] || usage; labels=$(jq -c --arg l "$2" '. + [$l]' <<<"$labels"); shift 2 ;;
+    *[!0-9]* | '') usage ;;
+    *) [ "$cmd" = file ] || usage; ids+=("$1"); shift ;;
+  esac
 done
+repo=${repo:-.}
+[ "$cmd" != file ] || [ ${#ids[@]} -gt 0 ] || die "name the recommendations to file; nothing is filed otherwise"
+[ "$labels" != '[]' ] || labels='["ready-for-agent"]'
 [ -d "$repo" ] || die "no such directory: $repo"
+
+if [ "$cmd" = file ]; then
+  exec python3 "$SKILL_SCRIPTS/ci_recommend.py" file "$repo" "$PLUGIN/scripts/tracker.sh" "$labels" "$tracker_repo" "${ids[@]}"
+fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ci-plan.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+
+if [ "$cmd" = recommend ]; then
+  "$PLUGIN/scripts/checks.sh" json --dir "$repo" >"$tmp/checks.json" || die "could not read the recorded checks"
+  status=0
+  python3 "$SKILL_SCRIPTS/ci_recommend.py" recommend "$repo" "$tmp/checks.json" || status=$?
+  exit "$status"
+fi
 
 name=$("$PLUGIN/scripts/config.sh" get agent_standards_repo --file "$repo/.artisan-agent/config.yml" |
   jq -r '. // empty')

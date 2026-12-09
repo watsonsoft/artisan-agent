@@ -32,6 +32,7 @@ Project setup learns it from the project's tracker doc, `docs/agents/issue-track
 | `human-check` | `to-plan.sh split-human-check` (also at an exception gate); a Human check deferred past the run stays on it | yes |
 | `rework` | `gate.sh change`, a failed Human check (`gate.sh check`), `gate-action.sh redirect` | yes |
 | `split` | `gate-action.sh split` to a new ticket: criteria split off at an exception gate | yes |
+| `recommendation` | `ci.sh file` (the CI skill): a missing check on a repo with its own CI that the Artisan named | yes |
 | `gate` | review, risk, exception, overrun and end gates (`gate.sh`, `gate-action.sh`, `budget.sh`, `end-gate.sh`) | no |
 | `question` | a worker's question (`questions.sh file`) | no |
 
