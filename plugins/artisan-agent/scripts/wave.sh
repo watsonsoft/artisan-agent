@@ -1925,8 +1925,8 @@ finish_gate() {
        ($g | {mode: "ci", workflow, branch, sha, run_id: null, url: null, conclusion: null, jobs: [], why: "merge-gate.sh gave no record"}),
        (.tickets[$t].worktree // "")]' --arg t "$t"
   rc=$(jq -r '.exit_code // 1' "$result")
-  # Finished before (a crash after recording it): only the record is left.
   note_gate_seconds
+  # Finished before (a crash after recording it): only the record is left.
   # A red outcome never counts: the reconciler may have recorded the merge
   # while the gate ran, and red overrides it (#443).
   if [ "$finished" = true ] && { [ "$rc" -eq 0 ] || is_urgent_sync "$t"; }; then
@@ -2561,6 +2561,7 @@ abandon_gate() {
   # What its runner left in its group: a pid can't be reused while its group
   # lives, so a live pid that isn't the runner is someone else's (skip it).
   if state_is_uint "$pid" && ! state_pid_alive "$pid"; then kill -KILL "-$pid" 2>/dev/null || true; fi
+  note_gate_seconds
   sha=$(get '.merge_gate.sha')
   if [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ]; then git -C "$wt" reset -q --hard "$(get '.merge_gate.pre')"; fi
   # A merge batch's gate is gated again by the merge batch itself (batch_run), on its

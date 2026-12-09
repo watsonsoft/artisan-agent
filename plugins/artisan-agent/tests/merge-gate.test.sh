@@ -628,11 +628,14 @@ test_mg_a_local_gate_that_died_without_an_outcome_is_undone_and_retried() {
   done
   kill -KILL "-$(gate_pid)"
   mv "$TEST_TMPDIR/slow" "$TEST_TMPDIR/slow.gone"
+  jq '.merge_gate.at -= 1000' "$RUN_DIR/state.json" >"$TEST_TMPDIR/aged.json" && cp "$TEST_TMPDIR/aged.json" "$RUN_DIR/state.json"
   merge_1
   assert_eq 0 "$MERGE_STATUS" "retry: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq merged "$(state_get '.tickets["1"].status')"
   assert_eq "$sha" "$(state_get '.tickets["1"].merge_commit')" "the same merge commit, gated again"
   assert_eq 1 "$(state_get '[.events[] | select(.event == "merge-gate-abandoned")] | length')"
+  # The dead gate's time counts too (#549): it was aged 1000 seconds.
+  assert_eq true "$(state_get '.tickets["1"].stage_seconds["1"].merge_gate >= 1000')"
   assert_eq 2 "$(suite_runs)"
 }
 
