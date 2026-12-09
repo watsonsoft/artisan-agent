@@ -226,9 +226,11 @@ sweep() {
     [ -n "$t" ] || continue
     result="$RESULTS/$t.$attempt.result.json"
     exit_record="$RESULTS/$t.$attempt.exit.json"
+    local ended=1 record=/dev/null ended_record=/dev/null
     # The result's status comes with the check that it is an object.
     if [ -f "$result" ] && state_fields "$result" result_status -- \
       'if type == "object" then [.status // "complete"] else error end' 2>/dev/null; then
+      record=$result
       # The worker does not write its cost; its session's JSON output does.
       session_cost=$(jq -c '.total_cost_usd // null' "$RUN_DIR/workers/$t.$attempt/output.json" 2>/dev/null || echo null)
       [ -n "$session_cost" ] || session_cost=null
@@ -266,6 +268,14 @@ sweep() {
       # Gone, and still no record on a second look (the runner writes its
       # exit record and then exits, so a first look can be too early).
       step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
+    else
+      ended=""
+    fi
+    if [ -n "$ended" ]; then
+      # The session ended when its exit record says, else now (#549).
+      [ ! -f "$exit_record" ] || ! jq -e . "$exit_record" >/dev/null 2>&1 || ended_record=$exit_record
+      step "$STATE_JQ_DEFS"'worker_stages($t; $rs[0]; ($ex[0].finished_at? | iso_epoch) // $now)' \
+        --arg t "$t" --slurpfile rs "$record" --slurpfile ex "$ended_record" --argjson now "$now"
     fi
   done 3<<<"$rows"
 

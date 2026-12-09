@@ -373,6 +373,11 @@ test_a_one_ticket_run_ends_merged_green_and_closed() {
   assert_eq "$MAIN_HEAD" "$(git -C "$PROJECT" rev-parse HEAD)" "main checkout's HEAD"
   assert_eq main "$(git -C "$PROJECT" symbolic-ref --short HEAD)"
   assert_eq "" "$(git -C "$PROJECT" status --porcelain)" "main checkout is clean"
+  # Each stage that ran left its seconds on the ticket, and status shows them (#549).
+  assert_eq true "$(state_get '.tickets["1"].stage_seconds["1"]
+    | [.worker_build, .verifier, .merge_gate] | all(type == "number" and . >= 0)')"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "| Ticket | Attempt | Worker build | Hand-in checks | Worker CI | Verifier | Merge gate |"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "| #1 | 1 |"
 }
 
 # Every headless session starts with headless_args (#187): dontAsk and its

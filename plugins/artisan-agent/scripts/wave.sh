@@ -931,6 +931,19 @@ record_orchestrator_cost() { # id attempt
     --arg id "$1" --argjson a "$2" --argjson usd "$usd"
 }
 
+# Seconds per stage (#549), a row per attempt; nothing before a stage ends.
+stage_table() {
+  get -r '[.plan.scope[] as $t | .tickets[$t].stage_seconds // {} | to_entries | sort_by(.key | tonumber)[]
+      | .value as $v
+      | "| #\($t) | \(.key) | "
+        + ([$v | .worker_build, .hand_in_checks, .worker_ci, .verifier, .merge_gate | . // "-" | tostring] | join(" | "))
+        + " |"]
+    | select(length > 0)
+    | "", "Seconds per stage:",
+      "| Ticket | Attempt | Worker build | Hand-in checks | Worker CI | Verifier | Merge gate |",
+      "|---|---|---|---|---|---|---|", .[]'
+}
+
 # "Human checks: N open (<where they are answered>)", when any is open
 # (references/human-checks.md): at a slice gate when one lists it now, or one
 # still to open will (its agent ticket is in that slice, or it is carried from
@@ -1077,6 +1090,7 @@ $reviews"
   "$SCRIPT_DIR/budget.sh" last "$RUN_DIR" 2>/dev/null || true
   echo
   ticket_table
+  stage_table
   if [ "${next}" = decide ] || [ "${next}" = halted ] || [ "${next}" = parked ] \
      || { [ "$next" = launch ] && [ "$(get '[.decisions[] | select(.status == "waiting")] | length')" -gt 0 ]; }; then
     echo
@@ -1912,6 +1926,7 @@ finish_gate() {
        (.tickets[$t].worktree // "")]' --arg t "$t"
   rc=$(jq -r '.exit_code // 1' "$result")
   # Finished before (a crash after recording it): only the record is left.
+  note_gate_seconds
   # A red outcome never counts: the reconciler may have recorded the merge
   # while the gate ran, and red overrides it (#443).
   if [ "$finished" = true ] && { [ "$rc" -eq 0 ] || is_urgent_sync "$t"; }; then
@@ -2182,6 +2197,7 @@ batch_outcome() {
   mode=$(get '.merge_gate.mode') sha=$(get '.merge_gate.sha') pre=$(get '.merge_gate.pre')
   p=$(get '.merge_gate.tickets | length')
   suite=$(get '.plan.suite_command')
+  note_gate_seconds
   rc=$(jq -r '.exit_code // 1' "$result")
   head=$(git -C "$wt" rev-parse HEAD)
   [ "$head" = "$sha" ] || [ "$head" = "$pre" ] \
@@ -2413,6 +2429,23 @@ note_flaky() {
     "The merge gate for \($l) went red on run \(.run_id) (\(.url)) and passed \(if .base_check.rerun.run_id then "on a new full run (\(.base_check.rerun.run_id))" else "when its failed jobs were rerun (attempt \(.base_check.rerun.attempt))" end), so it merged and was charged nothing. Failing on the first try: \($n). The base ran as run \(.base_check.base.run_id // "none") (\(.base_check.base.url // "no url")): \(.base_check.base.conclusion // "no verdict"). A test that fails and passes on the same commit is flaky; make it reliable or retry it in the job."' <<<"$r")
   "$SCRIPT_DIR/findings.sh" add "$RUN_DIR" "$from" "$title" "$why" >/dev/null 2>&1 \
     || echo "wave.sh: could not log the flaky-test finding ($title); file it by hand" >&2
+}
+
+# note_gate_seconds: the merge gate ended, so each ticket it judged gets its
+# seconds (#549), summed over the attempt's gates. A merge batch's shared gate
+# counts in full for each. Once per gate, however often it is settled.
+note_gate_seconds() {
+  local fin=
+  fin=$(jq -r '.finished_at // ""' "$(gate_result)" 2>/dev/null) || fin=
+  apply "$STATE_JQ_DEFS"'
+    if .merge_gate == null or .merge_gate.timed then . else
+      (($fin | iso_epoch) // $now) as $end
+      | ($end - (.merge_gate.at // $end)) as $s
+      | reduce (.merge_gate | .tickets // [.ticket])[] as $t (.;
+          .tickets[$t].attempts as $n
+          | stage_seconds($t; $n; "merge_gate"; (.tickets[$t].stage_seconds[$n | tostring].merge_gate // 0) + $s))
+      | .merge_gate.timed = true
+    end' --arg fin "$fin"
 }
 
 # note_ci_wait exit-code who-json: how long the merge gate waited on CI,
