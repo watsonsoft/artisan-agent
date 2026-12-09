@@ -22,7 +22,7 @@ context:
   review_percent: 50    # every merge from here gets a risk gate
 
 # Budget = approved estimate + this percentage.
-overrun_allowance_percent: 25
+overrun_allowance_percent: 33
 
 # Plan-usage guard: park when the 5-hour window is within this reserve, or
 # the 7-day window passes this ceiling.
