@@ -113,8 +113,23 @@ Out of scope here: reading `pr-boundaries` (#71), proving checks fail (setup, `s
 
 ## Coverage ratchet and quarantine (#551)
 
-The plugin ships two checks a project copies into its own repo from `${CLAUDE_PLUGIN_ROOT}/templates/ci/`, so CI runs them without the plugin. Each is recorded under `## Checks` like any other.
+The plugin ships checks a project copies into its own repo from `${CLAUDE_PLUGIN_ROOT}/templates/ci/`, so CI runs them without the plugin. Each is recorded under `## Checks` like any other.
 
 **Coverage ratchet** (`coverage-ratchet.sh`): the floor is committed in `.artisan-agent/coverage-floor`. An existing repo's starts at its measured coverage, rounded down, and a new repo's at the team floor (`init`). Only the Artisan raises it. A tool with a threshold flag gets the floor through that flag (`coverage-ratchet.sh floor`). A tool without one (kcov, Unity) gets `check --report <file>` as a comparison step after it. Prove it by deleting a test.
 
 **Quarantine** (`quarantine-check.sh`): `quarantine.txt` lists known-flaky tests, one per line as `<test> <owner ticket> expires <YYYY-MM-DD> <why>`. `run -- <test command>` runs the tests, and a quarantined one can't fail it. An expired entry fails it. The command writes each failed test's name to `$QUARANTINE_FAILED`.
+
+## Dependency audit (#557)
+
+`${CLAUDE_PLUGIN_ROOT}/templates/ci/dependency-audit.sh` is copied into a project like the checks above. It runs OSV-Scanner, and downloads a pinned, checksummed release where none is on PATH. Setup records it as two lines, shown here for a copy in `ci/`:
+
+```
+- `bash ci/dependency-audit.sh gate`: proven to fail on <YYYY-MM-DD>, breaking: <a vulnerable dependency added> (non-hermetic)
+- `bash ci/dependency-audit.sh full`: proven to fail on <YYYY-MM-DD>, breaking: <the same> (scheduled) (non-hermetic)
+```
+
+**At the gate**, `gate` audits only the dependencies a change adds or bumps. It scans the base tree and the changed tree with the same advisories and fails on what only the changed tree has, so a new advisory against an existing dependency stops no merge. Its CI job needs the full history (`fetch-depth: 0`).
+
+**On a timer**, `full` audits every dependency on main. `ci-provider.sh schedule-check <dir> dependency-audit '17 5 * * 1' 'bash ci/dependency-audit.sh full'` writes the scheduled check, which files a ticket when red.
+
+**A tool that can't audit only changed dependencies** gets no gate line. Record its full audit as the `(scheduled)` line alone, with a waiver such as `- dependency audit at the gate: <tool> can't audit only changed dependencies`.
