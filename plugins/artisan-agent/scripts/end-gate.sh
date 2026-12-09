@@ -100,7 +100,7 @@
 #   end-gate.sh urgent-finish <run-dir> <ticket>
 #       once the Artisan has merged that PR: merges main into the integration
 #       branch in its worktree, runs the plan's full suite there at background
-#       priority (lib/priority-lib.sh, #248; red undoes the merge, queues a
+#       priority (merge-gate.sh local, #248, #575; red undoes the merge, queues a
 #       decision, exit 7), marks the ticket merged and
 #       takes the in-run label off. 6 while the PR is not merged.
 #
@@ -1265,7 +1265,7 @@ cmd_urgent_finish() {
   fi
   mkdir -p "$RUN_DIR/merges"
   log="$RUN_DIR/merges/urgent-$U.suite.log"
-  if ! (cd "$wt" && priority_run sh -c "$suite") >"$log" 2>&1; then
+  if ! "$SCRIPT_DIR/merge-gate.sh" local --dir "$wt" --command "$suite" --log "$log" >/dev/null; then
     git -C "$wt" reset -q --hard "$pre"
     apply '.decisions += [{id: ((.decisions | length) + 1), kind: "exception", ticket: $t,
         question: "Merging main into the integration branch after urgent #\($t) shipped made the suite fail (merges/urgent-\($t).suite.log); the merge was undone. Fix the integration branch, or take it yourself?",

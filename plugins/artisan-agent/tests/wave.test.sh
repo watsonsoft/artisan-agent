@@ -618,6 +618,22 @@ test_a_red_suite_after_merging_blocks_the_ticket_and_undoes_the_merge() {
   assert_contains "$out" "| Decision | Ticket | Question |"
 }
 
+# #575: the run's record of a local gate names the checks it left out. The
+# worker records the checks, so the verifier (which reads the integration
+# worktree) has none and only the merge gate meets them.
+test_a_local_gate_records_the_checks_it_left_out() {
+  setup_wave
+  export WORKER_FILE=CODING_STANDARDS.md
+  export WORKER_TEXT='## Checks
+
+- `sh check.sh`: x
+- `false`: x (needs: ci)'
+  jq '.plan.suite_command = "( sh check.sh ) && ( false )"' "$RUN_DIR/state.json" >"$TEST_TMPDIR/state" && cp "$TEST_TMPDIR/state" "$RUN_DIR/state.json"
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_eq '["false"]' "$(state_get '[.tickets["1"].suite.left_out[]?.command] | tojson')" "$(state_get '.tickets["1"] | {status, blocked_reason, suite} | tojson')"
+}
+
 # #269: a sibling's change lands on the integration branch mid-ticket. A
 # worker that hands in without merging it goes red at the merge gate; one
 # that merges it, reruns the suite and fixes the break passes.

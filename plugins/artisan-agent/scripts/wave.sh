@@ -1717,6 +1717,10 @@ merge_one() {
   finish_merge "$t" "$n" "$wt" "$pre" "$wait"
 }
 
+# local_left_out result: {left_out} when the local gate left checks out of the
+# suite (#575), else {}.
+local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else {left_out: .} end' "$1"; }
+
 # finish_merge ticket attempt worktree pre wait: the merge gate for the merge
 # commit at the worktree's HEAD. Where it runs is the machine's merge gate
 # mode (merge-gate.sh): local runs the plan's suite in the worktree; ci gates
@@ -1926,7 +1930,7 @@ finish_gate() {
       gate_failed "$t" "the suite failed after merging ($log); the merge was undone"
       state_die 7 "wave.sh: #$t not merged: the suite failed after the merge; see $RUN_DIR/$log"
     fi
-    record=$(jq -nc --arg c "$suite" --arg l "$log" '{command: $c, passed: true, log: $l, mode: "local"}')
+    record=$(jq -nc --arg c "$suite" --arg l "$log" --argjson o "$(local_left_out "$result")" '{command: $c, passed: true, log: $l, mode: "local"} + $o')
   else
     GATE_JSON=$(jq -c '.record' "$result")
     jq -e 'type == "object"' <<<"$GATE_JSON" >/dev/null 2>&1 \
@@ -2181,7 +2185,7 @@ batch_outcome() {
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the commit merge batch $(get '.merge_batch.id')'s gate judged ($sha); left as it is for the Artisan"
   if [ "$mode" = local ]; then
     record=$(jq -nc --arg c "$suite" --arg l "$(get '.merge_gate.suite_log')" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" \
-      '{command: $c, passed: $p, log: $l, mode: "local"}')
+      --argjson o "$(local_left_out "$result")" '{command: $c, passed: $p, log: $l, mode: "local"} + $o')
     [ "$rc" -eq 0 ] || rc=7
   else
     GATE_JSON=$(jq -c '.record' "$result")

@@ -30,6 +30,13 @@
 #   checks.sh suite [--file F | --dir D]
 #       one command for `sh -c` that runs every recorded check in order and
 #       fails if any fails: the plan's suite_command. 16 when none.
+#   checks.sh runnable [--file F | --dir D] --command C [--capabilities JSON]
+#       what of the suite command C a machine can run (#575): {command,
+#       left_out: [{command, needs, missing}]}. A recorded check, or a join of
+#       them as `suite` prints, loses those needing a capability the machine
+#       lacks (command is "" when none is left); any other command comes back
+#       as it is. JSON is the machine's capabilities (default: this one's).
+#       The local merge gate and worker-suite.sh run what it gives. Exit 0.
 #   checks.sh ci-only [--file F | --dir D]
 #       one line per recorded check this machine leaves to CI (#194, #542):
 #       one that needs a capability this machine lacks (merge-gate.sh show's
@@ -130,7 +137,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
 top() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
-FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= WORKFLOW= DIR= COMMAND= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0 REUSE=0
+FILE= IN= OUT= WORKER=0 LEAVE_CI=0 SUITE= LEDGER=${ARTISAN_RUN_DIR:+$ARTISAN_RUN_DIR/ledger} TREE= WORKFLOW= DIR= COMMAND= CAPS= COMMIT= EXIT_CODE= LOGFILE= HOST= SECONDS_TOOK=0 REUSE=0
 FOUND=()
 parse() { # the options shared by every command
   local dir=
@@ -149,6 +156,7 @@ parse() { # the options shared by every command
       --tree) [ $# -ge 2 ] || usage; TREE=$2; shift 2 ;;
       --command) [ $# -ge 2 ] || usage; COMMAND=$2; shift 2 ;;
       --commit) [ $# -ge 2 ] || usage; COMMIT=$2; shift 2 ;;
+      --capabilities) [ $# -ge 2 ] || usage; CAPS=$2; shift 2 ;;
       --exit-code) [ $# -ge 2 ] || usage; EXIT_CODE=$2; shift 2 ;;
       --log) [ $# -ge 2 ] || usage; LOGFILE=$2; shift 2 ;;
       --host) [ $# -ge 2 ] || usage; HOST=$2; shift 2 ;;
@@ -183,21 +191,46 @@ cmd_suite() {
   local json=
   json=$(recorded_json)
   commands_or_16 "$json" >/dev/null
-  # One check runs as it is; several each run in a subshell, so a check's own
-  # ||, ; or & can't change what the && between them means.
-  printf '%s' "$json" | jq -r '.checks | map(.command)
-    | if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end'
+  printf '%s' "$json" | jq -r "$JOIN_JQ"'.checks | map(.command) | join_checks'
 }
+
+# JOIN_JQ: jq definitions. One check runs as it is; several each run in a
+# subshell, so a check's own ||, ; or & can't change what the && between them
+# means.
+JOIN_JQ='def join_checks: if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end;'
 
 # ci_only_json json: the recorded checks this machine leaves to CI, as
 # [{command, needs, missing}]: those needing a capability it lacks.
 ci_only_json() {
-  local show="" caps=""
+  local caps=""
   if [ "$(printf '%s' "$1" | jq -r '.recorded and any(.checks[]; .needs != [])')" != true ]; then echo '[]'; return 0; fi
-  show=$("$SCRIPT_DIR/merge-gate.sh" show) || die "could not tell this machine's capabilities (merge-gate.sh show)"
-  caps=$(printf '%s' "$show" | jq -c .capabilities)
+  caps=$(machine_capabilities) || exit 1
   printf '%s' "$1" | jq -c --argjson caps "$caps" '
     [.checks[] | {command, needs, missing: (.needs - $caps)} | select(.missing != [])]'
+}
+
+machine_capabilities() {
+  local show=""
+  show=$("$SCRIPT_DIR/merge-gate.sh" show) || die "could not tell this machine's capabilities (merge-gate.sh show)"
+  printf '%s' "$show" | jq -c .capabilities
+}
+
+cmd_runnable() {
+  [ -n "$COMMAND" ] || usage
+  local json="" caps=$CAPS
+  json=$(recorded_json)
+  if [ -z "$caps" ]; then
+    caps='[]'
+    if [ "$(printf '%s' "$json" | jq -r '.recorded and any(.checks[]; .needs != [])')" = true ]; then
+      caps=$(machine_capabilities) || exit 1
+    fi
+  fi
+  printf '%s' "$json" | jq -c --arg c "$COMMAND" --argjson caps "$caps" "$JOINED_JQ$JOIN_JQ"'
+    [joined($c)[] | . + {missing: (.needs - $caps)}] as $parts
+    | [$parts[] | select(.missing != []) | {command, needs, missing}] as $left
+    | {command: (if $left == [] then $c
+                 else [$parts[] | select(.missing == []) | .command] | if . == [] then "" else join_checks end end),
+       left_out: $left}'
 }
 
 cmd_ci_only() {
@@ -518,6 +551,7 @@ case "$cmd" in
   unrecorded-jobs) cmd_unrecorded_jobs ;;
   run) cmd_run ;;
   ci-only) cmd_ci_only ;;
+  runnable) cmd_runnable ;;
   ledger) cmd_ledger ;;
   record) cmd_record ;;
   *) usage ;;

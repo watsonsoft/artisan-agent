@@ -210,7 +210,9 @@ test_sp_every_suite_start_goes_through_the_wrapper() {
     | grep -v 'priority_run sh -c' || true)
   [ -z "$hits" ] || fail "a suite or check starts outside priority_run:
 $hits"
-  assert_contains "$(cat "$PLUGIN_ROOT/scripts/end-gate.sh")" 'priority_run sh -c "$suite"'
+  # end-gate.sh hands its suite to the local merge gate (#575), which wraps it.
+  assert_contains "$(cat "$PLUGIN_ROOT/scripts/end-gate.sh")" 'merge-gate.sh" local --dir "$wt" --command "$suite"'
+  assert_contains "$(cat "$PLUGIN_ROOT/scripts/merge-gate.sh")" 'priority_run sh -c "$run"'
 }
 
 test_sp_the_worker_hears_why_a_bad_value_is_refused() {
