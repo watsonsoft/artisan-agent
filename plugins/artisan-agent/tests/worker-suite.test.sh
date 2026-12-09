@@ -315,6 +315,30 @@ test_ws_a_different_host_still_goes_over_the_remote_transport() {
   assert_contains "$(head -1 "$FAKE_SSH_LOG")" "home-wsl true"
 }
 
+# #570: the machine's own names, recorded in host.json at machine setup, make it
+# the suite host without the environment variable.
+own_names() { # json array: host.json's own_names
+  local f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
+  jq --argjson n "$1" '.own_names = $n' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+test_ws_a_suite_host_among_host_jsons_own_names_runs_locally_with_no_ssh() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP ARTISAN_SUITE_HOST_NAMES
+  suite_host_setting home-wsl; own_names '["pc","home-wsl"]'
+  ws_default
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+  [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called: $(cat "$FAKE_SSH_LOG")"
+}
+
+test_ws_a_suite_host_not_among_the_own_names_is_reached_with_plain_ssh() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1; unset ARTISAN_SUITE_HOST_NAMES
+  suite_host_setting build-box; own_names '["home-wsl","build-box-2"]'
+  ws_default
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "build-box true"
+}
+
 test_ws_preflight_on_the_suite_host_runs_locally() {
   setup_project; fake_ssh; unset FAKE_SSH_UP
   export ARTISAN_SUITE_HOST_NAMES=home-wsl
@@ -429,4 +453,161 @@ test_ws_a_ci_run_with_no_verdict_is_19_and_says_what_ran_instead() {
   assert_eq "ci false" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
   assert_contains "$(jq -r .why <<<"$OUT")" "could not push"
   assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
+}
+
+# The results ledger (#546, ADR 0006): the suite's result goes into the run's
+# ledger, written by checks.sh, and a hand-in runs each recorded check once.
+test_ws_the_suites_result_goes_into_the_ledger() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  ARTISAN_RUN_DIR="$TEST_TMPDIR/run" ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  entry=$(jq -r .ledger <<<"$OUT")
+  assert_contains "$entry" "$TEST_TMPDIR/run/ledger/"
+  [ -f "$entry" ] || fail "the record's ledger names no file: $entry"
+  assert_eq "$(git -C "$W" rev-parse 'HEAD^{tree}') ./suite.sh true home-wsl" \
+    "$(jq -r '"\(.tree) \(.command) \(.passed) \(.environment.host)"' "$entry")"
+  assert_contains "$(cat "$(jq -r .log "$entry")")" "10 passed, 0 failed"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --ledger "$TEST_TMPDIR/run/ledger" --tree "$tree" --command ./suite.sh | jq length)" "offered for reuse"
+}
+
+test_ws_without_a_run_folder_the_suite_still_runs_and_says_why_no_entry() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  unset ARTISAN_RUN_DIR
+  ws_run
+  assert_eq 0 "$RC" "$OUT"
+  assert_eq null "$(jq -c .ledger <<<"$OUT")"
+  assert_contains "$(jq -r .ledger_why <<<"$OUT")" "no ledger"
+}
+
+test_ws_checks_already_ledgered_for_the_commit_are_not_run_again() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "checks.sh run --worker failed"
+  rm -f "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran each check a second time"
+  assert_eq "ledger true true 2" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.ledger | length)"' <<<"$OUT")"
+  for e in $(jq -r '.ledger[]' <<<"$OUT"); do [ -f "$e" ] || fail "no entry at $e"; done
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+test_ws_a_failed_ledgered_check_makes_the_suite_red_without_a_rerun() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks, one red"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "ledger false" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+}
+
+test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo lint >>%s/lint-ran`: proven to fail on 2026-11-22, breaking: y\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "checks.sh run --worker failed"
+  # the suite's own entry is gone (as when it needs what this machine lacks)
+  for f in "$TEST_TMPDIR"/run/ledger/*.json; do jq -e '.command == "./suite.sh"' "$f" >/dev/null && rm "$f"; done
+  rm -f "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the missing check did not run"
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/lint-ran" | tr -d ' ')" "the ledgered check ran a second time"
+  assert_eq "./suite.sh" "$(jq -r .command <<<"$OUT")"
+  assert_eq 1 "$(jq '.ledger_reused | length' <<<"$OUT")"
+  [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "no entry for the check run on the host"
+  assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command ./suite.sh | jq length)" "the host's run is ledgered under its own command"
+}
+
+# Missing checks are joined as checks.sh suite joins them, each in its own
+# subshell, so one check's ; or || can't hide another's failure.
+test_ws_a_missing_checks_failure_is_not_hidden_by_the_next_checks_semicolon() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n- `echo b; true`: proven to fail on 2026-11-22, breaking: z\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "three checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  for f in "$TEST_TMPDIR"/run/ledger/*.json; do jq -e '.command != "echo lint ok"' "$f" >/dev/null && rm "$f"; done
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "( false ) && ( echo b; true ) false" "$(jq -r '"\(.command) \(.passed)"' <<<"$OUT")"
+}
+
+# A check whose needs the suite's machine lacks is left out of the full suite
+# and named (#575). The suite's machine is the host, not the worker's.
+needs_project() { # needs of a second check, which fails wherever it runs
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf -- '- `./ksp.sh`: proven to fail on 2026-11-22, breaking: x (needs: %s)\n' "$1" >>"$W/CODING_STANDARDS.md"
+  printf '#!/bin/sh\necho ran >%s\nexit 1\n' "'$TEST_TMPDIR/ksp-ran'" >"$W/ksp.sh"
+  chmod +x "$W/ksp.sh"
+  git -C "$W" add -A && git -C "$W" commit -q -m "a check with needs"
+}
+
+test_ws_a_check_the_host_lacks_a_capability_for_is_left_out_and_named() {
+  needs_project ksp
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+  assert_eq "true ./suite.sh" "$(jq -r '"\(.passed) \(.command)"' <<<"$OUT")"
+  assert_eq '[{"command":"./ksp.sh","needs":["ksp"],"missing":["ksp"]}]' "$(jq -c .left_out <<<"$OUT")"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "left out ./ksp.sh (needs: ksp; home-wsl lacks ksp)"
+}
+
+test_ws_a_check_whose_needs_the_host_meets_still_runs() {
+  needs_project ksp
+  # the host's own host.json, not the worker's
+  mkdir -p "$TEST_TMPDIR/hosthome"
+  echo '{"capabilities":["ksp"]}' >"$TEST_TMPDIR/hosthome/host.json"
+  sed -i.bak "s|^exec sh -c|export ARTISAN_HOME='$TEST_TMPDIR/hosthome'; exec sh -c|" "$TEST_TMPDIR/bin/ssh"
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ksp-ran" ] || fail "did not run a check the host can run"
+  assert_eq null "$(jq -c .left_out <<<"$OUT")"
+}
+
+test_ws_with_every_check_left_out_nothing_runs() {
+  needs_project ksp
+  sed -i.bak '/suite\.sh`/d' "$W/CODING_STANDARDS.md"; rm "$W/CODING_STANDARDS.md.bak"
+  git -C "$W" commit -q -am "only the check with needs"
+  ws_run
+  assert_eq 16 "$RC" "$OUT"
+  assert_eq "false ./ksp.sh" "$(jq -r '"\(.ran) \(.left_out[0].command)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "lacks"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran it anyway"
+}
+
+test_ws_a_ledgered_check_is_not_rerun_and_an_unmet_one_is_still_named() {
+  needs_project ksp
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "worker checks failed"
+  rm "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ran" ] && [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran again, or ran the unmet check"
+  assert_eq "ledger ./suite.sh ./ksp.sh" "$(jq -r '"\(.where) \(.command) \(.left_out[0].command)"' <<<"$OUT")"
+}
+
+test_ws_preflight_leaves_out_a_check_the_host_cannot_run() {
+  needs_project ksp
+  git -C "$P" merge -q agent/1
+  ws_preflight
+  assert_eq 0 "$RC" "$OUT"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+}
+
+test_ws_checks_that_cannot_be_read_run_nothing() {
+  needs_project ksp
+  printf -- '- `./x.sh`: x (needs: a gpu)\n' >>"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "an unreadable needs"
+  ws_run --command ./ksp.sh
+  assert_eq 1 "$RC" "$OUT"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran without knowing the needs"
 }

@@ -39,8 +39,25 @@
 #       worktree_setup_timeout) before the suite, so a project whose suite
 #       needs installed dependencies has them there; a failing setup is
 #       reported as setup, never as a red suite.
+#       A check needing a capability H lacks (its OS and its own host.json) is
+#       left out of CMD (checks.sh runnable, #575) and named on stderr and in
+#       left_out: [{command, needs, missing}]. With nothing left, nothing runs:
+#       {where: H, ran: false, commit, command, why, left_out}, exit 16 (or the
+#       ledger's record, when it has the others). preflight leaves them out too.
 #       counts are read from the log's last "N passed" and "N failed" (null
 #       when it has none); summary is the log's last line naming either.
+#       The results ledger (#546, ADR 0006): a suite that ran on H adds
+#       ledger, its entry, written by checks.sh record (or ledger: null and
+#       ledger_why without a run folder). Each recorded check runs once at
+#       hand-in: when every check the recorded suite joins already has an
+#       entry offered for reuse for D's tree (checks.sh run --worker wrote
+#       it), nothing runs again and the record is
+#                    {where: "ledger", ran: true, commit, command, passed,
+#                     counts: {passed: null, failed: null}, summary, ledger: [entries]}
+#       When only some are, CMD becomes the missing checks joined as
+#       checks.sh suite joins them ("( a ) && ( b )"),
+#       and the record adds ledger_reused: the entries it did not run again
+#       (passed is false when one of them failed).
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -117,6 +134,25 @@ ci_suite() {
   return "$rc"
 }
 
+# leave_out_unmet host command: sets RUN to what of command the host can run
+# and LEFT to the checks left out, naming each. 1 when the host's capabilities
+# can't be read.
+RUN="" LEFT='[]'
+leave_out_unmet() {
+  local caps="" out="" json=""
+  RUN=$2 LEFT='[]'
+  json=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json) || die "could not read the recorded checks, so what $1 can run is unknown"
+  jq -e 'any(.checks[]?; .needs != [])' <<<"$json" >/dev/null || return 0
+  caps=$(suite_host_capabilities "$1") || return 1
+  out=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" runnable --command "$2" --capabilities "$caps") || die "could not tell which checks $1 can run"
+  RUN=$(jq -r .command <<<"$out")
+  LEFT=$(jq -c .left_out <<<"$out")
+  jq -r --arg h "$1" '.[] | "worker-suite.sh: left out \(.command) (needs: \(.needs | join(", ")); \($h) lacks \(.missing | join(", ")))"' <<<"$LEFT" >&2
+}
+
+# with_left_out: stdin's record, naming the checks left out (LEFT).
+with_left_out() { jq -c --argjson l "$LEFT" '. + (if $l == [] then {} else {left_out: $l} end)'; }
+
 # setup_settings: the project's worktree_setup and its time limit (#479), two
 # lines (the command, empty when unset; the seconds, 900 when unset), for the
 # clone to run before the suite. Read from DIR's project config.
@@ -142,6 +178,7 @@ last_count() {
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   local -a ci_args=()
+  local default_suite=0 entry="" out=""
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -162,6 +199,14 @@ cmd_run() {
       jq -nc --arg s "$sha" '{where: "local", ran: false, commit: $s, why: "no recorded checks: nothing to run as the full suite"}'
       return 16
     fi
+    default_suite=1
+  fi
+  if [ "$default_suite" = 1 ] && [ -n "${ARTISAN_RUN_DIR:-}" ]; then
+    ledger_lookup "$sha"
+    if [ "$REUSED" != '[]' ] && [ "$MISSING" = '[]' ]; then ledgered_suite "$sha" "$cmd"; return; fi
+    # run only what the ledger lacks, so no check runs twice, joined as checks.sh suite joins checks
+    # (each in a subshell, so one check's ; or || can't hide another's failure)
+    [ "$REUSED" = '[]' ] || cmd=$(jq -r 'if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end' <<<"$MISSING")
   fi
   [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
   if [ -z "$host" ]; then ci_suite "$sha" "$cmd" ${ci_args[@]+"${ci_args[@]}"}; return; fi
@@ -170,7 +215,20 @@ cmd_run() {
 
   if ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
+  elif ! leave_out_unmet "$host" "$cmd"; then
+    why="could not read what $host can run (its host.json)"
+  elif [ -z "$RUN" ]; then
+    if [ "$REUSED" != '[]' ]; then
+      # the record's command is what the ledger holds, never a check left out
+      cmd=$(jq -r 'map(.command) | if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end' <<<"$REUSED")
+      rc=0; out=$(ledgered_suite "$sha" "$cmd") || rc=$?
+      with_left_out <<<"$out"; return "$rc"
+    fi
+    jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" \
+      '{where: $h, ran: false, commit: $s, command: $c, why: "nothing to run: \($h) lacks a capability every check needs"}' | with_left_out
+    return 16
   else
+    cmd=$RUN
     started=$(date +%s)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" || rc=$?
@@ -185,17 +243,53 @@ cmd_run() {
     not_run "$sha" "$cmd" "$why" "$reason" "${reason:+$log}"; return
   fi
 
-  [ "$rc" -eq 0 ] || passed=false
+  [ "$rc" -eq 0 ] && jq -e 'all(.passed)' <<<"$REUSED" >/dev/null || passed=false
   np=$(last_count passed "$log"); nf=$(last_count failed "$log")
   summary=$(grep -E '[0-9]+ (passed|failed)' "$log" | tail -1 || true)
   echo "worker-suite.sh: full suite on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
-  jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
+  entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
+    --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
+    || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
+  jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
     --argjson secs "$(( $(date +%s) - started ))" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
-      summary: $sum, log: $l, seconds: $secs}'
+      summary: $sum, log: $l, seconds: $secs} + $e
+      + (if $reused == [] then {} else {ledger_reused: $reused} end)' | with_left_out
+  [ "$passed" = true ] || return 7
+}
+
+# ledger_lookup commit: which recorded checks already have a ledger entry
+# offered for reuse for commit's tree. Sets REUSED (a JSON array of the
+# newest entry for each) and MISSING (a JSON array of the commands without).
+REUSED='[]' MISSING='[]'
+ledger_lookup() {
+  local tree="" c="" e=""
+  tree=$(git -C "$DIR" rev-parse "$1^{tree}")
+  while IFS= read -r c; do
+    e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
+      | jq -c 'sort_by(.written_at) | last // empty') || e=
+    if [ -n "$e" ]; then REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
+    else MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING"); fi
+  done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
+}
+
+# entry_paths entries: the entries' own files (each sits beside its log).
+entry_paths() { jq -c '[.[] | (.log | sub("\\.log$"; ".json"))]' <<<"$1"; }
+
+# ledgered_suite commit command: the record when every recorded check is in
+# REUSED (exit 0 green, 7 red).
+ledgered_suite() {
+  local passed=""
+  passed=$(jq -r 'all(.passed)' <<<"$REUSED")
+  echo "worker-suite.sh: every recorded check is in the ledger for this tree; not run again" >&2
+  jq -nc --arg s "$1" --arg c "$2" --argjson es "$REUSED" --argjson paths "$(entry_paths "$REUSED")" --argjson p "$passed" \
+    '{where: "ledger", ran: true, commit: $s, command: $c, passed: $p,
+      counts: {passed: null, failed: null},
+      summary: ([$es[] | "\(.command): \(if .passed then "passed" else "failed (exit \(.exit_code))" end)"] | join("; ")),
+      ledger: $paths}'
   [ "$passed" = true ] || return 7
 }
 
@@ -233,7 +327,14 @@ cmd_preflight() {
     why="no suite host is set"
   elif ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
+  elif ! leave_out_unmet "$host" "$cmd"; then
+    why="could not read what $host can run (its host.json)"
+  elif [ -z "$RUN" ]; then
+    jq -nc --arg h "$host" --arg s "$sha" --arg c "$cmd" \
+      '{where: $h, ok: null, commit: $s, command: $c, why: "nothing to start: \($h) lacks a capability every check needs"}' | with_left_out
+    return 16
   else
+    cmd=$RUN
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     remote_suite "$host" "$DIR" "$sha" "$(preflight_command "$cmd" "$secs")" "$log" "$setup" "$setup_secs" || rc=$?
     case "$rc" in

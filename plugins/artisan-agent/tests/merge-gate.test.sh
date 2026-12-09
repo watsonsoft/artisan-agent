@@ -628,11 +628,14 @@ test_mg_a_local_gate_that_died_without_an_outcome_is_undone_and_retried() {
   done
   kill -KILL "-$(gate_pid)"
   mv "$TEST_TMPDIR/slow" "$TEST_TMPDIR/slow.gone"
+  jq '.merge_gate.at -= 1000' "$RUN_DIR/state.json" >"$TEST_TMPDIR/aged.json" && cp "$TEST_TMPDIR/aged.json" "$RUN_DIR/state.json"
   merge_1
   assert_eq 0 "$MERGE_STATUS" "retry: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq merged "$(state_get '.tickets["1"].status')"
   assert_eq "$sha" "$(state_get '.tickets["1"].merge_commit')" "the same merge commit, gated again"
   assert_eq 1 "$(state_get '[.events[] | select(.event == "merge-gate-abandoned")] | length')"
+  # The dead gate's time counts too (#549): it was aged 1000 seconds.
+  assert_eq true "$(state_get '.tickets["1"].stage_seconds["1"].merge_gate >= 1000')"
   assert_eq 2 "$(suite_runs)"
 }
 
@@ -1281,6 +1284,82 @@ test_mg_no_verdict_a_failed_dispatch_is_19_naming_the_commit() {
   assert_eq "ci" "$(jq -r .tier <<<"$MG_OUT")"
 }
 
+# setup_late_run ID: run ID is listed only after the adapter's start has given
+# up on it (#591).
+setup_late_run() {
+  export ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=0 ARTISAN_CI_LATE_RUN_SECONDS=5
+  echo "$1 2" >"$FAKE_GH_DIR/ci-list-late"
+}
+
+test_mg_start_timeout_cancels_the_late_listed_run_and_parks_with_the_adapters_error() {
+  setup_ci
+  verified_ticket
+  setup_late_run 9001
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "cancelled" "$(jq -r .conclusion "$FAKE_GH_DIR/run-9001.json")"
+  assert_contains "$(state_get '.ci_park.why')" "GitHub listed no new run within 0s"
+  assert_contains "$(state_get '.ci_park.why')" "cancelled run 9001"
+  assert_eq "returned" "$(state_get '.tickets["1"].status')"
+  assert_eq "0" "$(state_get '.tickets["1"].failures // [] | length')"
+  assert_eq "null" "$(state_get '.tickets["1"].suite')"
+  assert_eq "" "$(ci_branches)" "the ci branch is gone"
+}
+
+test_mg_start_timeout_cancels_the_late_run_not_an_earlier_one_of_the_commit() {
+  setup_ci
+  setup_late_run 9002
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  git_quiet -C "$PROJECT" push origin HEAD:refs/heads/ci/np-1
+  gh workflow run ci.yml -R local/sample --ref ci/np-1
+  mg_ci
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_eq "cancelled" "$(jq -r .conclusion "$FAKE_GH_DIR/run-9002.json")" "$MG_OUT"
+  assert_eq "null" "$(jq -r .conclusion "$FAKE_GH_DIR/run-9001.json")" "the earlier run is left alone"
+}
+
+test_mg_start_timeout_of_a_run_already_finished_says_so_and_cancels_nothing() {
+  setup_ci
+  setup_late_run 9001
+  mg_ci
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "run 9001 had already finished"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_start_timeout_with_no_run_ever_listed_names_it_to_cancel_by_hand() {
+  setup_ci
+  export ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=0 ARTISAN_CI_LATE_RUN_SECONDS=1
+  echo 0 >"$FAKE_GH_DIR/ci-list-blank-after"
+  mg_ci
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "GitHub listed no new run"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "cancel by hand the run of ci.yml on ci/np-1 for $(git -C "$PROJECT" rev-parse HEAD)"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_start_a_refused_dispatch_parks_with_the_adapters_error_and_cancels_nothing() {
+  setup_ci
+  touch "$FAKE_GH_DIR/ci-unavailable"
+  mg_ci
+  assert_eq 19 "$MG_STATUS" "$MG_OUT"
+  assert_contains "$(jq -r .why <<<"$MG_OUT")" "HTTP 503: Service Unavailable"
+  assert_not_contains "$(cat "$FAKE_GH_DIR/calls")" "run cancel"
+}
+
+test_mg_start_timeout_of_the_base_run_cancels_it_too() {
+  setup_ci
+  verified_ticket
+  setup_late_run 9002
+  # The merge commit is red; the base's run never concludes on its own.
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  merge_1
+  assert_eq "cancelled" "$(jq -r .conclusion "$FAKE_GH_DIR/run-9002.json")" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_contains "$(jq -c '[.. | objects | .unjudged? // empty]' "$RUN_DIR/state.json")" "listed no new run within 0s; cancelled run 9002"
+}
+
 test_mg_no_verdict_a_run_no_runner_starts_is_19_and_cancelled() {
   setup_ci
   echo queued >"$FAKE_GH_DIR/ci-outcome"
@@ -1294,7 +1373,7 @@ test_mg_no_verdict_a_run_no_runner_starts_is_19_and_cancelled() {
 test_mg_started_run_is_never_cancelled_when_a_later_list_comes_back_empty() {
   setup_ci
   echo never >"$FAKE_GH_DIR/ci-outcome"
-  echo 2 >"$FAKE_GH_DIR/ci-list-blank-after"
+  echo 3 >"$FAKE_GH_DIR/ci-list-blank-after"
   mg_ci --start-minutes 0 --deadline "$(($(date +%s) + 3))"
   assert_eq 19 "$MG_STATUS" "$MG_OUT"
   assert_contains "$(jq -r .why <<<"$MG_OUT")" "no conclusion from ci.yml"
@@ -1454,4 +1533,101 @@ test_mg_rate_limit_hit_while_polling_waits_then_parks_with_the_rate_limited_kind
   assert_eq "rate-limited" "$(jq -r .kind <<<"$MG_OUT")"
   assert_contains "$(jq -r .why <<<"$MG_OUT")" "rate limited"
   assert_contains "$(cat "$FAKE_GH_DIR/calls")" "workflow run"
+}
+
+# ---- only a CI-confirmed run stands in for the merge gate (#548, ADR 0006)
+
+# Ticket 1 verified, with a green ledger entry for the suite on the tree the
+# merge will have (the base has not moved, so the worker's tree).
+ledgered_ticket() {
+  verified_ticket
+  local commit="" suite=""
+  commit=$(state_get '.tickets["1"].evidence.commit')
+  suite=$(state_get '.plan.suite_command')
+  : >"$TEST_TMPDIR/ledger.log"
+  "$SCRIPTS/checks.sh" record --in "$PROJECT" --ledger "$RUN_DIR/ledger" --commit "$commit" \
+    --command "$suite" --exit-code 0 --log "$TEST_TMPDIR/ledger.log" >/dev/null
+  assert_eq 1 "$("$SCRIPTS/checks.sh" ledger --dir "$PROJECT" --ledger "$RUN_DIR/ledger" \
+    --tree "$(git -C "$PROJECT" rev-parse "$commit^{tree}")" --command "$suite" | jq length)" "the entry is on offer"
+}
+
+test_mg_a_ledger_entry_for_the_merge_tree_does_not_stand_in_for_the_ci_gate() {
+  setup_ci
+  ledgered_ticket
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(dispatches)" "the gate ran CI"
+  assert_eq "null 9001" "$(state_get '.tickets["1"].suite | "\(.reused // null) \(.run_id)"')"
+}
+
+test_mg_a_local_gate_runs_the_suite_even_with_a_ledger_entry_for_the_merge_tree() {
+  setup_ci
+  export ARTISAN_MERGE_GATE=local
+  ledgered_ticket
+  rm -f "$TEST_TMPDIR/suite-ran-here"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the local gate did not run the suite"
+  assert_eq "local true" "$(state_get '.tickets["1"].suite | "\(.mode) \(.passed)"')"
+}
+
+# A worker with no suite host runs its full suite on CI on its branch (#543):
+# that run is in tests.full_suite.ci_run, not in the verifier's checks.
+suite_run_on_ci() { # run-conclusion
+  setup_ci
+  gate_workflow "$PROJECT"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m workflow
+  git_quiet -C "$PROJECT" branch -f run/r1 main
+  git_quiet -C "$PROJECT" push -q origin main
+  verified_ticket
+  local commit=""
+  commit=$(state_get '.tickets["1"].evidence.commit')
+  jq -n --arg sha "$commit" --arg c "$1" '{databaseId: 9100, workflowName: "ci.yml", headBranch: "agent/1",
+    displayTitle: "ci (macos=true)", headSha: $sha, event: "workflow_dispatch", status: "completed", conclusion: $c,
+    url: "https://github.com/local/sample/actions/runs/9100", jobs: [{name: "e2e", conclusion: $c}]}' >"$FAKE_GH_DIR/run-9100.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].evidence.tests.full_suite =
+    {where: "ci", ran: true, commit: $sha, passed: true, ci_run: {run_id: 9100, sha: $sha}}' --arg sha "$commit"
+}
+
+test_mg_the_workers_full_suite_run_on_ci_is_reused_for_the_same_tree() {
+  suite_run_on_ci success
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "9100 true" "$(state_get '.tickets["1"].suite | "\(.reused) \(.passed)"')"
+  assert_eq 0 "$(dispatches)" "the merge gate dispatched nothing"
+}
+
+test_mg_a_full_suite_run_the_provider_does_not_confirm_green_runs_the_gate() {
+  suite_run_on_ci failure
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "null 1" "$(state_get '.tickets["1"].suite.reused // null') $(dispatches)"
+}
+
+# The local gate leaves out a check this machine lacks a capability for, and
+# names it (#575).
+local_needs_gate() { # runs the local gate on the joined suite of $@
+  mkdir -p needs home
+  { printf '## Checks\n\n'; printf -- '- %s\n' "$@"; } >needs/CODING_STANDARDS.md
+  local suite=
+  suite=$("$PLUGIN_ROOT/scripts/checks.sh" suite --dir needs)
+  RC=0
+  OUT=$(ARTISAN_HOME="$PWD/home" ARTISAN_HOST_OS=linux "$PLUGIN_ROOT/scripts/merge-gate.sh" local --dir needs --command "$suite" --log gate.log) || RC=$?
+}
+
+test_mg_local_leaves_out_a_check_this_machine_cannot_run_and_names_it() {
+  local_needs_gate '`echo unit ran`: x' '`echo ksp ran; false`: x (needs: ksp)' '`echo linux ran`: x (needs: linux)'
+  assert_eq 0 "$RC" "$OUT $(cat gate.log)"
+  assert_eq "left out echo ksp ran; false (needs: ksp; this machine lacks ksp)
+unit ran
+linux ran" "$(cat gate.log)"
+  assert_eq '["echo ksp ran; false"] ["ksp"]' "$(jq -r '"\([.left_out[].command] | tojson) \(.left_out[0].missing | tojson)"' <<<"$OUT")"
+}
+
+test_mg_local_with_every_check_left_out_passes_and_says_nothing_ran() {
+  local_needs_gate '`false`: x (needs: ci)'
+  assert_eq 0 "$RC" "$OUT"
+  assert_contains "$(cat gate.log)" "left out false (needs: ci; this machine lacks ci)"
+  assert_contains "$(cat gate.log)" "nothing run"
 }

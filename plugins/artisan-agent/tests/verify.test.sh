@@ -947,3 +947,131 @@ test_v_an_urgent_tickets_integration_commit_is_compared_with_main() {
   judge_verifier 1
   assert_eq "$(git -C "$PROJECT" symbolic-ref --short HEAD) true" "$(state_get '.tickets["1"].evidence.integration | "\(.branch) \(.current)"')"
 }
+
+# ------------------------------------- the ledger and the spot check (#547)
+
+# two_checks: the project records two checks. Each notes that it ran in
+# $TEST_TMPDIR/ran, and both are red once $TEST_TMPDIR/red exists, which
+# changes nothing in the tree (so the ledger can disagree with a rerun).
+two_checks() {
+  printf '# Coding standards\n\n## Checks\n\n' >"$PROJECT/CODING_STANDARDS.md"
+  local n=
+  for n in one two; do
+    printf -- '- `echo %s >>%s/ran; [ ! -e %s/red ] && echo "%s ok"`: proven to fail on 2026-11-01, breaking: made it red\n' \
+      "$n" "$TEST_TMPDIR" "$TEST_TMPDIR" "$n" >>"$PROJECT/CODING_STANDARDS.md"
+  done
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "two checks"
+}
+
+# hand_in ref writer ledger: run the recorded checks on a clean checkout of
+# ref, as the session whose result file is <writer>.result.json would.
+hand_in() {
+  local wt="$TEST_TMPDIR/hand-in-$2"
+  git_quiet -C "$PROJECT" worktree add --detach "$wt" "$1"
+  ARTISAN_RESULT_FILE="$TEST_TMPDIR/$2.result.json" "$SCRIPTS/checks.sh" run --dir "$wt" --in "$wt" --ledger "$3" >/dev/null
+  : >"$TEST_TMPDIR/ran"
+}
+
+ran() { tr '\n' ' ' <"$TEST_TMPDIR/ran" | sed 's/ $//'; }
+
+test_v_a_covering_ledger_leaves_the_verifier_one_check_to_run() {
+  setup_wave
+  two_checks
+  write_checking_verifier
+  returned_ticket
+  hand_in agent/1 1.1 "$RUN_DIR/ledger"
+  ARTISAN_SPOT_SEED=1 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  case "$(ran)" in one | two) ;; *) fail "not exactly one check ran: $(ran)" ;; esac
+  assert_eq "true true" "$(state_get '[.tickets["1"].evidence.checks.results[].passed] | map(tostring) | join(" ")')"
+  assert_eq 1 "$(state_get '[.tickets["1"].evidence.checks.results[] | select(.reused == true)] | length')"
+  assert_eq "true 1" "$(state_get '.tickets["1"].evidence.checks.spot_check | "\(.agreed) \(.seed)"')"
+  assert_contains "$("$SCRIPTS/evidence.sh" comment "$RUN_DIR" 1)" "from the results ledger"
+}
+
+test_v_the_spot_check_is_random_and_a_seed_pins_it() {
+  make_project
+  two_checks
+  hand_in HEAD 1.1 "$TEST_TMPDIR/ledger"
+  local wt="$TEST_TMPDIR/hand-in-1.1" seed= first= again= seen=
+  for seed in 1 2 3 4 5 6 7 8; do
+    : >"$TEST_TMPDIR/ran"
+    ARTISAN_SPOT_SEED=$seed "$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/ledger" >/dev/null
+    first=$(ran)
+    : >"$TEST_TMPDIR/ran"
+    ARTISAN_SPOT_SEED=$seed "$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/ledger" >/dev/null
+    again=$(ran)
+    assert_eq "$first" "$again" "seed $seed picked two different checks"
+    seen="$seen$first
+"
+  done
+  assert_eq "one two" "$(printf '%s' "$seen" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+}
+
+test_v_a_ledger_that_does_not_cover_the_commit_leaves_every_check_to_run() {
+  make_project
+  two_checks
+  hand_in HEAD 1.1 "$TEST_TMPDIR/ledger"
+  local wt="$TEST_TMPDIR/hand-in-1.1" out=
+  out=$("$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/empty-ledger")
+  assert_eq "one two" "$(ran)" "an empty ledger covers nothing"
+  : >"$TEST_TMPDIR/ran"
+  rm "$(grep -l '"command": "echo two' "$TEST_TMPDIR/ledger"/*.json)"
+  out=$("$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/ledger")
+  assert_eq "one two" "$(ran)"
+  assert_eq null "$(jq -c .spot_check <<<"$out")"
+  # Only a green entry is reused: a red one leaves every check to run too.
+  local f=
+  f=$(grep -l '"command": "echo two' "$TEST_TMPDIR/ledger"/*.json)
+  jq '.passed = false | .exit_code = 1' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  : >"$TEST_TMPDIR/ran"
+  out=$("$SCRIPTS/checks.sh" run --reuse --dir "$wt" --in "$wt" --ledger "$TEST_TMPDIR/ledger")
+  assert_eq "one two" "$(ran)"
+  assert_eq null "$(jq -c .spot_check <<<"$out")"
+}
+
+test_v_a_spot_check_that_disagrees_discards_the_attempts_entries_reruns_all_and_files_a_finding() {
+  setup_wave
+  two_checks
+  write_checking_verifier
+  returned_ticket
+  hand_in HEAD 9.1 "$RUN_DIR/ledger"   # another attempt's, on another tree
+  hand_in agent/1 1.1 "$RUN_DIR/ledger"
+  # An entry the same attempt wrote for another tree.
+  local other=
+  other=$(grep -l '"writer": "1.1"' "$RUN_DIR/ledger"/*.json | head -1)
+  jq '.tree = "0000"' "$other" >"$RUN_DIR/ledger/other.json"
+  touch "$TEST_TMPDIR/red"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "fail 0/2 retry: hello.txt exists" "$JUDGE_OUT"
+  assert_eq "one two" "$(tr ' ' '\n' <<<"$(ran)" | sort | tr '\n' ' ' | sed 's/ $//')" "every check rerun, once"
+  assert_eq "0 false" "$(state_get '.tickets["1"].evidence.checks | "\([.results[] | select(.reused == true)] | length) \(.spot_check.agreed)"')"
+  assert_eq "" "$(cat "$RUN_DIR/ledger"/*.json | jq -r 'select(.writer == "1.1") | .command')" "the attempt's entries are gone"
+  assert_eq 2 "$(cat "$RUN_DIR/ledger"/*.json | jq -s '[.[] | select(.writer == "9.1")] | length')" "another attempt's stay"
+  local issue=
+  issue=$(grep -l "Spot check disagreed" "$FAKE_GH_DIR"/issue-*.json)
+  assert_eq needs-triage "$(jq -r '[.labels[] | .name? // .] | join(",")' "$issue")"
+  assert_contains "$(jq -r .body "$issue")" "Found by the verifier of #1"
+}
+
+test_v_a_spot_check_mismatch_is_filed_though_the_verifier_runs_the_checks_again() {
+  setup_wave
+  two_checks
+  cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF2'
+key=$(basename "$ARTISAN_RESULT_FILE" .result.json)
+cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md")
+eval "$cmd" >/dev/null || true
+eval "$cmd" >/dev/null || true   # the second run finds no cover, and overwrites the results
+jq '{acceptance: [.[] | {criterion: ., met: true, evidence: {diff: "hello.txt"}}]}' \
+  "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
+EOF2
+  returned_ticket
+  hand_in agent/1 1.1 "$RUN_DIR/ledger"
+  touch "$TEST_TMPDIR/red"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  grep -q "Spot check disagreed" "$FAKE_GH_DIR"/issue-*.json || fail "the mismatch was not filed"
+}

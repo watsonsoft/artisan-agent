@@ -373,6 +373,11 @@ test_a_one_ticket_run_ends_merged_green_and_closed() {
   assert_eq "$MAIN_HEAD" "$(git -C "$PROJECT" rev-parse HEAD)" "main checkout's HEAD"
   assert_eq main "$(git -C "$PROJECT" symbolic-ref --short HEAD)"
   assert_eq "" "$(git -C "$PROJECT" status --porcelain)" "main checkout is clean"
+  # Each stage that ran left its seconds on the ticket, and status shows them (#549).
+  assert_eq true "$(state_get '.tickets["1"].stage_seconds["1"]
+    | [.worker_build, .verifier, .merge_gate] | all(type == "number" and . >= 0)')"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "| Ticket | Attempt | Worker build | Hand-in checks | Worker CI | Verifier | Merge gate |"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "| #1 | 1 |"
 }
 
 # Every headless session starts with headless_args (#187): dontAsk and its
@@ -616,6 +621,22 @@ test_a_red_suite_after_merging_blocks_the_ticket_and_undoes_the_merge() {
   assert_contains "$out" "next: parked"
   assert_contains "$out" "check won't go green"
   assert_contains "$out" "| Decision | Ticket | Question |"
+}
+
+# #575: the run's record of a local gate names the checks it left out. The
+# worker records the checks, so the verifier (which reads the integration
+# worktree) has none and only the merge gate meets them.
+test_a_local_gate_records_the_checks_it_left_out() {
+  setup_wave
+  export WORKER_FILE=CODING_STANDARDS.md
+  export WORKER_TEXT='## Checks
+
+- `sh check.sh`: x
+- `false`: x (needs: ci)'
+  jq '.plan.suite_command = "( sh check.sh ) && ( false )"' "$RUN_DIR/state.json" >"$TEST_TMPDIR/state" && cp "$TEST_TMPDIR/state" "$RUN_DIR/state.json"
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  assert_eq '["false"]' "$(state_get '[.tickets["1"].suite.left_out[]?.command] | tojson')" "$(state_get '.tickets["1"] | {status, blocked_reason, suite} | tojson')"
 }
 
 # #269: a sibling's change lands on the integration branch mid-ticket. A

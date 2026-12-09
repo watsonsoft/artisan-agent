@@ -40,7 +40,10 @@
 #       FILE, at background priority unless host.json says
 #       local_suite_priority: normal (lib/priority-lib.sh, #248; a note on
 #       stderr when a priority tool is missing). Prints {mode: "local",
-#       command, passed}. Exit 0 green, 7 red, 1 a bad local_suite_priority
+#       command, passed}. A check in CMD this machine lacks a capability for
+#       is left out and named in FILE and in left_out: [{command, needs,
+#       missing}] (checks.sh runnable, #575); with none left, nothing runs and
+#       it passes. Exit 0 green, 7 red, 1 a bad local_suite_priority
 #       (start refuses a local gate with one before it starts).
 #   ci, find, failed-tests, infra-failure and minutes reach CI through
 #   ci-provider.sh (ADR 0007) and take [--provider P]; without it the
@@ -119,6 +122,11 @@
 #       S minutes of --start-minutes; a queued run is cancelled, also at
 #       the deadline) is 19, the why naming the commit. It never runs the suite
 #       itself. A run a runner started is judged as before.
+#       A failed start's why carries the provider's error text. A start that
+#       timed out (exit 76) left a run going: the gate looks for it for up to
+#       ARTISAN_CI_LATE_RUN_SECONDS (default 90) and cancels it, or names it to
+#       cancel by hand; the base check's and a new full run's start too, whose
+#       why goes in base.unjudged and rerun.why (#591).
 #       A red record (exit 7) also holds failing_tests: what failed-tests
 #       read from the run's failed jobs (#176).
 #       --base (#195) is the integration tip before the merge (a merge
@@ -208,6 +216,8 @@ set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/lib/priority-lib.sh"
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+# shellcheck source=lib/capabilities-lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib/capabilities-lib.sh"
 HOST_FILE=${ARTISAN_HOME:-$CFG/artisan-agent}/host.json
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -227,15 +237,14 @@ host_os() {
 }
 
 # capabilities_json OS: what this machine has (#542): its detected OS, then
-# host.json's declared capabilities. ci is no machine's, and an OS name is
-# only ever detected, so both are dropped from what is declared.
+# host.json's declared capabilities (lib/capabilities-lib.sh).
 capabilities_json() {
   local declared='[]'
   if [ -f "$HOST_FILE" ]; then
     declared=$(jq -ce '.capabilities // [] | if type == "array" and all(type == "string") then . else false end' "$HOST_FILE" 2>/dev/null) \
       || die "capabilities must be a list of names ($HOST_FILE)"
   fi
-  jq -nc --arg os "$1" --argjson d "$declared" '[$os] + ($d - ["ci", "macos", "linux", "windows"])'
+  capabilities_of "$1" "$declared"
 }
 
 # batch_setting: "<on|off> <source>", from ARTISAN_MERGE_BATCH, else
@@ -495,6 +504,58 @@ try_skip() {
      why: "CI not dispatched: only release paths changed (\($n) file\(if $n == 1 then "" else "s" end)) since \($g.sha[0:12]), which run \($g.id) passed"}'
 }
 
+# gate_start branch sha deadline: start a run of sha, on branch. Sets START_ID,
+# its handle, and returns start's exit; a failed start's error text is in
+# START_ERR. A start that timed out (76) left a run going that would spend CI
+# minutes for nobody, so it is cancelled once listed (cancel_late, #591).
+START_ID= START_ERR= START_RUN='{}' START_LATE=
+gate_start() {
+  local rc=0 errf="" before=""
+  START_ERR= START_RUN='{}' START_LATE=
+  # An earlier run of this commit must not pass for the one started here.
+  before=$(find_run_on "$1" "$2" | jq -r '.id // empty')
+  errf=$(mktemp)
+  START_ID=$(ci start "$1" 2>"$errf") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    START_ERR=$(tail -c 500 "$errf" | tr '\n' ' ' | sed 's/ *$//')
+    [ -n "$START_ERR" ] || START_ERR="the provider's start gave no error text (exit $rc)"
+  fi
+  rm -f "$errf"
+  [ "$rc" -ne 76 ] || cancel_late "$@" "$before"
+  return "$rc"
+}
+
+# cancel_late branch sha deadline before: look for a run of sha on branch other
+# than before (the newest listed ahead of the start) for up to ARTISAN_CI_LATE_RUN_SECONDS (default 90, never past a deadline
+# other than 0) and cancel it. Sets START_RUN, the run found, and START_LATE,
+# what happened, naming what the Artisan must cancel by hand when the gate
+# could not.
+cancel_late() {
+  local branch="$1" sha="$2" deadline="$3" before="$4" secs=${ARTISAN_CI_LATE_RUN_SECONDS:-90} end=0 run="" id=""
+  end=$(($(date +%s) + secs))
+  if [ "$deadline" -gt 0 ] && [ "$deadline" -lt "$end" ]; then end=$deadline; fi
+  while :; do
+    run=$(find_run_on "$branch" "$sha")
+    if [ -n "$run" ] && [ "$(jq -r .id <<<"$run")" != "$before" ]; then break; fi
+    if [ "$(date +%s)" -ge "$end" ]; then
+      START_LATE="no new run was listed to cancel: cancel by hand the run of $CI_WF on $branch for $sha if one appears"
+      printf 'merge-gate.sh: %s\n' "$START_LATE" >&2
+      return 0
+    fi
+    sleep "${ARTISAN_CI_START_POLL_SECONDS:-3}"
+  done
+  START_RUN=$run
+  id=$(jq -r .id <<<"$run")
+  if [ "$(jq -r .status <<<"$run")" = completed ]; then
+    START_LATE="run $id had already finished"
+  elif ci cancel "$id" >/dev/null 2>&1; then
+    START_LATE="cancelled run $id"
+  else
+    START_LATE="could not cancel run $id ($(jq -r .url <<<"$run")): cancel it by hand"
+  fi
+  printf 'merge-gate.sh: %s\n' "$START_LATE" >&2
+}
+
 # no_runner_jobs run-view: the jobs GitHub found no runner for (#258), as a
 # JSON list of names, when they are the run's only jobs that did not pass:
 # each cancelled with the "not acquired by Runner" annotation, every other
@@ -518,8 +579,8 @@ rerun_work() {
     *) RERUN_WHY="the rerun did not start (gh run rerun failed)"; return 1 ;;
   esac
   RERUN_AFTER=0
-  RERUN_ID=$(ci start "$2" 2>/dev/null) && [ -n "$RERUN_ID" ] && return 0
-  RERUN_WHY="the new full run did not start"
+  if gate_start "$2" "$CI_SHA" 0 && [ -n "$START_ID" ]; then RERUN_ID=$START_ID; return 0; fi
+  RERUN_WHY="the new full run did not start${START_ERR:+: $START_ERR}${START_LATE:+; $START_LATE}"
   return 1
 }
 
@@ -676,15 +737,19 @@ cmd_ci() {
     fi
     # start returns the run's handle; a resumed gate finds its run instead.
     drc=0
-    id=$(ci start "$CI_BRANCH" 2>/dev/null) || drc=$?
+    gate_start "$CI_BRANCH" "$CI_SHA" "$deadline" || drc=$?
+    id=$START_ID
     if [ "$drc" -ne 0 ]; then
       delete_branch
       # A dispatch the provider refused for the API limit (exit 75) is no
       # verdict because of the limit, never "no runner started" (#460).
       if [ "$drc" -eq 75 ]; then
-        rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded)"
+        rate_limited_out "rate limited: could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (GitHub API rate limit exceeded): $START_ERR"
+      elif [ "$drc" -eq 76 ]; then
+        record "$START_RUN" "start timed out for $CI_WF on $CI_BRANCH for $CI_SHA: $START_ERR; $START_LATE"
+        return 19
       else
-        no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA (gh workflow run failed)"
+        no_runner "could not dispatch $CI_WF on $CI_BRANCH for $CI_SHA: $START_ERR"
       fi
       return $?
     fi
@@ -877,7 +942,7 @@ base_runner_retry() {
 # passed.
 base_check() {
   local id="$1" red="$2" window="$3" att0="" end=0 rr="" brun="" bid="" btests='null' bbranch="$CI_BRANCH-base"
-  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged=false rid="$1" newid=""
+  local bsteps='{}' rdone=0 bdone=0 rconc="" bconc="" verdict="" out="" poll=${ARTISAN_CI_POLL_SECONDS:-$CI_POLL} bunjudged="" rid="$1" newid="" rwhy=""
   # done: 0 waiting, 1 nothing to wait on (it never started), 2 concluded.
   if [ -n "${4:-}" ]; then
     att0=$(($4 - 1)) rdone=2 rconc=$5
@@ -888,11 +953,16 @@ base_check() {
     if rerun_work "$id" "$CI_BRANCH" "$att0"; then
       rid=$RERUN_ID att0=$RERUN_AFTER
       [ "$rid" = "$id" ] || newid=$rid
-    else rdone=1; fi
+    else
+      rdone=1
+      [ -z "$START_LATE" ] || rwhy=$RERUN_WHY
+    fi
   fi
   if [ "$bdone" -ne 0 ]; then :
   elif ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_BASE" "$bbranch" >/dev/null 2>&1; then bdone=1
-  elif ! bid=$(ci start "$bbranch" 2>/dev/null) || [ -z "$bid" ]; then bdone=1
+  elif ! gate_start "$bbranch" "$CI_BASE" 0 || [ -z "$START_ID" ]; then
+    bdone=1 bunjudged="its run did not start: $START_ERR${START_LATE:+; $START_LATE}"
+  else bid=$START_ID
   fi
   end=$(($(date +%s) + window))
   while :; do
@@ -922,7 +992,7 @@ base_check() {
     base_runner_retry "$brun" "$window" "$bbranch"
     case "$BASE_RUNNER" in
       rerun) brun=$BASE_RUNNER_VIEW bconc=$(jq -r '.conclusion // ""' <<<"$brun") ;;
-      unjudged) bconc="" bunjudged=true ;;
+      unjudged) bconc="" bunjudged="no runner: its jobs were not acquired by Runner, even on a rerun" ;;
     esac
   fi
   delete_branch
@@ -936,7 +1006,7 @@ base_check() {
   esac
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
-      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --argjson bu "$bunjudged" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
+      --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --arg bu "$bunjudged" --arg rw "$rwhy" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
     (.failing_tests.tests // []) as $mine | ($bt.tests // []) as $theirs
     | ($bc == "failure" or $bc == "timed_out") as $bred
     | [$mine[] | . as $x | select(any($theirs[]; .job == $x.job and .name == $x.name) | not)] as $new
@@ -947,11 +1017,12 @@ base_check() {
        else "unchecked" end) as $v
     | . + {base_check: {verdict: $v,
             rerun: ({attempt: (if $rc == "" then null else $ra end), conclusion: (if $rc == "" then null else $rc end)}
-              + (if $rerunid == "" then {} else {run_id: ($rerunid | tonumber? // $rerunid)} end)),
+              + (if $rerunid == "" then {} else {run_id: ($rerunid | tonumber? // $rerunid)} end)
+              + (if $rw == "" then {} else {why: $rw} end)),
             base: ({sha: $bsha, branch: $bb, run_id: ($b.id // null), url: ($b.url // null),
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
                    + $bs
-                   + (if $bu then {unjudged: "no runner: its jobs were not acquired by Runner, even on a rerun"} else {} end))}}
+                   + (if $bu == "" then {} else {unjudged: $bu} end))}}
     | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
       elif $v == "new" and $bred and $theirs != [] then
         .failing_tests = {tests: $new, total: ($new | length), truncated: false, also_on_base: (($mine | length) - ($new | length))}
@@ -1113,8 +1184,22 @@ cmd_local() {
   done
   [ -n "$dir" ] && [ -n "$command" ] && [ -n "$log" ] || usage
   priority_init || exit 1
-  (cd "$dir" && priority_run sh -c "$command") >"$log" 2>&1 || { passed=false rc=7; }
-  jq -nc --arg c "$command" --argjson p "$passed" '{mode: "local", command: $c, passed: $p}'
+  # A check this machine lacks a capability for is left out and named (#575).
+  local runnable="" run="" left='[]'
+  if runnable=$("$(cd "$(dirname "$0")" && pwd)/checks.sh" runnable --dir "$dir" --command "$command" 2>"$log"); then
+    run=$(jq -r .command <<<"$runnable")
+    left=$(jq -c .left_out <<<"$runnable")
+    jq -r '.[] | "left out \(.command) (needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", ")))"' <<<"$left" >"$log"
+    if [ -z "$run" ]; then
+      echo "nothing run: no check in the suite can run on this machine" >>"$log"
+    else
+      (cd "$dir" && priority_run sh -c "$run") >>"$log" 2>&1 || { passed=false rc=7; }
+    fi
+  else
+    passed=false rc=7
+  fi
+  jq -nc --arg c "$command" --argjson p "$passed" --argjson l "$left" \
+    '{mode: "local", command: $c, passed: $p} + (if $l == [] then {} else {left_out: $l} end)'
   return "$rc"
 }
 

@@ -54,6 +54,8 @@
 #                         there). How it goes, from files the test writes in $FAKE_GH_DIR:
 #                           ci-outcome      success (default) | any other conclusion (failure, cancelled, ...) | never (stays in_progress) | queued (no runner ever takes it: stays queued) | waiting-started (run status waiting, its jobs in_progress: an environment gate) | queued-job-started (run status queued, a job in_progress)
 #                           ci-list-blank-after  N: from the (N+1)th gh run list on, the list is empty (a failed poll)
+#                           ci-list-late    "ID N": run ID is left out of the first N gh run lists made once it
+#                                           exists (GitHub lists a dispatched run late)
 #                           ci-red-if-file  a path: a commit whose tree has it concludes failure (wins over ci-outcome)
 #                           ci-red-outcome  the conclusion ci-red-if-file gives instead of failure (timed_out, ...)
 #                           ci-sha          a head SHA to report instead of the branch's tip
@@ -91,7 +93,9 @@
 #                         (Unknown JSON field) and so does --log-failed (#437)
 #   gh api repos/<repo>/actions/runs/<id>                  the run, with run_attempt
 #   gh api repos/<repo>/actions/runs/<id>/jobs             the failed jobs, one per job name in the log file
-#   gh api repos/<repo>/actions/jobs/<n>/logs              the nth job's raw log lines (no job or step prefix)
+#   gh api repos/<repo>/actions/jobs/<n>/logs              the nth job's raw log lines (no job or step prefix);
+#                         as current gh, it fails on a log holding terminal escape codes without
+#                         --allow-escape-sequences; gh-old has no such flag and prints them (#572)
 #   gh run cancel <id> [-R repo]  a run not completed concludes cancelled, with its unfinished jobs
 #   gh run rerun <id> [-R repo] [--failed]
 #                         a new attempt of the run (attempt + 1, as GitHub numbers them), concluded
@@ -184,7 +188,7 @@ no_runner_jobs() { # id attempt
 }
 NO_RUNNER_MESSAGE="The job was not acquired by Runner of type hosted even after multiple attempts"
 
-api_method=GET api_fields= api_input= api_jq=
+api_method=GET api_fields= api_input= api_jq= api_escapes=
 if [ "${1:-}" = api ]; then
   shift
   api_args=("$@") api_rest=()
@@ -199,6 +203,9 @@ if [ "${1:-}" = api ]; then
       --method|-X) api_rest+=("$2"); api_method=$2; shift 2 ;;
       -F|-f|--field|--raw-field) api_rest+=("$2"); api_fields="$api_fields $2"; shift 2 ;;
       --input) api_rest+=("$2"); api_input=$2; shift 2 ;;
+      --allow-escape-sequences)
+        [ ! -e "$FAKE_GH_DIR/gh-old" ] || { echo "unknown flag: --allow-escape-sequences" >&2; exit 1; }
+        api_escapes=1; shift ;;
       -*) shift ;;
       *) path=$1; shift ;;
     esac
@@ -343,7 +350,11 @@ case "${1:-} ${2:-}" in
         if [ "$n" -ge 1000 ] 2>/dev/null; then lf="$FAKE_GH_DIR/ci-log-failed-$((n / 1000))"; n=$((n % 1000)); fi
         [ -n "$lf" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
         name=$(cut -f1 "$lf" | awk '!s[$0]++' | sed -n "${n}p")
-        awk -F'\t' -v j="$name" '$1 == j { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$lf" ;;
+        raw=$(awk -F'\t' -v j="$name" '$1 == j { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$lf")
+        if [ -z "$api_escapes" ] && [ ! -e "$FAKE_GH_DIR/gh-old" ]; then
+          case "$raw" in *$'\x1b'*) echo "gh: the response holds terminal escape sequences; pass --allow-escape-sequences to print it" >&2; exit 1 ;; esac
+        fi
+        [ -z "$raw" ] || printf '%s\n' "$raw" ;;
       repos/*/actions/runs/*)
         n=${path##*/}
         [ -f "$FAKE_GH_DIR/run-$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -575,6 +586,15 @@ case "${1:-} ${2:-}" in
       | jq -sc --arg wf "$wf" --arg br "$br" --arg ev "$ev" --argjson l "$limit" '
           map(select(($wf == "" or .workflowName == $wf) and ($br == "" or .headBranch == $br) and ($ev == "" or .event == $ev)) | del(.jobs))
           | sort_by(.databaseId) | reverse | .[:$l]')
+    # ci-list-late "ID N": run ID is not listed yet for the first N lists after its dispatch.
+    if [ -s "$FAKE_GH_DIR/ci-list-late" ]; then
+      read -r late_id late_n <"$FAKE_GH_DIR/ci-list-late" || true
+      if [ -f "$FAKE_GH_DIR/run-$late_id.json" ]; then
+        lc=$(cat "$FAKE_GH_DIR/late-count" 2>/dev/null || echo 0)
+        printf '%s' "$((lc + 1))" >"$FAKE_GH_DIR/late-count"
+        [ "$lc" -ge "$late_n" ] || out=$(jq -c --argjson id "$late_id" 'map(select(.databaseId != $id))' <<<"$out")
+      fi
+    fi
     if [ -n "$filter" ]; then printf '%s' "$out" | jq -r "$filter"; else printf '%s\n' "$out"; fi ;;
   "run view")
     shift 2

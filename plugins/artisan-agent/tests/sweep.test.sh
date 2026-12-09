@@ -37,6 +37,36 @@ test_the_last_allowed_attempt_failing_blocks_the_ticket_and_queues_a_decision() 
   assert_eq 10 "$(state_get '.decisions[0].ticket')"
 }
 
+# Seconds per stage (#549): the worker's build, hand-in checks and CI runs.
+test_a_result_records_the_workers_seconds_per_stage() {
+  trap kill_workers EXIT
+  init_run
+  local pid=
+  pid=$(start_worker)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid" 9000
+  jq -n '{ticket: "10", status: "complete",
+      checks: {results: [{command: "a", seconds: 30}, {command: "b", seconds: 500, reused: true}]},
+      tests: {full_suite: {where: "host", seconds: 70}},
+      ci_runs: [{started_at: "1970-01-01T00:20:00Z", finished_at: "1970-01-01T00:23:20Z"}]}' \
+    >"$RUN_DIR/results/10.1.result.json"
+  printf '{"ticket":"10","finished_at":"1970-01-01T00:31:40Z"}' >"$RUN_DIR/results/10.1.exit.json"
+  ARTISAN_NOW=5000 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  # Dispatched at 1000, ended at 1900: 900s, of which 100 checking and 200 on CI.
+  assert_eq '{"hand_in_checks":100,"worker_build":600,"worker_ci":200}' \
+    "$(jq -cS '.tickets["10"].stage_seconds["1"]' "$RUN_DIR/state.json")"
+}
+
+test_an_attempt_without_a_result_records_its_build_seconds() {
+  trap kill_workers EXIT
+  init_run
+  local pid=
+  pid=$(start_worker)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid" 9000
+  printf '{"ticket":"10","exit_status":1}' >"$RUN_DIR/results/10.1.exit.json"
+  ARTISAN_NOW=1250 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq '{"worker_build":250}' "$(jq -c '.tickets["10"].stage_seconds["1"]' "$RUN_DIR/state.json")"
+}
+
 test_a_result_file_records_the_result_and_cost() {
   trap kill_workers EXIT
   init_run

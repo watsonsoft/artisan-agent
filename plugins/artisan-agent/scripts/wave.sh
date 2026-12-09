@@ -931,6 +931,19 @@ record_orchestrator_cost() { # id attempt
     --arg id "$1" --argjson a "$2" --argjson usd "$usd"
 }
 
+# Seconds per stage (#549), a row per attempt; nothing before a stage ends.
+stage_table() {
+  get -r '[.plan.scope[] as $t | .tickets[$t].stage_seconds // {} | to_entries | sort_by(.key | tonumber)[]
+      | .value as $v
+      | "| #\($t) | \(.key) | "
+        + ([$v | .worker_build, .hand_in_checks, .worker_ci, .verifier, .merge_gate | . // "-" | tostring] | join(" | "))
+        + " |"]
+    | select(length > 0)
+    | "", "Seconds per stage:",
+      "| Ticket | Attempt | Worker build | Hand-in checks | Worker CI | Verifier | Merge gate |",
+      "|---|---|---|---|---|---|---|", .[]'
+}
+
 # "Human checks: N open (<where they are answered>)", when any is open
 # (references/human-checks.md): at a slice gate when one lists it now, or one
 # still to open will (its agent ticket is in that slice, or it is carried from
@@ -1077,6 +1090,7 @@ $reviews"
   "$SCRIPT_DIR/budget.sh" last "$RUN_DIR" 2>/dev/null || true
   echo
   ticket_table
+  stage_table
   if [ "${next}" = decide ] || [ "${next}" = halted ] || [ "${next}" = parked ] \
      || { [ "$next" = launch ] && [ "$(get '[.decisions[] | select(.status == "waiting")] | length')" -gt 0 ]; }; then
     echo
@@ -1717,6 +1731,10 @@ merge_one() {
   finish_merge "$t" "$n" "$wt" "$pre" "$wait"
 }
 
+# local_left_out result: {left_out} when the local gate left checks out of the
+# suite (#575), else {}.
+local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else {left_out: .} end' "$1"; }
+
 # finish_merge ticket attempt worktree pre wait: the merge gate for the merge
 # commit at the worktree's HEAD. Where it runs is the machine's merge gate
 # mode (merge-gate.sh): local runs the plan's suite in the worktree; ci gates
@@ -1739,13 +1757,16 @@ finish_merge() {
       git -C "$wt" reset -q --hard "$pre"
       die "#$t not merged: $NO_GATE_WORKFLOW"
     }
-    # The worker's green run on its branch is offered for reuse (#194).
+    # The worker's green run on its branch is offered for reuse (#194): the
+    # one for its CI-only checks, else its full suite's (#543, #548). Never a
+    # results ledger entry (ADR 0006).
     # merge-gate.sh reads the run itself (#212): it reuses it only when it is
     # a dispatch of the gate workflow whose name shows it ran in full and this
     # merge's tree is the tree it tested. The evidence's full is not relied on.
     ci=$(jq -c --argjson r "$(get -c --arg t "$t" --arg c "$TIP" '.tickets[$t].evidence
-        | if . != null and .commit == $c and (.checks.ci_run.run_id // null) != null and (.checks.ci_run.sha // null) != null
-          then {run_id: .checks.ci_run.run_id, sha: .checks.ci_run.sha} else null end')" \
+        | if . == null or .commit != $c then null else
+            [.checks.ci_run, (.tests | objects | .full_suite | objects | .ci_run)
+             | objects | select(.run_id != null and .sha != null) | {run_id, sha}] | first end')" \
       'if $r == null then . else . + {reuse: $r} end' <<<"$ci")
   fi
   # The ticket's gates so far, as merge_one read them while nothing has been
@@ -1904,6 +1925,7 @@ finish_gate() {
        ($g | {mode: "ci", workflow, branch, sha, run_id: null, url: null, conclusion: null, jobs: [], why: "merge-gate.sh gave no record"}),
        (.tickets[$t].worktree // "")]' --arg t "$t"
   rc=$(jq -r '.exit_code // 1' "$result")
+  note_gate_seconds
   # Finished before (a crash after recording it): only the record is left.
   # A red outcome never counts: the reconciler may have recorded the merge
   # while the gate ran, and red overrides it (#443).
@@ -1926,7 +1948,7 @@ finish_gate() {
       gate_failed "$t" "the suite failed after merging ($log); the merge was undone"
       state_die 7 "wave.sh: #$t not merged: the suite failed after the merge; see $RUN_DIR/$log"
     fi
-    record=$(jq -nc --arg c "$suite" --arg l "$log" '{command: $c, passed: true, log: $l, mode: "local"}')
+    record=$(jq -nc --arg c "$suite" --arg l "$log" --argjson o "$(local_left_out "$result")" '{command: $c, passed: true, log: $l, mode: "local"} + $o')
   else
     GATE_JSON=$(jq -c '.record' "$result")
     jq -e 'type == "object"' <<<"$GATE_JSON" >/dev/null 2>&1 \
@@ -2175,13 +2197,14 @@ batch_outcome() {
   mode=$(get '.merge_gate.mode') sha=$(get '.merge_gate.sha') pre=$(get '.merge_gate.pre')
   p=$(get '.merge_gate.tickets | length')
   suite=$(get '.plan.suite_command')
+  note_gate_seconds
   rc=$(jq -r '.exit_code // 1' "$result")
   head=$(git -C "$wt" rev-parse HEAD)
   [ "$head" = "$sha" ] || [ "$head" = "$pre" ] \
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the commit merge batch $(get '.merge_batch.id')'s gate judged ($sha); left as it is for the Artisan"
   if [ "$mode" = local ]; then
     record=$(jq -nc --arg c "$suite" --arg l "$(get '.merge_gate.suite_log')" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" \
-      '{command: $c, passed: $p, log: $l, mode: "local"}')
+      --argjson o "$(local_left_out "$result")" '{command: $c, passed: $p, log: $l, mode: "local"} + $o')
     [ "$rc" -eq 0 ] || rc=7
   else
     GATE_JSON=$(jq -c '.record' "$result")
@@ -2408,6 +2431,23 @@ note_flaky() {
     || echo "wave.sh: could not log the flaky-test finding ($title); file it by hand" >&2
 }
 
+# note_gate_seconds: the merge gate ended, so each ticket it judged gets its
+# seconds (#549), summed over the attempt's gates. A merge batch's shared gate
+# counts in full for each. Once per gate, however often it is settled.
+note_gate_seconds() {
+  local fin=
+  fin=$(jq -r '.finished_at // ""' "$(gate_result)" 2>/dev/null) || fin=
+  apply "$STATE_JQ_DEFS"'
+    if .merge_gate == null or .merge_gate.timed then . else
+      (($fin | iso_epoch) // $now) as $end
+      | ($end - (.merge_gate.at // $end)) as $s
+      | reduce (.merge_gate | .tickets // [.ticket])[] as $t (.;
+          .tickets[$t].attempts as $n
+          | stage_seconds($t; $n; "merge_gate"; (.tickets[$t].stage_seconds[$n | tostring].merge_gate // 0) + $s))
+      | .merge_gate.timed = true
+    end' --arg fin "$fin"
+}
+
 # note_ci_wait exit-code who-json: how long the merge gate waited on CI,
 # from its start to its outcome (the base check included), as a ci-wait
 # event; the wave report and the run digest add them up per merge.
@@ -2521,6 +2561,7 @@ abandon_gate() {
   # What its runner left in its group: a pid can't be reused while its group
   # lives, so a live pid that isn't the runner is someone else's (skip it).
   if state_is_uint "$pid" && ! state_pid_alive "$pid"; then kill -KILL "-$pid" 2>/dev/null || true; fi
+  note_gate_seconds
   sha=$(get '.merge_gate.sha')
   if [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ]; then git -C "$wt" reset -q --hard "$(get '.merge_gate.pre')"; fi
   # A merge batch's gate is gated again by the merge batch itself (batch_run), on its

@@ -41,6 +41,7 @@ Then, from any project:
 - `/artisan-agent:implement-plan`: run a defined set of work (a plan, several plans, individual tickets or a single ticket) to done.
 - `/artisan-agent:implement`: the worker skill each worker runs on one ticket (Claude-callable; you rarely type it).
 - `/artisan-agent:setup`: machine-level setup, once per machine (project-level setup comes later).
+- `/artisan-agent:ci`: show the architecture sketch, a row per component with its stack, owned I/O, user journeys and deploy target, for you to correct once; it is kept in `.artisan-agent/ci.md`, and a rerun shows what changed.
 
 Typing a replaced upstream skill (such as `/mattpocock-skills:implement`) is blocked with a message naming ours.
 

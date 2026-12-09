@@ -1,6 +1,6 @@
 # The project's board
 
-How issues the plugin opens follow a project's board convention (#146): which ones go on a GitHub Project, and which of its fields they get. The one place an issue is created is `scripts/tracker.sh`; tested in `tests/tracker.test.sh` and at each caller's tests.
+How issues the plugin opens follow a project's board convention (#146): which ones go on a GitHub Project, and which of its fields they get. The one place an issue is created is `scripts/tracker.sh`; tested in `tests/tracker.test.sh` and at each caller's tests. The one exception is a scheduled check, which files its ticket from the project's CI (#656). `ci-provider.sh schedule-check` writes that workflow. The workflow adds the ticket to the board with the `PROJECT_TOKEN` secret (`skills/setup/PROJECT.md`, "Secrets"). It sets no field.
 
 ## The setting
 
@@ -32,6 +32,7 @@ Project setup learns it from the project's tracker doc, `docs/agents/issue-track
 | `human-check` | `to-plan.sh split-human-check` (also at an exception gate); a Human check deferred past the run stays on it | yes |
 | `rework` | `gate.sh change`, a failed Human check (`gate.sh check`), `gate-action.sh redirect` | yes |
 | `split` | `gate-action.sh split` to a new ticket: criteria split off at an exception gate | yes |
+| `recommendation` | `ci.sh file` (the CI skill): a missing check on a repo with its own CI that the Artisan named | yes |
 | `gate` | review, risk, exception, overrun and end gates (`gate.sh`, `gate-action.sh`, `budget.sh`, `end-gate.sh`) | no |
 | `question` | a worker's question (`questions.sh file`) | no |
 

@@ -76,7 +76,7 @@ cmd_comment() {
       "",
       "- **Tests the worker ran:** \(if $e.tests then ((if ($e.tests.files // []) | length > 0 then "\($e.tests.files | map("`\(.)`") | join(", ")): " else "" end) + "`\($e.tests.command // "-")` → \($e.tests.summary // "-" | cell) (the full suite runs at the merge gate)") else "not reported" end)",
       "- **Checks:** " + (if $e.checks == null then "not reported"
-         else ($e.checks.results // [] | map("`\(.command)` \(if .passed then "passed" else "**red**" end)\(if (.result // "") != "" then " (\(.result | cell))" else "" end)") | join("; ")) as $ran
+         else ($e.checks.results // [] | map("`\(.command)` \(if .passed then "passed" else "**red**" end)\(if (.result // "") != "" then " (\(.result | cell))" else "" end)\(if .reused then ", from the results ledger" else "" end)") | join("; ")) as $ran
            | if $e.checks.recorded then "the recorded checks, run by the verifier: \($ran)"
              else ($e.checks.fallback // "no recorded checks" | cell) + (if $ran != "" then ": \($ran)" else "" end) end
          end)

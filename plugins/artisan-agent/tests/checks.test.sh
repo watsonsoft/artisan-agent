@@ -289,3 +289,264 @@ test_c_setup_refuses_a_needs_answer_the_reader_would_reject() {
     assert_contains "$out" "must be capability names" "$bad"
   done
 }
+
+# The results ledger (#546, ADR 0006): checks.sh writes an entry per check it
+# runs, only from a clean checkout of a committed tree, keyed by tree, command
+# and environment (OS plus the check's needs), with its log kept.
+
+test_c_a_check_line_can_mark_itself_non_hermetic_beside_its_needs() {
+  mkdir -p p
+  printf '## Checks\n\n- `./a`: x\n- `./b`: x (non-hermetic)\n- `./c`: x (needs: macos) (non-hermetic)\n- `./d`: x (non-hermetic) (needs: ksp)\n' >p/CODING_STANDARDS.md
+  local json=
+  json=$("$CHECKS" json --dir p)
+  assert_eq '[true,false,false,false]' "$(printf '%s' "$json" | jq -c '[.checks[].hermetic]')"
+  assert_eq '[[],[],["macos"],["ksp"]]' "$(printf '%s' "$json" | jq -c '[.checks[].needs]')"
+  assert_eq './a ./b ./c ./d' "$(printf '%s' "$json" | jq -r '[.checks[].command] | join(" ")')"
+}
+
+# A committed project p with two checks, one of them non-hermetic.
+ledger_project() {
+  mkdir -p p
+  git -C p init -q
+  printf '## Checks\n\n- `echo unit ok`: x\n- `echo e2e ok`: x (non-hermetic)\n' >p/CODING_STANDARDS.md
+  git -C p add -A
+  git -C p -c user.name=t -c user.email=t@t commit -q -m checks
+}
+
+test_c_a_clean_committed_checkout_writes_a_ledger_entry_per_check() {
+  ledger_project
+  local out= tree=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  assert_eq 2 "$(ls led/*.json | wc -l | tr -d ' ')"
+  local entry=
+  entry=$(printf '%s' "$out" | jq -r '.results[0].ledger')
+  [ -f "$entry" ] || fail "results[0].ledger names no file: $entry"
+  assert_eq "$tree" "$(jq -r .tree "$entry")"
+  assert_eq "echo unit ok" "$(jq -r .command "$entry")"
+  assert_eq '{"os":"linux","needs":[]}' "$(jq -c .environment "$entry")"
+  assert_eq true "$(jq -r .passed "$entry")"
+  assert_eq "unit ok" "$(cat "$(jq -r .log "$entry")")"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r '.results[1].ledger')")" "the e2e check is non-hermetic"
+}
+
+test_c_a_dirty_worktree_writes_no_ledger_entry_and_says_why() {
+  ledger_project
+  echo scratch >p/untracked
+  local out=
+  out=$("$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  [ ! -e led ] || [ -z "$(ls led)" ] || fail "a dirty worktree wrote ledger entries: $(ls led)"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[0].ledger')"
+  assert_contains "$(printf '%s' "$out" | jq -r .ledger.why)" "uncommitted"
+}
+
+test_c_a_worker_ledgers_to_the_run_folder_and_runs_each_check_once() {
+  ledger_project
+  printf '## Checks\n\n- `echo x >>../count; echo ok`: x\n' >p/CODING_STANDARDS.md
+  git -C p -c user.name=t -c user.email=t@t commit -qam one
+  local out=
+  out=$(ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$CHECKS" run --worker --dir p --in p --suite ./other) || fail "run failed: $out"
+  assert_eq 1 "$(wc -l <count | tr -d ' ')" "the check ran once"
+  assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger')" "$TEST_TMPDIR/run/ledger/"
+}
+
+test_c_lookup_offers_a_non_hermetic_entry_only_in_its_own_environment() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local tree=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  local look=
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command "$2" | jq length; }
+  assert_eq 1 "$(look linux 'echo e2e ok')" "non-hermetic, same environment"
+  assert_eq 0 "$(look macos 'echo e2e ok')" "non-hermetic, another environment"
+  assert_eq 1 "$(look macos 'echo unit ok')" "hermetic, another environment"
+  assert_eq 0 "$(look linux 'echo other')" "another command"
+  assert_eq 0 "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree 0000 --command 'echo unit ok' | jq length)" "another tree"
+}
+
+test_c_a_suite_joining_a_non_hermetic_check_is_offered_only_in_its_own_environment() {
+  ledger_project
+  local suite= tree= out=
+  suite=$("$CHECKS" suite --dir p)
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command "$suite" \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "the suite joins a non-hermetic check"
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command "$suite" | jq length; }
+  assert_eq 0 "$(look macos)" "another environment"
+  assert_eq 1 "$(look linux)" "its own environment"
+}
+
+test_c_a_suite_entry_needs_what_any_check_it_joins_needs() {
+  mkdir -p p
+  git -C p init -q
+  printf '## Checks\n\n- `echo a`: x (needs: ksp)\n- `echo b`: x (needs: gpu)\n- `echo c`: x\n' >p/CODING_STANDARDS.md
+  git -C p add -A
+  git -C p -c user.name=t -c user.email=t@t commit -q -m checks
+  local suite= out=
+  suite=$("$CHECKS" suite --dir p)
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command "$suite" \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq '["ksp","gpu"]' "$(jq -c .environment.needs "$(printf '%s' "$out" | jq -r .ledger)")"
+  assert_eq true "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "every joined check is hermetic"
+}
+
+test_c_a_command_that_is_no_recorded_check_nor_a_join_of_them_is_not_offered_in_another_environment() {
+  ledger_project
+  local tree= out=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  echo ok >suite.log
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command 'echo unit ok && echo e2e ok' \
+    --exit-code 0 --seconds 1 --log suite.log) || fail "record failed: $out"
+  assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r .ledger)")" "its checks can't be told"
+  look() { ARTISAN_HOST_OS=$1 "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok && echo e2e ok' | jq length; }
+  assert_eq 0 "$(look macos)" "another environment"
+  assert_eq 1 "$(look linux)" "its own environment"
+}
+
+test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
+  ledger_project
+  printf '## Checks\n\n- `echo built >artifact`: x\n- `echo after`: x\n' >p/CODING_STANDARDS.md
+  git -C p -c user.name=t -c user.email=t@t commit -qam dirtying
+  local out=
+  out=$("$CHECKS" run --dir p --in p --ledger led) || fail "run failed: $out"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[0].ledger')" "the dirtying check"
+  assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger_why')" "changed the checkout"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[1].ledger')" "a check after it runs on a dirty tree"
+}
+
+# Unproven, waiver and scheduled markers (#550).
+standards() { mkdir -p "$TEST_TMPDIR/m" && cat >"$TEST_TMPDIR/m/CODING_STANDARDS.md"; }
+
+test_c_unproven_waiver_and_scheduled_markers_are_read() {
+  standards <<'MD'
+## Checks
+
+- `./test.sh`: proven to fail on 2026-12-01, breaking: x
+- `./sec.sh`: unproven, because: no safe way to plant a leak (needs: docker)
+- `./cov.sh`: unproven, because: nothing to measure
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled) (non-hermetic)
+
+## Waivers
+
+- `./sec.sh`: the scanner has no test mode
+- e2e: no browser surface
+- `./cov.sh`:
+MD
+  local d="$TEST_TMPDIR/m" json=
+  json=$("$CHECKS" json --dir "$d")
+  assert_eq "./test.sh ./sec.sh ./cov.sh" "$(printf '%s' "$json" | jq -r '[.checks[].command] | join(" ")')"
+  assert_eq '[null,"no safe way to plant a leak","nothing to measure"]' "$(printf '%s' "$json" | jq -c '[.checks[].unproven]')"
+  assert_eq '[null,"the scanner has no test mode",null]' "$(printf '%s' "$json" | jq -c '[.checks[].waiver]')"
+  assert_eq '["docker"]' "$(printf '%s' "$json" | jq -c '.checks[1].needs')"
+  assert_eq '[{"subject":"./sec.sh","reason":"the scanner has no test mode"},{"subject":"e2e","reason":"no browser surface"}]' \
+    "$(printf '%s' "$json" | jq -c .waivers)"
+  assert_eq '["./audit.sh",false]' "$(printf '%s' "$json" | jq -c '[.scheduled[0].command, .scheduled[0].hermetic]')"
+  # An unproven check still runs; a scheduled one is no part of the merge suite.
+  assert_eq "( ./test.sh ) && ( ./sec.sh ) && ( ./cov.sh )" "$("$CHECKS" suite --dir "$d")"
+  assert_eq "./cov.sh" "$("$CHECKS" unwaived --dir "$d")"
+}
+
+test_c_a_gate_job_that_runs_no_recorded_check_is_named() {
+  standards <<'MD'
+## Checks
+
+- `npm test`: proven to fail on 2026-12-01, breaking: x
+- `./lint.sh`: unproven, because: z
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled)
+MD
+  local d="$TEST_TMPDIR/m" out= rc=0
+  mkdir -p "$d/.github/workflows"
+  cat >"$d/.github/workflows/ci.yml" <<'YML'
+name: ci
+on: [pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm test -- --shard=1/2
+  lint:
+    steps:
+      - name: Lint
+        run: |
+          set -e
+          ./lint.sh
+  e2e:
+    name: Browser tests
+    steps:
+      - run: npm test:e2e
+      - run: |
+          # npm test runs elsewhere
+          npx playwright test
+  audit:
+    steps:
+      - run: "./audit.sh"
+  shared:
+    uses: org/repo/.github/workflows/x.yml@v1
+  advisory:
+    continue-on-error: true
+    steps:
+      - run: ./other.sh
+YML
+  out=$("$CHECKS" unrecorded-jobs --dir "$d" --workflow ci.yml) || rc=$?
+  assert_eq 0 "$rc"
+  assert_eq "e2e
+audit
+shared" "$out"
+  out=$("$CHECKS" unrecorded-jobs --dir "$d" --workflow missing.yml 2>&1) || rc=$?
+  assert_eq 1 "$rc"
+  assert_contains "$out" "missing.yml"
+}
+
+test_c_a_scheduled_line_never_hides_the_gate_line_and_unproven_reads_in_any_case() {
+  standards <<'MD'
+## Checks
+
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled)
+- `./audit.sh`: Unproven, because: no feed to break
+MD
+  local json=
+  json=$("$CHECKS" json --dir "$TEST_TMPDIR/m")
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c '[.checks[].command]')"
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c '[.scheduled[].command]')"
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c .unwaived)"
+}
+
+test_c_a_check_this_machine_cant_meet_with_no_gate_workflow_is_named_with_its_fixes() {
+  standards <<'MD'
+## Checks
+
+- `sh test.sh`: proven to fail on 2026-12-01, breaking: x
+- `sh gpu.sh`: proven to fail on 2026-12-01, breaking: y (needs: gpu)
+- `sh e2e.sh`: proven to fail on 2026-12-01, breaking: z (needs: ci)
+MD
+  local d="$TEST_TMPDIR/m" out=
+  out=$("$CHECKS" unrunnable --dir "$d")
+  assert_eq 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "one line per such check"
+  assert_not_contains "$out" 'sh test.sh'
+  assert_contains "$out" '`sh gpu.sh` (needs: gpu; this machine lacks gpu)'
+  assert_contains "$out" 'no gate workflow'
+  assert_contains "$out" 'record a gate workflow (`ci_gate.workflow`'
+  assert_contains "$out" 'unproven with a waiver'
+  assert_contains "$out" 'that runs the check'
+  assert_contains "$out" 'declare `gpu` on a machine that has it (`machine-setup.sh capabilities`) and run the pipeline there'
+  assert_contains "$out" 'No machine can declare `ci`'
+  # With a gate workflow the worker's CI run covers them: nothing to name.
+  mkdir -p "$d/.artisan-agent"
+  printf 'ci_gate:\n  workflow: ci.yml\n' >"$d/.artisan-agent/config.yml"
+  assert_eq "" "$("$CHECKS" unrunnable --dir "$d")"
+}
+
+test_c_a_command_in_a_trailing_comment_is_not_run() {
+  standards <<'MD'
+## Checks
+
+- `npm test`: proven to fail on 2026-12-01, breaking: x
+MD
+  local d="$TEST_TMPDIR/m"
+  printf 'jobs:\n  build:\n    steps:\n      - run: |\n          make build # npm test later\n' >"$d/ci.yml"
+  assert_eq build "$("$CHECKS" unrecorded-jobs --dir "$d" --workflow ci.yml)"
+}

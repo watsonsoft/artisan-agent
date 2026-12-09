@@ -482,6 +482,24 @@ STATE_JQ_DEFS='
     if $usd == null then .
     else .tickets[$t].attempt_costs[($n | tostring)] = $usd
       | .tickets[$t].cost_usd = ([.tickets[$t].attempt_costs[]] | add) end;
+  def iso_epoch: try fromdateiso8601 catch null;
+  def stage_seconds($t; $n; $stage; $s):
+    .tickets[$t].stage_seconds[($n | tostring)][$stage] = ([$s | floor, 0] | max);
+  # The three worker stages (#549), as the attempt ends: what the record
+  # says went on checking and on CI, and the rest of the session as building.
+  def worker_stages($t; $r; $end):
+    (.tickets[$t] | .attempts) as $n
+    | ($end - (.tickets[$t].dispatched_at // $end)) as $total
+    | ($r | objects // {}) as $r
+    | ([($r.checks | objects | .results | arrays | .[] | objects | select(.reused != true) | .seconds),
+        ($r.tests | objects | .full_suite | objects | select(.where != "ci") | .seconds)
+        | numbers]) as $hand
+    | ([$r.ci_runs | arrays | .[] | objects
+        | (.finished_at | iso_epoch) as $f | (.started_at | iso_epoch) as $s
+        | select($f != null and $s != null) | $f - $s]) as $ci
+    | stage_seconds($t; $n; "worker_build"; $total - ($hand | add // 0) - ($ci | add // 0))
+    | if $hand == [] then . else stage_seconds($t; $n; "hand_in_checks"; $hand | add) end
+    | if $ci == [] then . else stage_seconds($t; $n; "worker_ci"; $ci | add) end;
   def event($e; $at):
     .events = ((.events // []) as $log | $log + [{seq: (($log | length) + 1), at: $at} + $e]);
   def ticket_areas($ts): [$ts[] as $t | (.plan.tickets[$t | tostring].areas // [])[]] | unique;

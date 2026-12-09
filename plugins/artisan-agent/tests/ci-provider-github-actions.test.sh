@@ -23,7 +23,8 @@ fixture_setup() {
   PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
   export PATH ARTISAN_CI_START_POLL_SECONDS=0 ARTISAN_CI_START_FIND_SECONDS=5
   CONTRACT_ARGS=(--provider github-actions --repo local/sample --workflow ci.yml)
-  printf '%s\t\t%s\n' "bash 5.2" "not ok 1 contract test fails" >"$FAKE_GH_DIR/ci-log-failed"
+  # Colour (CSI), a charset reset and a hyperlink (OSC), as test runners print.
+  printf '%s\t\t%s\n' "bash 5.2" $'\e[1;31mnot ok\e(B\e[m 1 \e]8;;file:///t\acontract test\e]8;;\e\\ fails\e[0K' >"$FAKE_GH_DIR/ci-log-failed"
 }
 
 fixture_outcome() {
@@ -60,6 +61,24 @@ fixture_workflow() {
   echo "$f"
 }
 
+fixture_repo() {
+  local d="$TEST_TMPDIR/repo-$1-$RANDOM"
+  mkdir -p "$d"
+  git -C "$d" init -q -b main
+  if [ "$1" = uses ]; then
+    mkdir -p "$d/.github/workflows"
+    printf 'on:\n  push:\n' >"$d/.github/workflows/ci.yml"
+  fi
+  echo "$d"
+}
+
+fixture_starter() {
+  local d="$TEST_TMPDIR/starter"
+  mkdir -p "$d"
+  printf 'name: gate\non:\n  workflow_dispatch:\n' >"$d/gate.yml"
+  echo "$d"
+}
+
 # shellcheck source=ci-provider-contract.sh
 source "$TESTS_DIR/ci-provider-contract.sh"
 
@@ -72,7 +91,7 @@ test_ci_provider_github_start_fails_when_no_new_run_is_listed_after_dispatch() {
   local rc=0 out="" err=""
   err=$(ARTISAN_CI_START_FIND_SECONDS=1 "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>&1 >/dev/null) || rc=$?
   out=$(ARTISAN_CI_START_FIND_SECONDS=1 "$CP" "${CONTRACT_ARGS[@]}" start "$CONTRACT_REF" 2>/dev/null) || true
-  assert_eq 1 "$rc"
+  assert_eq 76 "$rc" "dispatched, with no handle: the run may still start"
   assert_eq "" "$out" "no handle"
   assert_contains "$err" "listed no new run"
 }
@@ -99,6 +118,17 @@ test_ci_provider_github_start_skips_a_run_already_on_the_ref() {
   b=$(contract_start red)
   assert_eq failure "$(cp_ view "$b" | jq -r .conclusion)"
   assert_eq success "$(cp_ view "$a" | jq -r .conclusion)"
+}
+
+# --------------------------------------------------- the GitHub adapter's log
+
+test_ci_provider_github_log_reads_through_a_gh_with_no_escape_flag() {
+  # gh 2.46 prints escape codes as they are and rejects the flag.
+  fixture_setup
+  touch "$FAKE_GH_DIR/gh-old"
+  local id=""
+  id=$(contract_start red)
+  assert_contains "$(cp_ log "$id")" "$(fixture_log_text)"
 }
 
 # --------------------------------------------------- choosing the provider
@@ -198,4 +228,173 @@ test_ci_provider_the_merge_gate_reaches_ci_through_the_projects_provider() {
   local err=""
   err=$(cd "$P" && "$PLUGIN_ROOT/scripts/merge-gate.sh" minutes --repo a/b --workflow ci.yml 2>&1 >/dev/null) || true
   assert_contains "$err" 'no adapter for CI provider "jenkins"'
+}
+
+# ------------------------------------------- the GitHub adapter's setup operations
+
+test_ci_provider_github_detects_a_github_remote_with_no_workflow_yet() {
+  fixture_setup
+  local d="" url=""
+  d=$(fixture_repo plain)
+  git -C "$d" remote add origin https://example.com/github.com/o/n.git
+  assert_status 1 cp_ detect "$d"
+  git -C "$d" remote set-url origin https://notgithub.com/o/n.git
+  assert_status 1 cp_ detect "$d"
+  for url in git@github.com:o/n.git https://github.com/o/n ssh://git@github.com/o/n.git https://x-access-token:t@github.com/o/n; do
+    git -C "$d" remote set-url origin "$url"
+    assert_eq github-actions "$(cp_ detect "$d")" "$url"
+  done
+}
+
+# ticket_step_setup DIR: writes DIR a scheduled check (Y is its workflow) and a
+# stand-in gh, and extracts the ticket step for ticket_step to run. CALLS gets
+# each gh call that isn't the open-issues lookup, headed by its token; SUMMARY
+# is the step summary.
+ticket_step_setup() { # DIR
+  local bin="$TEST_TMPDIR/bin"
+  mkdir -p "$bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$*" in' \
+    '*--paginate*) cat "$OPEN" ;;' \
+    'project*) echo "$GH_TOKEN: $*" >>"$CALLS"; exit "${ADD_STATUS:-0}" ;;' \
+    '*) echo "$GH_TOKEN: $*" >>"$CALLS"; echo https://github.com/o/n/issues/7 ;;' \
+    'esac' >"$bin/gh"
+  chmod +x "$bin/gh"
+  Y=$(cat "$1/$(cp_ schedule-check "$1" audit '0 5 * * *' ./audit.sh)")
+  printf '%s\n' "$Y" | awk '/- name: File a ticket/ { on = 1 } on && body { sub(/^          /, ""); print } on && /run: \|/ { body = 1 }' >"$TEST_TMPDIR/step.sh"
+  export OPEN="$TEST_TMPDIR/open" CALLS="$TEST_TMPDIR/calls" SUMMARY="$TEST_TMPDIR/summary"
+  : >"$OPEN"
+}
+
+ticket_step() { # PROJECT_TOKEN
+  : >"$CALLS"; : >"$SUMMARY"
+  (cd "$TEST_TMPDIR" && PATH="$TEST_TMPDIR/bin:$PATH" GH_TOKEN=job PROJECT_TOKEN="$1" GITHUB_REPOSITORY=o/n \
+    RUN_URL=u RUNNER_TEMP="$TEST_TMPDIR" GITHUB_STEP_SUMMARY="$SUMMARY" bash -e "$TEST_TMPDIR/step.sh") >/dev/null || fail "the step failed"
+}
+
+board_config() { # DIR [OWNER] [NUMBER]
+  mkdir -p "$1/.artisan-agent"
+  printf '%s\n' 'tracker:' '  board:' "    owner: ${2:-acme}" "    number: ${3:-4}" >"$1/.artisan-agent/config.yml"
+}
+
+test_ci_provider_github_scheduled_check_files_one_ticket_only_when_the_check_is_red() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  ticket_step_setup "$d"
+  assert_contains "$Y" "issues: write"
+  assert_contains "$Y" "if: failure() && steps.check.outcome == 'failure'"
+  ticket_step ""
+  assert_contains "$(cat "$CALLS")" "repos/o/n/issues"
+  assert_contains "$(cat "$CALLS")" "title=Scheduled check red: audit"
+  assert_contains "$(cat "$CALLS")" "labels[]=needs-triage"
+  echo "Scheduled check red: audit" >"$OPEN"
+  ticket_step ""
+  assert_eq "" "$(cat "$CALLS")" "an open ticket is not filed twice"
+}
+
+test_ci_provider_github_scheduled_check_with_no_board_says_the_ticket_is_on_none() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  ticket_step_setup "$d"
+  case "$Y" in *PROJECT_TOKEN*) fail "asks for a secret it has no use for" ;; esac
+  ticket_step ""
+  case "$(cat "$CALLS")" in *item-add*) fail "added to a board nobody named" ;; esac
+  assert_contains "$(cat "$SUMMARY")" "https://github.com/o/n/issues/7 is not on the board: the project names none"
+}
+
+test_ci_provider_github_scheduled_check_adds_its_ticket_to_the_projects_board() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  ticket_step_setup "$d"
+  assert_contains "$Y" 'PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}'
+  ticket_step board-token
+  assert_contains "$(cat "$CALLS")" "job: api repos/o/n/issues"
+  assert_contains "$(cat "$CALLS")" "board-token: project item-add 4 --owner acme --url https://github.com/o/n/issues/7"
+  assert_eq "" "$(cat "$SUMMARY")"
+}
+
+test_ci_provider_github_scheduled_check_without_the_token_still_files_and_says_so() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  ticket_step_setup "$d"
+  ticket_step ""
+  assert_contains "$(cat "$CALLS")" "labels[]=needs-triage"
+  case "$(cat "$CALLS")" in *item-add*) fail "tried the board with no token" ;; esac
+  assert_contains "$(cat "$SUMMARY")" "is not on the board: the PROJECT_TOKEN secret is not set"
+}
+
+test_ci_provider_github_scheduled_check_says_so_when_the_board_refuses_the_ticket() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo plain)
+  board_config "$d"
+  ticket_step_setup "$d"
+  ADD_STATUS=1 ticket_step board-token
+  assert_contains "$(cat "$SUMMARY")" "is not on the board: gh project item-add failed"
+}
+
+test_ci_provider_github_scheduled_check_writes_nothing_when_the_board_setting_is_unusable() {
+  fixture_setup
+  local d="" owner=""
+  d=$(fixture_repo plain)
+  for owner in '"a b"' '"x;id"'; do
+    board_config "$d" "$owner"
+    assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  done
+  board_config "$d" acme four
+  assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  [ ! -e "$d/.github/workflows/scheduled-audit.yml" ] || fail "wrote a workflow"
+}
+
+test_ci_provider_github_checklist_output_is_unchanged_through_the_adapter() {
+  fixture_setup
+  local f=""
+  for f in riley claudia none; do
+    assert_eq "$(cat "$TESTS_DIR/fixtures/ci-checklist-expected/$f.md")" \
+      "$(cp_ checklist "$TESTS_DIR/fixtures/ci-checklist/$f")" "$f"
+  done
+}
+
+test_ci_provider_github_detects_the_ssh_over_443_and_capitalised_hosts() {
+  fixture_setup
+  local d="" url=""
+  d=$(fixture_repo plain)
+  git -C "$d" remote add origin x
+  for url in ssh://git@ssh.github.com:443/o/n.git git@GitHub.com:o/n.git; do
+    git -C "$d" remote set-url origin "$url"
+    assert_eq github-actions "$(cp_ detect "$d")" "$url"
+  done
+}
+
+test_ci_provider_github_detect_with_no_directory_reads_the_current_one() {
+  fixture_setup
+  local d=""
+  d=$(fixture_repo uses)
+  assert_eq github-actions "$(cd "$d" && cp_ detect)"
+}
+
+test_ci_provider_github_setup_writes_never_follow_a_dangling_link() {
+  fixture_setup
+  local d="" out="$TEST_TMPDIR/outside"
+  d=$(fixture_repo plain)
+  mkdir -p "$d/.github/workflows"
+  ln -s "$out" "$d/.github/workflows/gate.yml"
+  ln -s "$out" "$d/.github/workflows/scheduled-audit.yml"
+  assert_status 1 cp_ install-starter "$d" "$(fixture_starter)" abc1234
+  assert_status 1 cp_ schedule-check "$d" audit '0 5 * * *' true
+  [ ! -e "$out" ] || fail "wrote through the link"
+}
+
+test_ci_provider_github_scheduled_check_clones_the_whole_history() {
+  fixture_setup
+  local d="" y=""
+  d=$(fixture_repo plain)
+  y=$(cat "$d/$(cp_ schedule-check "$d" secrets '0 5 * * *' ./scan.sh)")
+  case "$y" in *--depth*) fail "a shallow clone hides history from the check" ;; esac
 }

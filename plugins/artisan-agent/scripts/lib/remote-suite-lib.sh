@@ -12,9 +12,10 @@
 #       rerun rewrites it. Needs jq and SCRIPT_DIR (for config.sh).
 #   suite_host_is_local HOST
 #       This machine is HOST (#438): its short hostname or full hostname is
-#       HOST, or HOST is one of the space-separated names in
-#       ARTISAN_SUITE_HOST_NAMES (the machine setting for a host whose name
-#       isn't its hostname: an ssh alias the other machines use for it).
+#       HOST, or HOST is one of this machine's own names: own_names in its
+#       host.json (#570; machine-setup.sh suite-host --own-names), for a name
+#       that isn't its hostname, such as the ssh alias the other machines use
+#       for it, or one of the space-separated names in ARTISAN_SUITE_HOST_NAMES.
 #   remote_host_up HOST
 #       HOST answers ssh within 10 seconds, or is this machine (no ssh then).
 #       Fails for an empty HOST.
@@ -69,8 +70,15 @@ suite_clone_script() {
   printf '%s\n' "$cmd"
 }
 
+# shellcheck source=capabilities-lib.sh
+. "${BASH_SOURCE[0]%/*}/capabilities-lib.sh"
+
+# suite_host_file: this machine's host.json.
+suite_host_file() { printf '%s\n' "${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json"; }
+
 suite_host_setting() {
-  local f="${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json" h=""
+  local f="" h=""
+  f=$(suite_host_file)
   if [ -f "$f" ]; then
     if ! h=$(jq -r 'if has("suite_host") then "=" + (.suite_host // "") else "" end' "$f" 2>/dev/null); then
       echo "suite host: $f is not readable JSON" >&2; h=""
@@ -87,7 +95,27 @@ suite_host_is_local() {
   for n in $(hostname -s 2>/dev/null) $(hostname 2>/dev/null) ${ARTISAN_SUITE_HOST_NAMES:-}; do
     [ "$n" = "$host" ] && return 0
   done
-  return 1
+  jq -e --arg h "$host" 'any(.own_names[]?; . == $h)' "$(suite_host_file)" >/dev/null 2>&1
+}
+
+# suite_host_capabilities HOST: what HOST can run (#575), as a JSON array:
+# this machine's own when it is HOST, else HOST's OS and its own host.json,
+# read over ssh. Non-zero when they can't be read.
+suite_host_capabilities() {
+  local out="" os="" declared=""
+  if suite_host_is_local "$1"; then
+    out=$("$SCRIPT_DIR/merge-gate.sh" show) || return 1
+    jq -c .capabilities <<<"$out"; return
+  fi
+  out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$1" \
+    'uname -s; f="${ARTISAN_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/artisan-agent}/host.json"; if [ -f "$f" ]; then cat "$f"; else echo "{}"; fi' 2>/dev/null) || return 1
+  case ${out%%$'\n'*} in
+    Darwin) os=macos ;;
+    MINGW* | MSYS* | CYGWIN*) os=windows ;;
+    *) os=linux ;;
+  esac
+  declared=$(tail -n +2 <<<"$out" | jq -ce '.capabilities // []') || return 1
+  capabilities_of "$os" "$declared"
 }
 
 # local_suite DIR SHA CMD LOG [SETUP [SECS]]: remote_suite's clone-run-remove,

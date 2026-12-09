@@ -92,6 +92,9 @@ test_mb_one_red_ticket_in_a_batch_of_four_is_found_in_three_more_gates_and_only_
   # kind ci, with attempts left, so queued with the failing tests; no decision.
   assert_eq '[]' "$(state_get '[.decisions[] | select(.kind == "exception") | .ticket] | tojson')"
   assert_eq "0 0 1 0" "$(state_get '[.tickets["1","2","3","4"].failures | length] | join(" ")')" "only the culprit is charged"
+  # Every ticket a batch gate judged carries merge gate seconds (#549).
+  assert_eq "number number number number" \
+    "$(state_get '[.tickets["1","2","3","4"] | .stage_seconds[] | .merge_gate | type] | join(" ")')"
   assert_eq ci "$(state_get '.tickets["3"].failures[0].kind')"
   assert_contains "$(state_get '.tickets["3"].failures[0].reason')" "CI went red after merging (failure on https://github.com/local/sample/actions/runs/"
   assert_contains "$(state_get '.tickets["3"].failures[0].reason')" "merge batch 1"
