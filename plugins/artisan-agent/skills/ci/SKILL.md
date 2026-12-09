@@ -29,4 +29,18 @@ The script is `${CLAUDE_PLUGIN_ROOT}/skills/ci/scripts/ci.sh`; run it with `bash
 3. **Show the drafted picks.** When `drafts` isn't empty, list those lines as picks the team hasn't made, for the Artisan to add to the standards repo's `## Check tools`. Don't write to that repo yourself.
 4. **Wait for approval.** Nothing is built, installed or filed until the Artisan approves the plan. A change they ask for goes into the table in `.artisan-agent/ci.md`, or into the sketch, a waiver or the team's picks followed by `ci.sh plan` again, which rewrites the table.
 
-The next journey step is Build or pick recommendations. This skill doesn't build it yet: after approval, tell the Artisan the plan is recorded in `.artisan-agent/ci.md` and stop.
+## Build the harness (a new repo)
+
+Only after approval, and only on a new repo: one with no CI of its own. A repo that has workflows gets recommendations instead (below). The build is `ci.sh build [--floor N]`; the floor is the team's coverage floor in percent, 80 when none is given.
+
+1. **Build.** Run `ci.sh build`. On the branch `artisan/ci-harness` it installs, for each planned check it has a template for (today Node.js; any other stack or tool is listed under `skipped` with why), the test runner with one smoke test, coverage at the floor (`.artisan-agent/coverage-floor`, held by `coverage-ratchet.sh`), the linter, the type checker, the scanners, the quarantine list (`quarantine.txt`, held by `quarantine-check.sh`) and the starter workflow. The two checks scripts and the audit script are copied to `.artisan-agent/ci/`, so CI runs them without the plugin. The starter comes from the Agent standards repo's `ci/github-actions` when it has one, else `templates/ci/github-actions/ci.yml`, with every third-party action pinned by commit SHA; when a standards repo is named, it records the commit it was copied from, which later plans compare. It makes two commits: the harness, then the checks.
+2. **Each check is proven** with `project-setup.sh prove-check` against the committed harness, and recorded in `CODING_STANDARDS.md` `## Checks`. A check that can't be proven (its scanner isn't installed here, or it cannot fail) is recorded `unproven, because: …` with a line under `## Waivers`; it still runs and blocks in CI. A repo with no source gets coverage unproven with the waiver `no code yet`; rerunning this skill once code exists proves it.
+3. **Show the result** as one table from the JSON: category, command, proven or unproven and why, then `skipped` as recommendations. Name any `kept` file (already in the repo, so not overwritten).
+4. **Tickets for existing code.** `tickets` lists each source file that had no test. Once the Artisan agrees, file each as a `ready-for-agent` ticket in the project's tracker (`docs/agents/issue-tracker.md`); with no answer, file none.
+5. **Open the PR, when run alone.** `ci.sh pr` pushes the branch and opens one PR. Called from project setup, skip it: setup's own PR carries the branch.
+
+`ci.sh build` refuses when `artisan/ci-harness` already exists, when a workflow file it would write is there, or when it can't install the dev dependencies.
+
+## An existing repo with its own CI
+
+This skill doesn't edit a workflow it didn't create. List each missing planned check as a recommendation and let the Artisan name which become tickets in the project's tracker.
