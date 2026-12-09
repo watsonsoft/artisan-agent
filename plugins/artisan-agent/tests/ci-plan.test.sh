@@ -199,3 +199,127 @@ test_the_starter_coverage_check_holds_a_threshold() {
   assert_contains "$(jq -r '.rows[] | select(.category == "coverage") | .proof' <<<"$PLAN")" \
     'below the floor coverage-ratchet.sh holds'
 }
+
+# ci.sh recommend and ci.sh file (#556): on a repo with its own CI the plan's
+# missing checks are recommendations, filed only when the Artisan names them.
+
+own_ci() { # workflow text: the repo's own CI
+  mkdir -p "$R/.github/workflows"
+  printf '%s\n' "$1" >"$R/.github/workflows/ci.yml"
+}
+
+recommended() { REC=$("$CI" recommend --repo "$R"); }
+
+test_a_repo_without_its_own_ci_gets_no_recommendations() {
+  setup
+  plan
+  local status=0
+  REC=$("$CI" recommend --repo "$R") || status=$?
+  assert_eq 4 "$status" "exit status"
+  assert_eq false "$(jq -r .existing <<<"$REC")"
+}
+
+test_recommend_needs_an_approved_plan() {
+  setup
+  own_ci 'run: npx eslint .'
+  local status=0
+  "$CI" recommend --repo "$R" 2>"$TEST_TMPDIR/err" >/dev/null || status=$?
+  assert_eq 1 "$status" "exit status"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "ci.sh plan first"
+}
+
+test_each_check_the_workflow_does_not_run_is_a_recommendation_and_no_workflow_changes() {
+  setup
+  plan
+  own_ci 'run: npx eslint .
+run: gitleaks detect'
+  local before= after=
+  before=$(cat "$R/.github/workflows/ci.yml")
+  recommended
+  after=$(cat "$R/.github/workflows/ci.yml")
+  assert_eq "$before" "$after"
+  assert_eq "ci.yml" "$(ls "$R/.github/workflows")"
+  assert_eq true "$(jq -r .existing <<<"$REC")"
+  local tools=
+  tools=$(jq -r '.recommendations[].tool' <<<"$REC")
+  assert_contains "$tools" "golangci-lint"
+  assert_contains "$tools" "Semgrep CE"
+  assert_not_contains "$tools" "ESLint"
+  assert_not_contains "$tools" "gitleaks CLI"
+  assert_eq "1" "$(jq -r '.recommendations[0].id' <<<"$REC")"
+  assert_contains "$(cat "$R/.artisan-agent/ci.md")" "## Recommendations"
+}
+
+test_nothing_is_filed_without_a_named_recommendation() {
+  setup
+  plan
+  own_ci 'run: npx eslint .'
+  recommended
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker" FAKE_GH_REPO=owner/repo
+  mkdir -p "$FAKE_GH_DIR"
+  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+  local status=0
+  "$CI" file --repo "$R" 2>/dev/null || status=$?
+  assert_eq 1 "$status" "exit status"
+  assert_eq 0 "$(ls "$FAKE_GH_DIR"/issue-*.json 2>/dev/null | wc -l | tr -d ' ')"
+}
+
+test_only_the_named_recommendations_are_filed_once_in_the_trackers_conventions() {
+  setup
+  plan
+  own_ci 'run: npx eslint .'
+  recommended
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker" FAKE_GH_REPO=owner/repo
+  mkdir -p "$FAKE_GH_DIR"
+  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+  local want= tool= out=
+  tool=$(jq -r '.recommendations[1].tool' <<<"$REC")
+  out=$("$CI" file 2 --repo "$R" --tracker-repo owner/repo)
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/issue-*.json | wc -l | tr -d ' ')"
+  want=$(jq -r '.[0].ticket' <<<"$out")
+  assert_eq "#1" "$want"
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-1.json")" "$tool"
+  assert_eq "ready-for-agent" "$(jq -r '.labels[].name' "$FAKE_GH_DIR/issue-1.json")"
+  # Filing it again files nothing; the record keeps the ticket across a rerun.
+  "$CI" file 2 --repo "$R" --tracker-repo owner/repo 2>/dev/null
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/issue-*.json | wc -l | tr -d ' ')"
+  recommended
+  assert_eq "#1" "$(jq -r '.recommendations[] | select(.tool == "'"$tool"'") | .ticket' <<<"$REC")"
+}
+
+test_an_unknown_number_files_nothing() {
+  setup
+  plan
+  own_ci 'run: npx eslint .'
+  recommended
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker" FAKE_GH_REPO=owner/repo
+  mkdir -p "$FAKE_GH_DIR"
+  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+  local status=0
+  "$CI" file 1 99 --repo "$R" --tracker-repo owner/repo 2>/dev/null || status=$?
+  assert_eq 1 "$status" "exit status"
+  assert_eq 0 "$(ls "$FAKE_GH_DIR"/issue-*.json 2>/dev/null | wc -l | tr -d ' ')"
+}
+
+test_a_filing_that_fails_midway_still_reports_what_it_filed() {
+  setup
+  plan
+  own_ci 'run: npx eslint .'
+  recommended
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker" FAKE_GH_REPO=owner/repo
+  mkdir -p "$FAKE_GH_DIR" "$TEST_TMPDIR/shim"
+  # gh fails on its second issue create.
+  cat >"$TEST_TMPDIR/shim/gh" <<SH
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "issue create" ] && [ -e "$TEST_TMPDIR/shim/one" ]; then echo "gh: boom" >&2; exit 1; fi
+[ "\$1 \$2" != "issue create" ] || : >"$TEST_TMPDIR/shim/one"
+exec "$TESTS_DIR/fixtures/fake-gh/gh" "\$@"
+SH
+  chmod +x "$TEST_TMPDIR/shim/gh"
+  PATH="$TEST_TMPDIR/shim:$PATH"
+  local out= status=0
+  out=$("$CI" file 1 2 --repo "$R" --tracker-repo owner/repo 2>"$TEST_TMPDIR/err") || status=$?
+  assert_eq 1 "$status" "exit status"
+  assert_eq "#1" "$(jq -r '.[0].ticket' <<<"$out")"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "recommendation 2"
+}

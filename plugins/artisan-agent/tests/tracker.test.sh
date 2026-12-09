@@ -310,3 +310,9 @@ test_a_board_set_only_in_the_agent_standards_repo_is_used() {
   assert_eq "https://github.com/owner/repo/issues/7" "$out"
   assert_eq '{"Area":"UI"}' "$(board_item 7)"
 }
+
+test_recommendations_go_on_the_board() {
+  setup_board
+  new_issue recommendation 5 >/dev/null
+  assert_eq '{"Area":"UI"}' "$(board_item 7)"
+}
