@@ -709,7 +709,7 @@ cmd_render() {
           else "the default (`auto`: CI with a recorded gate workflow, else local)" end).",
         "" end ),
       ( ($p.local_gate_skipped_checks // []) | if length == 0 then empty else
-        ( .[] | "**The merge gate runs locally, and this machine can'"'"'t run `\(.command)` (`needs: \(.needs | join(", "))`).** If the suite command includes it, the gate runs it here anyway. If not, only a worker'"'"'s CI run on its branch covers it, so a break a merge causes reaches the slice gate. The mode comes from \(
+        ( .[] | "**The merge gate runs locally, and this machine can'"'"'t run `\(.command)` (`needs: \(.needs | join(", "))`).** The gate leaves it out of the suite. Only a worker'"'"'s CI run on its branch covers it, so a break a merge causes reaches the slice gate. The mode comes from \(
           if $p.merge_gate_mode.source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"
           elif ($p.merge_gate_mode.source | endswith("/config.yml")) then "the project config (`merge_gate: \($p.merge_gate_mode.setting)` in `.artisan-agent/config.yml`)"
           elif ($p.merge_gate_mode.source | endswith("host.json")) then "this machine'"'"'s host.json (`merge_gate: \($p.merge_gate_mode.setting)`)"

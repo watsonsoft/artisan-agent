@@ -76,6 +76,9 @@
 #                              set up a scheduled check (GLOSSARY.md) that
 #                              runs COMMAND on the CRON timer and files a
 #                              ticket when red; print its path
+#   gate-jobs DIR WORKFLOW     the gate workflow's jobs, as JSON [{id, blocks
+#                              (a red one fails the run), runs: [each shell
+#                              script it runs]}]; exit 1 when it can't be read
 #   checklist DIR              the CI checklist's table (references/ci.md)
 #
 # Provider features (optional, GLOSSARY.md): a provider without one exits 64,

@@ -416,3 +416,112 @@ test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
   assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger_why')" "changed the checkout"
   assert_eq null "$(printf '%s' "$out" | jq -c '.results[1].ledger')" "a check after it runs on a dirty tree"
 }
+
+# Unproven, waiver and scheduled markers (#550).
+standards() { mkdir -p "$TEST_TMPDIR/m" && cat >"$TEST_TMPDIR/m/CODING_STANDARDS.md"; }
+
+test_c_unproven_waiver_and_scheduled_markers_are_read() {
+  standards <<'MD'
+## Checks
+
+- `./test.sh`: proven to fail on 2026-12-01, breaking: x
+- `./sec.sh`: unproven, because: no safe way to plant a leak (needs: docker)
+- `./cov.sh`: unproven, because: nothing to measure
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled) (non-hermetic)
+
+## Waivers
+
+- `./sec.sh`: the scanner has no test mode
+- e2e: no browser surface
+- `./cov.sh`:
+MD
+  local d="$TEST_TMPDIR/m" json=
+  json=$("$CHECKS" json --dir "$d")
+  assert_eq "./test.sh ./sec.sh ./cov.sh" "$(printf '%s' "$json" | jq -r '[.checks[].command] | join(" ")')"
+  assert_eq '[null,"no safe way to plant a leak","nothing to measure"]' "$(printf '%s' "$json" | jq -c '[.checks[].unproven]')"
+  assert_eq '[null,"the scanner has no test mode",null]' "$(printf '%s' "$json" | jq -c '[.checks[].waiver]')"
+  assert_eq '["docker"]' "$(printf '%s' "$json" | jq -c '.checks[1].needs')"
+  assert_eq '[{"subject":"./sec.sh","reason":"the scanner has no test mode"},{"subject":"e2e","reason":"no browser surface"}]' \
+    "$(printf '%s' "$json" | jq -c .waivers)"
+  assert_eq '["./audit.sh",false]' "$(printf '%s' "$json" | jq -c '[.scheduled[0].command, .scheduled[0].hermetic]')"
+  # An unproven check still runs; a scheduled one is no part of the merge suite.
+  assert_eq "( ./test.sh ) && ( ./sec.sh ) && ( ./cov.sh )" "$("$CHECKS" suite --dir "$d")"
+  assert_eq "./cov.sh" "$("$CHECKS" unwaived --dir "$d")"
+}
+
+test_c_a_gate_job_that_runs_no_recorded_check_is_named() {
+  standards <<'MD'
+## Checks
+
+- `npm test`: proven to fail on 2026-12-01, breaking: x
+- `./lint.sh`: unproven, because: z
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled)
+MD
+  local d="$TEST_TMPDIR/m" out= rc=0
+  mkdir -p "$d/.github/workflows"
+  cat >"$d/.github/workflows/ci.yml" <<'YML'
+name: ci
+on: [pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm test -- --shard=1/2
+  lint:
+    steps:
+      - name: Lint
+        run: |
+          set -e
+          ./lint.sh
+  e2e:
+    name: Browser tests
+    steps:
+      - run: npm test:e2e
+      - run: |
+          # npm test runs elsewhere
+          npx playwright test
+  audit:
+    steps:
+      - run: "./audit.sh"
+  shared:
+    uses: org/repo/.github/workflows/x.yml@v1
+  advisory:
+    continue-on-error: true
+    steps:
+      - run: ./other.sh
+YML
+  out=$("$CHECKS" unrecorded-jobs --dir "$d" --workflow ci.yml) || rc=$?
+  assert_eq 0 "$rc"
+  assert_eq "e2e
+audit
+shared" "$out"
+  out=$("$CHECKS" unrecorded-jobs --dir "$d" --workflow missing.yml 2>&1) || rc=$?
+  assert_eq 1 "$rc"
+  assert_contains "$out" "missing.yml"
+}
+
+test_c_a_scheduled_line_never_hides_the_gate_line_and_unproven_reads_in_any_case() {
+  standards <<'MD'
+## Checks
+
+- `./audit.sh`: proven to fail on 2026-12-01, breaking: y (scheduled)
+- `./audit.sh`: Unproven, because: no feed to break
+MD
+  local json=
+  json=$("$CHECKS" json --dir "$TEST_TMPDIR/m")
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c '[.checks[].command]')"
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c '[.scheduled[].command]')"
+  assert_eq '["./audit.sh"]' "$(printf '%s' "$json" | jq -c .unwaived)"
+}
+
+test_c_a_command_in_a_trailing_comment_is_not_run() {
+  standards <<'MD'
+## Checks
+
+- `npm test`: proven to fail on 2026-12-01, breaking: x
+MD
+  local d="$TEST_TMPDIR/m"
+  printf 'jobs:\n  build:\n    steps:\n      - run: |\n          make build # npm test later\n' >"$d/ci.yml"
+  assert_eq build "$("$CHECKS" unrecorded-jobs --dir "$d" --workflow ci.yml)"
+}

@@ -40,7 +40,10 @@
 #       FILE, at background priority unless host.json says
 #       local_suite_priority: normal (lib/priority-lib.sh, #248; a note on
 #       stderr when a priority tool is missing). Prints {mode: "local",
-#       command, passed}. Exit 0 green, 7 red, 1 a bad local_suite_priority
+#       command, passed}. A check in CMD this machine lacks a capability for
+#       is left out and named in FILE and in left_out: [{command, needs,
+#       missing}] (checks.sh runnable, #575); with none left, nothing runs and
+#       it passes. Exit 0 green, 7 red, 1 a bad local_suite_priority
 #       (start refuses a local gate with one before it starts).
 #   ci, find, failed-tests, infra-failure and minutes reach CI through
 #   ci-provider.sh (ADR 0007) and take [--provider P]; without it the
@@ -213,6 +216,8 @@ set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/lib/priority-lib.sh"
 
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+# shellcheck source=lib/capabilities-lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib/capabilities-lib.sh"
 HOST_FILE=${ARTISAN_HOME:-$CFG/artisan-agent}/host.json
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -232,15 +237,14 @@ host_os() {
 }
 
 # capabilities_json OS: what this machine has (#542): its detected OS, then
-# host.json's declared capabilities. ci is no machine's, and an OS name is
-# only ever detected, so both are dropped from what is declared.
+# host.json's declared capabilities (lib/capabilities-lib.sh).
 capabilities_json() {
   local declared='[]'
   if [ -f "$HOST_FILE" ]; then
     declared=$(jq -ce '.capabilities // [] | if type == "array" and all(type == "string") then . else false end' "$HOST_FILE" 2>/dev/null) \
       || die "capabilities must be a list of names ($HOST_FILE)"
   fi
-  jq -nc --arg os "$1" --argjson d "$declared" '[$os] + ($d - ["ci", "macos", "linux", "windows"])'
+  capabilities_of "$1" "$declared"
 }
 
 # batch_setting: "<on|off> <source>", from ARTISAN_MERGE_BATCH, else
@@ -1180,8 +1184,22 @@ cmd_local() {
   done
   [ -n "$dir" ] && [ -n "$command" ] && [ -n "$log" ] || usage
   priority_init || exit 1
-  (cd "$dir" && priority_run sh -c "$command") >"$log" 2>&1 || { passed=false rc=7; }
-  jq -nc --arg c "$command" --argjson p "$passed" '{mode: "local", command: $c, passed: $p}'
+  # A check this machine lacks a capability for is left out and named (#575).
+  local runnable="" run="" left='[]'
+  if runnable=$("$(cd "$(dirname "$0")" && pwd)/checks.sh" runnable --dir "$dir" --command "$command" 2>"$log"); then
+    run=$(jq -r .command <<<"$runnable")
+    left=$(jq -c .left_out <<<"$runnable")
+    jq -r '.[] | "left out \(.command) (needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", ")))"' <<<"$left" >"$log"
+    if [ -z "$run" ]; then
+      echo "nothing run: no check in the suite can run on this machine" >>"$log"
+    else
+      (cd "$dir" && priority_run sh -c "$run") >>"$log" 2>&1 || { passed=false rc=7; }
+    fi
+  else
+    passed=false rc=7
+  fi
+  jq -nc --arg c "$command" --argjson p "$passed" --argjson l "$left" \
+    '{mode: "local", command: $c, passed: $p} + (if $l == [] then {} else {left_out: $l} end)'
   return "$rc"
 }
 

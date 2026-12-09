@@ -11,15 +11,29 @@ Each check also says **what it needs** (#542): `(needs: a, b)`, committed at the
 
 A check whose result depends on more than the tree, the command and the machine's OS and needs (the network, a clock, an outside service) ends its line with `(non-hermetic)`, before or after its needs. The results ledger (below) never reuses its result in another environment.
 
+**Unproven checks, waivers and scheduled checks** (#550). A check that can't be broken on purpose is recorded as unproven, with why; it runs and blocks like any other:
+
+```
+- `<command>`: unproven, because: <reason>
+```
+
+It needs a waiver. A project's waivers are the lines of `CODING_STANDARDS.md` `## Waivers`, each with a reason: ``- `<command>`: <reason>`` for a check, `- <standard>: <reason>` for a team standard the project skips. A line with no reason waives nothing. `checks.sh unwaived` prints each unproven check with no waiver line.
+
+A scheduled check (GLOSSARY.md) ends its line with `(scheduled)`. `checks.sh json` lists it under `scheduled`, apart from `checks`, so no worker, verifier or merge gate runs it.
+
+**Every blocking job is recorded.** `checks.sh unrecorded-jobs` names each job of the gate workflow that can block a merge and runs no recorded check, so setup can have it recorded or taken out. A job runs a check when one of its shell scripts holds the check's command as written, with or without more arguments. A job with `continue-on-error: true` blocks nothing and is not named.
+
 **One reader.** Nothing parses that section except `${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh` (`json`, `list`, `suite`, `run`; usage at its top, tested in `tests/checks.test.sh` on what setup really writes). The worker, the verifier and the plan step all go through it.
 
 | Who | With checks recorded | With none recorded |
 |---|---|---|
 | Worker (`/artisan-agent:implement`) | runs exactly the recorded checks with `checks.sh run --worker` before writing its evidence, and puts the output in the record's `checks`. A check this machine can't run goes to CI on its branch (below, "A worker's CI run"). A discovered command that isn't recorded is not run as a check; pass it after `--` and it is listed in `not_run`. A recorded check that is the run's suite command is not run (see below) | discovers checks as before (ticket, README, build files), runs them through `checks.sh run -- '<found command>'...` (one quoted argument per command), and the record's `checks.fallback` says `no recorded checks (<reason>): found <commands>` |
-| Verifier (`verify.sh`) | `verify.sh start` gives it the recorded checks, read from the integration worktree (what the run merged, not the worker's branch), and the one `checks.sh run --out verify/checks/<t>.<v>.json` command. `verify.sh judge` treats a verdict without those results as the verifier failing (14), and a red check makes each criterion marked met that cites it unmet (every one, when no criterion cites it) | it runs what it finds through the same command; the contract's `checks.fallback` names what it found, or says it ran none |
+| Verifier (`verify.sh`) | `verify.sh start` gives it the recorded checks, read from the integration worktree (what the run merged, not the worker's branch), and the one `checks.sh run --out verify/checks/<t>.<v>.json --reuse` command, which spot-checks one of them when the results ledger covers the commit (below). `verify.sh judge` treats a verdict without those results as the verifier failing (14), and a red check makes each criterion marked met that cites it unmet (every one, when no criterion cites it) | it runs what it finds through the same command; the contract's `checks.fallback` names what it found, or says it ran none |
 | Plan step (`plan.sh build`) | a draft without `suite_command` gets `checks.sh suite` (every recorded check, in order, red if any is), `suite_source: recorded`. A different command stays, as `changed`, and the approval shows it as a change the Artisan approves | the draft's own command is `discovered` and the approval says `No recorded checks (<reason>): found <command>` (and where, from the draft's optional `suite_found`); no command at all is `none`, flagged |
 
 **A suite check is left to the merge gate.** A recorded check is the suite when its command equals, exactly, the run's suite command: what `checks.sh suite` prints (with one check recorded, that check), or the plan's `suite_command` when it differs, passed as `--suite <command>`. Nothing in `## Checks` marks it; the commands are compared, so no setup change is needed. With `checks.sh run --worker` a worker skips such a check (the worker runs it once, through `worker-suite.sh`, below) and `checks.not_run` lists it as `<command>: not run here (it is the run's suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)`; nothing else changes in the output. With several checks recorded the suite is all of them joined, which is none of them alone, so a worker still runs each. The merge gate never passes `--worker`. The verifier doesn't either, except on a machine whose merge gate runs on CI (below): there it passes `--worker --suite <the plan's suite_command>`, so it leaves the suite to the merge gate exactly as a worker does, runs every other recorded check, and its `not_run` says so. On a local machine it runs every recorded check, the suite included.
+
+**A suite leaves out what its machine can't run** (#575). The local merge gate (a merge into the integration branch, and the sync after an urgent merge) and `worker-suite.sh` run only what `checks.sh runnable` gives them: the suite command without the checks needing a capability the machine lacks. For `worker-suite.sh` that machine is the suite host, with its own OS and `host.json`. Each one left out is named with the missing capability, in the gate's suite log and `left_out`, and in the worker's `tests.full_suite.left_out`. When none is left, the merge gate runs nothing and passes, its log saying so, and `worker-suite.sh` records `ran: false`. A suite command that isn't a join of recorded checks runs as it is.
 
 ## The results ledger
 
@@ -28,6 +42,8 @@ Check results go into a results ledger in the run folder, `<run dir>/ledger/` (#
 `checks.sh ledger --tree <tree> --command <command>` prints the entries offered for reuse here: a hermetic entry from any environment, a non-hermetic one only from this machine's environment. A command joining several checks is non-hermetic when any of them is, and a command that is neither a recorded check nor a join of them is non-hermetic.
 
 **A worker runs each check once.** During the build it runs its covering and guard tests only. At hand-in, on its final commit, it runs `checks.sh run --worker` once, then `worker-suite.sh run` once. `checks.sh run --worker` runs and ledgers every recorded check but the suite. `worker-suite.sh` then looks in the ledger first: when every check the suite joins already has an entry offered for reuse for this tree (several checks recorded, all run a moment ago), it runs nothing again and its record (`where: "ledger"`) lists those entries. When only some have one (a check this machine left to CI, or one after a check that changed the checkout), it runs the rest alone, joined with `&&`, and its record's `ledger_reused` lists the entries it didn't run again. Otherwise it runs the suite on the suite host in a fresh clone of the commit, and `checks.sh record` writes that result to the ledger, its environment naming the host (`{os, needs, host}`, `os` null for another machine, whose OS isn't asked). The evidence record's `checks` and `tests.full_suite` are those outputs as they are, so every recorded check points at its ledger entry. A suite run on CI (no suite host) is not ledgered here.
+
+**The verifier spot-checks one** (#547). `checks.sh run --reuse` looks for a green entry, offered for reuse here, for every recorded check it would run on its checkout's tree. With all of them there, it runs one, picked at random (`ARTISAN_SPOT_SEED` pins the pick), and takes the others from their entries (`reused: true`); `spot_check` says which ran and whether it agreed. When that one fails where its entry passed, every entry written by the same session (an entry's `writer`, `<ticket>.<attempt>`) is discarded and every other check runs too. `verify.sh judge` then files a `needs-triage` finding through `findings.sh`. Without full cover every check runs. Checks left to CI or the merge gate are no part of it.
 
 ## Background priority
 
@@ -94,3 +110,11 @@ Examples:
 How the project's CI is built (sharding, caching, skipping a passed tree, retries and quarantine, the gate command, timings) is a checklist setup prints after the checks, `references/ci.md` (#196).
 
 Out of scope here: reading `pr-boundaries` (#71), proving checks fail (setup, `skills/setup/PROJECT.md`), team- or individual-level checks.
+
+## Coverage ratchet and quarantine (#551)
+
+The plugin ships two checks a project copies into its own repo from `${CLAUDE_PLUGIN_ROOT}/templates/ci/`, so CI runs them without the plugin. Each is recorded under `## Checks` like any other.
+
+**Coverage ratchet** (`coverage-ratchet.sh`): the floor is committed in `.artisan-agent/coverage-floor`. An existing repo's starts at its measured coverage, rounded down, and a new repo's at the team floor (`init`). Only the Artisan raises it. A tool with a threshold flag gets the floor through that flag (`coverage-ratchet.sh floor`). A tool without one (kcov, Unity) gets `check --report <file>` as a comparison step after it. Prove it by deleting a test.
+
+**Quarantine** (`quarantine-check.sh`): `quarantine.txt` lists known-flaky tests, one per line as `<test> <owner ticket> expires <YYYY-MM-DD> <why>`. `run -- <test command>` runs the tests, and a quarantined one can't fail it. An expired entry fails it. The command writes each failed test's name to `$QUARANTINE_FAILED`.

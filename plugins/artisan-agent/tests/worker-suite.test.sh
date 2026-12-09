@@ -540,3 +540,74 @@ test_ws_a_missing_checks_failure_is_not_hidden_by_the_next_checks_semicolon() {
   assert_eq 7 "$RC" "$OUT"
   assert_eq "( false ) && ( echo b; true ) false" "$(jq -r '"\(.command) \(.passed)"' <<<"$OUT")"
 }
+
+# A check whose needs the suite's machine lacks is left out of the full suite
+# and named (#575). The suite's machine is the host, not the worker's.
+needs_project() { # needs of a second check, which fails wherever it runs
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf -- '- `./ksp.sh`: proven to fail on 2026-11-22, breaking: x (needs: %s)\n' "$1" >>"$W/CODING_STANDARDS.md"
+  printf '#!/bin/sh\necho ran >%s\nexit 1\n' "'$TEST_TMPDIR/ksp-ran'" >"$W/ksp.sh"
+  chmod +x "$W/ksp.sh"
+  git -C "$W" add -A && git -C "$W" commit -q -m "a check with needs"
+}
+
+test_ws_a_check_the_host_lacks_a_capability_for_is_left_out_and_named() {
+  needs_project ksp
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+  assert_eq "true ./suite.sh" "$(jq -r '"\(.passed) \(.command)"' <<<"$OUT")"
+  assert_eq '[{"command":"./ksp.sh","needs":["ksp"],"missing":["ksp"]}]' "$(jq -c .left_out <<<"$OUT")"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "left out ./ksp.sh (needs: ksp; home-wsl lacks ksp)"
+}
+
+test_ws_a_check_whose_needs_the_host_meets_still_runs() {
+  needs_project ksp
+  # the host's own host.json, not the worker's
+  mkdir -p "$TEST_TMPDIR/hosthome"
+  echo '{"capabilities":["ksp"]}' >"$TEST_TMPDIR/hosthome/host.json"
+  sed -i.bak "s|^exec sh -c|export ARTISAN_HOME='$TEST_TMPDIR/hosthome'; exec sh -c|" "$TEST_TMPDIR/bin/ssh"
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ksp-ran" ] || fail "did not run a check the host can run"
+  assert_eq null "$(jq -c .left_out <<<"$OUT")"
+}
+
+test_ws_with_every_check_left_out_nothing_runs() {
+  needs_project ksp
+  sed -i.bak '/suite\.sh`/d' "$W/CODING_STANDARDS.md"; rm "$W/CODING_STANDARDS.md.bak"
+  git -C "$W" commit -q -am "only the check with needs"
+  ws_run
+  assert_eq 16 "$RC" "$OUT"
+  assert_eq "false ./ksp.sh" "$(jq -r '"\(.ran) \(.left_out[0].command)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "lacks"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran it anyway"
+}
+
+test_ws_a_ledgered_check_is_not_rerun_and_an_unmet_one_is_still_named() {
+  needs_project ksp
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "worker checks failed"
+  rm "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ran" ] && [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran again, or ran the unmet check"
+  assert_eq "ledger ./suite.sh ./ksp.sh" "$(jq -r '"\(.where) \(.command) \(.left_out[0].command)"' <<<"$OUT")"
+}
+
+test_ws_preflight_leaves_out_a_check_the_host_cannot_run() {
+  needs_project ksp
+  git -C "$P" merge -q agent/1
+  ws_preflight
+  assert_eq 0 "$RC" "$OUT"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+}
+
+test_ws_checks_that_cannot_be_read_run_nothing() {
+  needs_project ksp
+  printf -- '- `./x.sh`: x (needs: a gpu)\n' >>"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "an unreadable needs"
+  ws_run --command ./ksp.sh
+  assert_eq 1 "$RC" "$OUT"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran without knowing the needs"
+}
