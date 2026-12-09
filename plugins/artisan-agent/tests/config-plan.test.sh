@@ -985,7 +985,7 @@ test_the_plan_flags_a_check_nothing_can_run_with_no_gate_workflow() {
     assert_contains "$view" "every attempt of every ticket fails"
     assert_contains "$view" 'record a gate workflow (`ci_gate.workflow`'
     assert_contains "$view" "unproven with a waiver"
-    assert_contains "$view" 'no machine can declare `ci`'
+    assert_contains "$view" 'No machine can declare `ci`'
   done
   printf 'ci_gate:\n  workflow: ci.yml\n' >>"$PROJECT/.artisan-agent/config.yml"
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"

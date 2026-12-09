@@ -533,7 +533,7 @@ MD
   assert_contains "$out" 'unproven with a waiver'
   assert_contains "$out" 'that runs the check'
   assert_contains "$out" 'declare `gpu` on a machine that has it (`machine-setup.sh capabilities`) and run the pipeline there'
-  assert_contains "$out" 'no machine can declare `ci`'
+  assert_contains "$out" 'No machine can declare `ci`'
   # With a gate workflow the worker's CI run covers them: nothing to name.
   mkdir -p "$d/.artisan-agent"
   printf 'ci_gate:\n  workflow: ci.yml\n' >"$d/.artisan-agent/config.yml"
