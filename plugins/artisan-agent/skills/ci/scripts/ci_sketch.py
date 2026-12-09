@@ -353,16 +353,21 @@ def write(repo, rows):
     # The scan rides in an HTML comment; escaping ">" keeps "-->" out of it.
     baseline = json.dumps(scan(repo), separators=(",", ":")).replace(">", "\\u003e")
     body = ["", table(rows), "", BASELINE + baseline + " -->", ""]
+    put_section(repo, SECTION, body, at=1)  # after the title and preamble, before any other section
+
+
+def put_section(repo, section, body, at=None):
+    """Replace ci.md's section, or add it at index at (default: the end)."""
     path = ci_md(repo)
     text = read_text(path)
     if not text:
         text = ("# CI\n\nKept by /artisan-agent:ci: the architecture sketch, then the CI plan. "
                 "Correct a cell in the table; a rerun shows what the repo changed since.\n")
     parts = sections(text)
-    if any(h == SECTION for h, _ in parts):
-        parts = [(h, body if h == SECTION else lines) for h, lines in parts]
+    if any(h == section for h, _ in parts):
+        parts = [(h, body if h == section else lines) for h, lines in parts]
     else:
-        parts.insert(1, (SECTION, body))  # after the title and preamble, before any other section
+        parts.insert(len(parts) if at is None else at, (section, body))
     out = []
     for heading, lines in parts:
         if heading:
