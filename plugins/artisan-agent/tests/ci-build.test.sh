@@ -1,6 +1,6 @@
 # ci.sh build and ci.sh pr (#555): the harness /artisan-agent:ci installs on a
 # new repo, proves, and offers as one PR. Runs on a fixture repo with a local
-# bare origin, stub scanners and npm on PATH, and a stub gh.
+# bare origin, stub scanners, node and npm on PATH, and a stub gh.
 
 CI="$PLUGIN_ROOT/skills/ci/scripts/ci.sh"
 SKETCH="$PLUGIN_ROOT/skills/ci/scripts/ci-sketch.sh"
@@ -19,7 +19,8 @@ setup() {
   stub gitleaks "$(tree_has 'AKIA[A-Z0-9]{16}' gitleaks)"
   stub npm 'case "$1" in install|i) echo "{}" > package-lock.json ;; esac; exit 0'
   stub npx 'while [ "${1:-}" = --no-install ]; do shift; done; exec "$@"'
-  # No node_modules in this fixture: node itself is real.
+  # node is a stub too: the CI image has no Node. It passes unless the smoke test's assertion was inverted.
+  stub node 'grep -q ", 3)" test/smoke.test.js 2>/dev/null && { echo "node --test: assertion failed"; exit 1; }; exit 0'
   export PATH="$BIN:$PATH"
   git -C "$R" init -q -b main
   git -C "$R" config user.email t@example.com
