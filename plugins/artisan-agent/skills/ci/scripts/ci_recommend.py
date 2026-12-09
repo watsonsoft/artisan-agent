@@ -154,6 +154,7 @@ def cmd_file(repo, tracker, labels, tracker_repo, ids):
         res = subprocess.run(cmd, input=ticket_body(r), capture_output=True, text=True)
         if res.returncode != 0:
             sys.stderr.write(res.stderr)
+            print(json.dumps(filed))  # what exists in the tracker already
             raise RecommendError("could not file recommendation %s" % i)
         url = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ""
         m = re.search(r"/(\d+)$", url)
