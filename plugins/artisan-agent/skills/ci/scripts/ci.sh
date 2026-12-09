@@ -9,6 +9,21 @@
 #                                    "## CI plan" section of
 #                                    .artisan-agent/ci.md and prints
 #                                    {rows, drafts, drift, standards}.
+#        ci.sh build [--repo DIR] [--floor N]
+#                                    install the planned harness on a new repo
+#                                    (#555): on branch artisan/ci-harness, the
+#                                    test runner and its smoke test, coverage at
+#                                    the floor (default 80), linters, type
+#                                    checker, scanners, the quarantine list and
+#                                    the starter workflow, then prove each check
+#                                    fails on a deliberate break and record it
+#                                    in CODING_STANDARDS.md (## Checks, with a
+#                                    ## Waivers line for each one left unproven).
+#                                    Prints {branch, installed, skipped, kept,
+#                                    tickets, files, floor}.
+#        ci.sh pr [--repo DIR]       push the harness branch and open its PR; run
+#                                    alone this skill ends here (setup's own PR
+#                                    carries the harness when it calls build).
 #        ci.sh copied [--repo DIR]   record in ci.md the Agent standards repo
 #                                    commit a starter workflow was copied
 #                                    from; a later plan says when it moved.
@@ -48,17 +63,18 @@ PLUGIN=$(cd "$SKILL_SCRIPTS/../../.." && pwd)
 . "$PLUGIN/scripts/lib/config-lib.sh"
 
 die() { printf 'ci.sh: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: ci.sh plan|copied|recommend [--repo DIR] | ci.sh file N... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
+usage() { printf 'usage: ci.sh plan|build|pr|copied|recommend [--repo DIR] [--floor N] | ci.sh file N... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
-cmd=$1 repo= tracker_repo=
+cmd=$1 repo= tracker_repo= floor=80
 labels='[]'
 ids=()
 shift
-case $cmd in plan | copied | recommend | file) ;; *) usage ;; esac
+case $cmd in plan | build | pr | copied | recommend | file) ;; *) usage ;; esac
 while [ $# -gt 0 ]; do
   case $1 in
     --repo) [ $# -ge 2 ] || usage; repo=$2; shift 2 ;;
+    --floor) [ "$cmd" = build ] && [ $# -ge 2 ] || usage; floor=$2; shift 2 ;;
     --tracker-repo) [ "$cmd" = file ] && [ $# -ge 2 ] || usage; tracker_repo=$2; shift 2 ;;
     --label) [ "$cmd" = file ] && [ $# -ge 2 ] || usage; labels=$(jq -c --arg l "$2" '. + [$l]' <<<"$labels"); shift 2 ;;
     *[!0-9]* | '') usage ;;
@@ -102,8 +118,21 @@ if [ -n "$name" ]; then
   fi
 fi
 
-if [ "$cmd" = plan ]; then
+if [ "$cmd" = pr ]; then
+  exec python3 "$SKILL_SCRIPTS/ci_build.py" pr "$repo" "${GH_BIN:-gh}"
+fi
+
+if [ "$cmd" = plan ] || [ "$cmd" = build ]; then
   "$PLUGIN/scripts/checks.sh" json --dir "$repo" >"$tmp/checks.json" || die "could not read the recorded checks"
+fi
+
+if [ "$cmd" = build ]; then
+  # The approved plan is recomputed, so the build never installs from a stale table.
+  python3 "$SKILL_SCRIPTS/ci_plan.py" plan "$repo" "$tmp" "$PLUGIN/templates/ci/starter-standards.md" "$name" "$commit" >"$tmp/plan.json" ||
+    exit $?
+  startdir=
+  [ -z "${dir:-}" ] || [ ! -d "$dir/ci/github-actions" ] || startdir=$dir/ci/github-actions
+  exec python3 "$SKILL_SCRIPTS/ci_build.py" build "$repo" "$tmp/plan.json" "$PLUGIN" "$floor" "$name" "$commit" "$startdir"
 fi
 
 python3 "$SKILL_SCRIPTS/ci_plan.py" "$cmd" "$repo" "$tmp" "$PLUGIN/templates/ci/starter-standards.md" "$name" "$commit"
