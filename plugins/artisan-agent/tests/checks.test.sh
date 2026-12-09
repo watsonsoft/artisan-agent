@@ -531,7 +531,8 @@ MD
   assert_contains "$out" 'no gate workflow'
   assert_contains "$out" 'record a gate workflow (`ci_gate.workflow`'
   assert_contains "$out" 'unproven with a waiver'
-  assert_contains "$out" 'declare `gpu` on a machine that has it (`machine-setup.sh capabilities`)'
+  assert_contains "$out" 'that runs the check'
+  assert_contains "$out" 'declare `gpu` on a machine that has it (`machine-setup.sh capabilities`) and run the pipeline there'
   assert_contains "$out" 'no machine can declare `ci`'
   # With a gate workflow the worker's CI run covers them: nothing to name.
   mkdir -p "$d/.artisan-agent"

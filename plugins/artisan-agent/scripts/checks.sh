@@ -227,14 +227,13 @@ cmd_unrunnable() {
   # needs: too. The OS is detected and ci is no machine's, so neither is declared.
   found=$(printf '%s' "$ci" | jq -c '
     def names: map("`" + . + "`") | join(", ");
-    map(. + {fixes: ([
-      "record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`)",
-      "record the check as unproven with a waiver, dropping its `needs:` (it then runs on this machine and still blocks)",
-      (.missing as $m | ["macos", "linux", "windows"] as $os
-       | if any($m[]; . == "ci") then "no machine can declare `ci`, so only those two apply"
-         elif ($m - $os) == $m then "or declare \($m | names) on a machine that has it (`machine-setup.sh capabilities`)"
-         else "or run the pipeline on a machine that has \($m | names) (the OS is detected; declare the rest with `machine-setup.sh capabilities`)" end)
-    ] | join("; "))})')
+    map(. + {fixes: (
+      "record a gate workflow (`ci_gate.workflow` in `.artisan-agent/config.yml`) that runs the check" as $gate
+      | "record the check as unproven with a waiver, dropping its `needs:` (it then runs on this machine and still blocks)" as $unproven
+      | .missing as $m | ["macos", "linux", "windows"] as $os
+      | if any($m[]; . == "ci") then "\($gate), or \($unproven). No machine can declare `ci`"
+        elif ($m - $os) == $m then "\($gate), \($unproven), or declare \($m | names) on a machine that has it (`machine-setup.sh capabilities`) and run the pipeline there"
+        else "\($gate), \($unproven), or run the pipeline on a machine that has \($m | names). The OS is detected, and `machine-setup.sh capabilities` declares the rest" end)})')
   if [ "$JSON" = 1 ]; then printf '%s\n' "$found"; return 0; fi
   printf '%s' "$found" | jq -r '.[] | "`\(.command)` (needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", "))) and the project records no gate workflow, so every attempt of every ticket fails on it. Fixes: \(.fixes)."'
 }
