@@ -336,3 +336,13 @@ human_checks_view() {
   jq -sc --arg tip "$tip" --arg wt "$(get '.integration.worktree // ""')" --arg b "$ib" \
     '{human_checks: ., build: {commit: $tip, worktree: $wt, branch: $b}}' <<<"$out"
 }
+
+# run_remote_refs: the ref patterns of the branches a run makes on its remote
+# (#649): its own names and the ticket branches it pushed, noted ones included.
+run_remote_refs() {
+  printf 'refs/heads/%s\n' "run/$RUN_ID" "runs/$RUN_ID" "retro/$RUN_ID" "pr/$RUN_ID/*" "ci/$RUN_ID-*"
+  {
+    get -r '(.pushed // {}) | keys[]'
+    cat "$RUN_DIR"/pushed/*.json 2>/dev/null | jq -r '.branch // empty'
+  } | sed 's|^|refs/heads/|'
+}
