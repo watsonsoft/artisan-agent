@@ -95,7 +95,7 @@ test_the_starter_pins_every_third_party_action_by_sha() {
   setup
   build
   local uses=""
-  uses=$(grep -hE '^\s*-?\s*uses:' "$R"/.github/workflows/*.yml || true)
+  uses=$(grep -hE '^[[:space:]]*-?[[:space:]]*uses:' "$R"/.github/workflows/*.yml || true)
   [ -n "$uses" ] || fail "the starter uses no action at all"
   printf '%s\n' "$uses" | grep -vqE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' && fail "an action isn't pinned by SHA: $uses"
   grep -q 'node --test' "$R/.github/workflows/ci.yml" || fail "the gate doesn't run the recorded checks"
@@ -112,4 +112,22 @@ test_run_alone_the_skill_opens_its_own_pr() {
   assert_contains "$out" "https://example.com/pr/1"
   git -C "$TEST_TMPDIR/origin.git" rev-parse --verify -q artisan/ci-harness >/dev/null || fail "the branch wasn't pushed"
   grep -q 'pr create' "$TEST_TMPDIR/gh.log" || fail "no PR was opened"
+}
+
+test_the_gate_has_a_lockfile_for_npm_ci_even_with_no_dev_dependencies() {
+  setup
+  build
+  [ -f "$R/package-lock.json" ] || fail "no package-lock.json, so the workflow's npm ci fails"
+}
+
+test_a_test_folder_file_is_not_existing_code_and_a_tested_file_gets_no_ticket() {
+  setup
+  mkdir -p "$R/src" "$R/tests"
+  echo 'exports.a = 1;' >"$R/src/a.js"
+  echo 'exports.b = 1;' >"$R/src/b.ts"
+  echo "require('../src/a');" >"$R/src/a.test.js"
+  echo 'helper' >"$R/tests/helper.js"
+  git -C "$R" add -A && git -C "$R" commit -qm code
+  build
+  assert_eq "Tests for src/b.ts" "$(jq -r '.tickets[].title' <<<"$OUT")"
 }

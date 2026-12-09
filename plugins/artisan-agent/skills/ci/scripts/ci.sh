@@ -19,8 +19,8 @@
 #                                    fails on a deliberate break and record it
 #                                    in CODING_STANDARDS.md (## Checks, with a
 #                                    ## Waivers line for each one left unproven).
-#                                    Prints {branch, installed, unproven,
-#                                    skipped, tickets, secrets}.
+#                                    Prints {branch, installed, skipped, kept,
+#                                    tickets, files, floor}.
 #        ci.sh pr [--repo DIR]       push the harness branch and open its PR; run
 #                                    alone this skill ends here (setup's own PR
 #                                    carries the harness when it calls build).

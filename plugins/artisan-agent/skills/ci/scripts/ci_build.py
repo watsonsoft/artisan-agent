@@ -19,7 +19,7 @@ QUARANTINE = ".artisan-agent/ci/quarantine-check.sh"
 AUDIT = ".artisan-agent/ci/dependency-audit.sh"
 NO_CODE = "no code yet"
 SOURCE_EXT = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
-SKIP_DIRS = {".git", "node_modules", ".artisan-agent", ".github"}
+SKIP_DIRS = {".git", "node_modules", ".artisan-agent", ".github", "test", "tests", "__tests__"}
 
 SMOKE = """const test = require('node:test');
 const assert = require('node:assert');
@@ -73,7 +73,6 @@ TOOLS = {
         "dev": ["typescript", "@types/node"],
         "break": "printf '/** @type {number} */\\nconst brokenType = \"x\";\\n' >> test/smoke.test.js",
         "what": "a string assigned to a number in the smoke test"},
-    ("tsc", "gate"): None,  # filled below from "tsc --checkJs"
     ("node --test", "gate"): {
         "category": "unit tests", "command": "node --test", "files": {}, "break": FLIP,
         "what": "the smoke test's assertion inverted"},
@@ -129,7 +128,7 @@ def source_files(repo):
             rel = os.path.relpath(os.path.join(root, f), repo)
             low = f.lower()
             if (low.endswith(SOURCE_EXT) and ".test." not in low and ".spec." not in low
-                    and not rel.startswith("test" + os.sep) and not low.endswith(".config.js")
+                    and not low.endswith(".config.js")
                     and not low.endswith(".d.ts")):
                 found.append(rel)
     return sorted(found)
@@ -139,8 +138,13 @@ def tickets_for(repo, sources):
     out = []
     for rel in sources:
         base, _ = os.path.splitext(rel)
-        siblings = [base + ".test.js", base + ".spec.js", os.path.join("test", os.path.basename(base) + ".test.js")]
-        if not any(os.path.exists(os.path.join(repo, s)) for s in siblings):
+        folder, stem = os.path.split(base)
+        tested = False
+        for where in {os.path.join(repo, folder), os.path.join(repo, "test"), os.path.join(repo, "tests")}:
+            if os.path.isdir(where) and any(f.startswith(stem + ".test.") or f.startswith(stem + ".spec.")
+                                            for f in os.listdir(where)):
+                tested = True
+        if not tested:
             out.append({"title": "Tests for %s" % rel, "label": "ready-for-agent",
                         "body": "%s existed before the CI harness was installed and has no test. Write tests for its "
                                 "behaviour through its public interface; coverage is held by the ratchet." % rel})
@@ -173,8 +177,8 @@ def planned(plan, components):
                             "bin": "osv-scanner", "scheduled": True}, row))
             continue
         if not entry or (not any_repo and not node):
-            why = "no template for %s on this stack" % row["tool"] if not entry or not node else "no template"
-            skipped.append({"category": row["category"], "tool": row["tool"], "why": why + ": a recommendation to file"})
+            skipped.append({"category": row["category"], "tool": row["tool"],
+                            "why": "no template for %s on this stack: a recommendation to file" % row["tool"]})
             continue
         if entry["command"] in seen:
             continue
@@ -218,6 +222,17 @@ def prove(repo, plugin, entry, prepare):
 
 def build(repo, plan_file, plugin, floor, name, commit, startdir):
     repo = os.path.abspath(repo)
+    origin_branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    try:
+        return build_on_branch(repo, plan_file, plugin, floor, name, commit, startdir)
+    except BuildError as e:
+        if git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False) == BRANCH:
+            raise BuildError("%s. %s may be half built: to start again, run `git checkout -f %s`, `git branch -D %s` "
+                             "and delete the files it wrote (`git status` lists them)" % (e, BRANCH, origin_branch, BRANCH))
+        raise
+
+
+def build_on_branch(repo, plan_file, plugin, floor, name, commit, startdir):
     if not re.match(r"^[0-9]+$", floor) or not 0 <= int(floor) <= 100:
         raise BuildError("--floor is a whole percentage, 0 to 100")
     git(repo, "rev-parse", "--git-dir")
@@ -231,13 +246,10 @@ def build(repo, plan_file, plugin, floor, name, commit, startdir):
     git(repo, "checkout", "-q", "-b", BRANCH)
     kept, today = [], datetime.date.today().isoformat()
 
-    entries = [(QUARANTINE_TOOL, None)]
-    entries = [(e, r) for e, r in chosen if not e.get("scheduled")][:] + entries
-    by_cat = {c: [] for c in ORDER}
-    for e, r in entries:
+    by_cat = {}
+    for e in [e for e, _ in chosen if not e.get("scheduled")] + [QUARANTINE_TOOL]:
         by_cat.setdefault(e["category"], []).append(e)
     gate = [e for c in ORDER for e in by_cat.get(c, [])]
-    has_unit = any(e["command"] == "node --test" for e in gate)
     node_checks = any(e.get("dev") or e["command"] == "node --test" or e["category"] == "coverage" for e in gate)
     if node_checks:
         write_file(repo, "test/smoke.test.js", SMOKE, kept)
@@ -257,9 +269,10 @@ def build(repo, plan_file, plugin, floor, name, commit, startdir):
         if not os.path.exists(dest):
             shutil.copy(os.path.join(plugin, "templates", "ci", script), dest)
     run(["bash", os.path.join(repo, RATCHET), "init", "--percent", floor], repo)
+    # Always installed, so package-lock.json exists for the workflow's npm ci.
     dev = sorted({d for e in gate for d in e.get("dev", [])})
-    if dev:
-        p = run(["npm", "install", "--save-dev", "--no-audit", "--no-fund", *dev], repo)
+    if node_checks:
+        p = run(["npm", "install", "--no-audit", "--no-fund"] + (["--save-dev", *dev] if dev else []), repo)
         if p.returncode:
             raise BuildError("npm install failed: %s" % p.stderr.strip()[-300:])
 
@@ -298,7 +311,7 @@ def build(repo, plan_file, plugin, floor, name, commit, startdir):
     git(repo, "commit", "-q", "-m", "Install the CI harness: test runner, checks, starter workflow")
 
     # Prove every installed check from the committed tree.
-    source = sources[0] if sources else None
+    source = next((s for s in sources if s.endswith((".js", ".cjs"))), None)
     installed, lines, waivers = [], [], []
     for e in gate + scheduled:
         cmd = e["command"]
