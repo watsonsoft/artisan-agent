@@ -39,10 +39,12 @@ test_propose_on_a_number_scope_prints_no_error_and_the_same_gates() { # #732
 
 test_the_plan_step_proposes_gates_before_it_builds_and_rebuilds_after_a_gate_change() { # #732
   local skill="$PLUGIN_ROOT/skills/implement-plan/SKILL.md" propose build
-  propose=$(grep -n 'gate-plan.sh propose <draft.json>' "$skill" | head -1 | cut -d: -f1)
-  build=$(grep -n 'plan.sh build --draft' "$skill" | head -1 | cut -d: -f1)
-  [ -n "$propose" ] && [ -n "$build" ] || fail "SKILL.md names neither propose nor build"
-  [ "$propose" -le "$build" ] || fail "SKILL.md builds the plan (line $build) before it proposes gates (line $propose)"
+  # Byte offsets, not line numbers: both commands sit in one step's paragraph.
+  propose=$(grep -bo 'gate-plan.sh propose <draft.json>' "$skill" | head -1 | cut -d: -f1)
+  build=$(grep -bo 'plan.sh build --draft' "$skill" | head -1 | cut -d: -f1)
+  [ -n "$propose" ] || fail "SKILL.md doesn't name gate-plan.sh propose"
+  [ -n "$build" ] || fail "SKILL.md doesn't name plan.sh build"
+  [ "$propose" -lt "$build" ] || fail "SKILL.md builds the plan (byte $build) before it proposes gates (byte $propose)"
   assert_contains "$(cat "$skill")" "changes only the draft, so rebuild the plan after it"
 }
 
