@@ -23,6 +23,10 @@
 #       ticket (triage); then `.relays` and a `finding` event in the state file.
 #       A finding whose <from> is not a ticket number (orchestrator-w1) gets
 #       no comment on its source (#592). Marking again changes nothing.
+#       A triage finding with the same cause as one this run already filed
+#       (its "same_as" names that ticket, or both give the same "script" and
+#       "error") files nothing: it comments on that ticket as another
+#       occurrence, and its relay records the ticket in "same_as" (#615).
 #   findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]
 #       a late fact read from a worker's result notes: appends it to the
 #       ticket's findings file (source "result-notes", or S; once per title;
@@ -77,7 +81,7 @@ cmd_pending() {
 
 cmd_mark() {
   [ $# -eq 4 ] || state_usage "$0"
-  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv="" by=
+  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv="" by= same=
   local -a fargs=()
   case "$action" in relay | comment | triage) ;; *) state_usage "$0" ;; esac
   line=$(cmd_pending | jq -c --arg f "$from" --argjson s "$seq" --arg t "$target" \
@@ -98,6 +102,14 @@ cmd_mark() {
       ;;
     triage)
       if state_is_uint "$from"; then by="the worker on #$from while building"; else by="$from"; fi
+      same=$(cmd_same_cause "$from" "$seq")
+      if [ -n "$same" ]; then
+        # Same cause as a ticket this run already filed: another occurrence there (#615).
+        gh issue comment "${same##*/}" -R "$repo" --body "Seen again by $(state_is_uint "$from" && echo "the worker on #")$from at $(date -u +%Y-%m-%dT%H:%M:%SZ): $title. $why" >/dev/null \
+          || state_die 1 "could not comment on $same"
+        ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why It has the same cause as $same, filed earlier in this run; added there, nothing new filed." >/dev/null || state_die 1 "could not comment on #$from"
+        issue=$same
+      else
       if [ "$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .source // ""' "$FILE")" = spot-check ]; then
         body="Found by the verifier of #$from. It blocks no ticket.
 
@@ -128,13 +140,40 @@ Needs triage before it can join any run."
         ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from $(state_is_uint "$from" && echo "#")$from: $title" --body-file - <<<"$body" --label needs-triage) \
         || state_die 1 "could not file the finding for triage"
       ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
+      fi
       ;;
   esac
   state_with_lock "$RUN_DIR" state_apply "$RUN_DIR" "$STATE_JQ_DEFS"'
-    .relays = ((.relays // []) + [{from: $from, seq: $seq, target: $t, action: $action, issue: $issue, at: $now}])
+    .relays = ((.relays // []) + [{from: $from, seq: $seq, target: $t, action: $action, issue: $issue, at: $now}
+      + (if $same == "" then {} else {same_as: $same} end)])
     | event({event: "finding", from: $from, seq: $seq, target: $t, action: $action}; $now)' \
     --arg from "$from" --argjson seq "$seq" --arg t "$target" --arg action "$action" \
-    --arg issue "$issue" --argjson now "$(state_now)"
+    --arg issue "$issue" --arg same "$same" --argjson now "$(state_now)"
+}
+
+# The ticket this run already filed for triage for a finding with the same
+# cause as <from> <seq>, or nothing (#615). Same cause: the finding's
+# "same_as" names that ticket (its number or URL), or both findings give the
+# same "script" and the same "error" (whitespace aside).
+cmd_same_cause() {
+  jq -r --arg f "$1" --argjson s "$2" '
+    def norm: if type == "string" then gsub("\\s+"; " ") | gsub("^ | $"; "") else "" end;
+    def num: tostring | sub("^.*/"; "") | ltrimstr("#");
+    . as $st
+    | (.findings[] | select(.from == $f and .seq == $s)) as $new
+    | [ (.relays // [])[]
+        | select(.action == "triage" and (.issue // "") != "" and (.same_as // "") == "")
+        | select(.from != $f or .seq != $s)
+        | . as $r
+        | ($st.findings[] | select(.from == $r.from and .seq == $r.seq)) as $old
+        | select(
+            (($new.same_as // "") | tostring) as $sa
+            | ($sa != "" and ($sa | num) == ($r.issue | num))
+              or (($new.script | norm) != "" and ($new.error | norm) != ""
+                  and ($new.script | norm) == ($old.script | norm)
+                  and ($new.error | norm) == ($old.error | norm)))
+        | $r.issue ]
+    | first // empty' "$FILE"
 }
 
 cmd_add() {

@@ -208,3 +208,50 @@ test_a_finding_from_the_orchestrator_is_filed_once_without_a_source_comment() {
   assert_contains "$(state_get '.relays[0].issue')" "/issues/13"
   assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
 }
+
+# #615: a finding with the same cause as one already filed for triage in the
+# run (same "script" and "error", or a "same_as" naming its ticket) is added
+# to that ticket as another occurrence; a different cause still files.
+test_a_finding_with_the_same_script_and_error_comments_on_the_first_ticket() {
+  setup
+  finding 10 '{"title":"worker-suite.sh ssh to itself","why":"ssh home-wsl fails on the PC.","blocks":[],"script":"worker-suite.sh","error":"ssh: connect to host home-wsl port 22: Connection refused"}'
+  finding 11 '{"title":"Suite host unreachable","why":"Same on 11.","blocks":[],"script":"worker-suite.sh","error":"ssh: connect to host home-wsl  port 22: Connection refused "}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
+  [ ! -e "$FAKE_GH_DIR/issue-14.json" ] || fail "filed a second ticket for the same cause"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-13.md")" "Seen again by the worker on #11"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-13.md")" "Same on 11."
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-11.md")" "same cause as"
+  assert_contains "$(state_get '.relays[1].issue')" "/issues/13"
+  assert_contains "$(state_get '.relays[1].same_as')" "/issues/13"
+  assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
+  # Marking again adds nothing more.
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
+  assert_eq 1 "$(grep -c 'Seen again' "$FAKE_GH_DIR/comments-13.md")"
+}
+
+test_a_finding_naming_same_as_comments_on_that_ticket() {
+  setup
+  finding 10 '{"title":"Gate is slow","why":"x","blocks":[]}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  finding 11 '{"title":"Gate slow again","why":"y","blocks":[],"same_as":13}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
+  [ ! -e "$FAKE_GH_DIR/issue-14.json" ] || fail "filed a second ticket for a same_as finding"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-13.md")" "Gate slow again"
+}
+
+test_a_finding_with_a_different_cause_still_files_its_own_ticket() {
+  setup
+  finding 10 '{"title":"ssh to itself","why":"x","blocks":[],"script":"worker-suite.sh","error":"ssh refused"}'
+  finding 11 '{"title":"Other error","why":"y","blocks":[],"script":"worker-suite.sh","error":"git clone failed"}'
+  finding 11 '{"title":"Other script","why":"z","blocks":[],"script":"checks.sh","error":"ssh refused"}'
+  finding 11 '{"title":"same_as outside the run","why":"w","blocks":[],"same_as":"99"}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 2 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 3 "" triage
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-14.json")" "Other error"
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-15.json")" "Other script"
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-16.json")" "same_as outside the run"
+  [ ! -e "$FAKE_GH_DIR/comments-13.md" ] || fail "a different cause was added to the first ticket"
+}
