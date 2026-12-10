@@ -38,8 +38,11 @@
 #       orchestrator for the same wave (wave.sh launch --handoff, which takes
 #       the state lock over), and writes the hand-off report to
 #       $ARTISAN_RESULT_FILE. Prints "handed-off <id> <attempt> <pid>", or
-#       "none" when nothing in scope is queued, in flight or returned (write
-#       the wave report and exit as usual).
+#       "none" when nothing in scope is queued, in flight or returned, or
+#       "none held: <reason>" when nothing is in flight or returned and every
+#       queued ticket is held by the overrun gate or a review gate (#581): it
+#       launches nothing and records why (event "handoff-held"). On either
+#       "none", write the wave report and exit as usual.
 #   drain.sh chat <run-dir> --transcript FILE
 #       the Run chat's context, which never asks the Artisan to compact
 #       (Claude Code compacts it at chat_context.compact_percent, default 40,
