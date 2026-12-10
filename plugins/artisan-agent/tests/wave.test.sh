@@ -1374,24 +1374,27 @@ test_the_first_wait_relays_findings_logged_before_it() {
 }
 
 # #603: a worker's finding wakes the wait while the worker still builds; it
-# changes no ticket's status and opens no decision, and the wave carries on to
-# merge the ticket.
+# changes no ticket's status and opens no gate or decision, and the wave
+# carries on to merge the ticket.
 test_a_finding_wakes_the_wait_and_the_wave_still_merges() {
   setup_wave
-  export WORKER_FINDING=1 WORKER_SLEEP=6 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  export WORKER_FINDING=1 WORKER_SLEEP=15 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  local asked='{statuses: (.tickets | map_values(.status)),
+    decisions: [.decisions[]? | select(.status == "waiting")],
+    gates: [.review_gates, .exception_gates, .overrun_gates, .end_gate, .halted, .merge_gate, .ci_park]}'
+  local out="" before=""
   start_and_launch
-  local out="" decisions=""
+  wait_for_dispatch
+  before=$(state_get "$asked")
   out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60)
   assert_contains "$out" "finding from #1: the parser drops tabs (why: tabs vanish from the output)"
   assert_contains "$out" "orchestrator: still running (wave 1"
-  assert_eq in_flight "$(state_get '.tickets["1"].status')" "the finding paused nothing"
-  decisions=$(state_get '[.decisions // [] | .[] | select(.status == "waiting")] | length')
-  assert_eq 0 "$decisions" "the finding opened no decision"
-  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60)
+  assert_eq "$before" "$(state_get "$asked")" "the finding changed no status and opened no gate or decision"
+  assert_eq in_flight "$(state_get '.tickets["1"].status')"
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 90)
   assert_not_contains "$out" "finding from"
   assert_contains "$out" "orchestrator: completed - (wave 1, attempt 1)"
-  assert_eq merged "$(state_get '.tickets["1"].status')"
-  assert_eq "$decisions" "$(state_get '[.decisions // [] | .[] | select(.status == "waiting")] | length')"
+  assert_eq merged "$(state_get '.tickets["1"].status')" "the wave carried on and merged #1"
 }
 
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.
