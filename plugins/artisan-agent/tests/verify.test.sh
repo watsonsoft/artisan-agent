@@ -1075,3 +1075,18 @@ EOF2
   judge_verifier 1
   grep -q "Spot check disagreed" "$FAKE_GH_DIR"/issue-*.json || fail "the mismatch was not filed"
 }
+
+# #613: the verifier's brief names the ADRs that govern the ticket and has it
+# judge the work against them.
+test_v_the_verifier_brief_names_the_adrs_that_govern_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  local prompt=; prompt=$(cat "$RUN_DIR/prompts/verify-1.1.md")
+  assert_contains "$prompt" "- ADRs that govern this ticket"
+  assert_contains "$prompt" "judge the work against each"
+  assert_contains "$prompt" "  - $PROJECT/docs/adr/0007-ci-provider-seam.md: CI goes through a provider seam (its subject: merge gate + CI)"
+  case "$prompt" in *0001-unrelated*) fail "an ADR the ticket doesn't touch was named" ;; esac
+}

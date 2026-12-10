@@ -1537,3 +1537,50 @@ test_the_worker_brief_with_no_suite_host_and_a_gate_workflow_allows_the_ci_run()
   wait_for "$ORCH_EXIT" 60
   assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/1, pushing it through worker-ci.sh, so that push is allowed."
 }
+
+# #613: the worker's brief names the ADRs that govern the ticket, read from the
+# main checkout's docs/adr at dispatch, so one written after the ticket counts.
+seed_ci_adr() {
+  mkdir -p "$PROJECT/docs/adr"
+  printf '# CI goes through a provider seam\n\nbody\n' >"$PROJECT/docs/adr/0007-ci-provider-seam.md"
+  printf '# Unrelated\n\nbody\n' >"$PROJECT/docs/adr/0001-unrelated.md"
+  printf '{"0007": {"terms": [["merge gate", "CI"]], "paths": []}, "0001": {"terms": ["queue"], "paths": []}}\n' \
+    >"$PROJECT/docs/adr/subjects.json"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "ADR 0007"
+  jq '.body += "\n\nThe merge gate reads the CI run twice."' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/i.tmp" \
+    && mv "$FAKE_GH_DIR/i.tmp" "$FAKE_GH_DIR/issue-1.json"
+}
+
+test_the_worker_brief_names_the_adrs_that_govern_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  local prompt=; prompt=$(cat "$RUN_DIR/prompts/1.1.md")
+  assert_contains "$prompt" "- ADRs that govern this ticket"
+  assert_contains "$prompt" "  - $PROJECT/docs/adr/0007-ci-provider-seam.md: CI goes through a provider seam (its subject: merge gate + CI)"
+  case "$prompt" in *0001-unrelated*) fail "an ADR the ticket doesn't touch was named" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}
+
+test_the_worker_brief_names_no_adrs_when_none_govern_the_ticket() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  case "$(cat "$RUN_DIR/prompts/1.1.md")" in *"ADRs that govern"*) fail "named ADRs with none on disk" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}
+
+# The pipeline's own comments (the run's "in run" note names the Decision
+# chat) are not the ticket's subject: only a person's text is matched.
+test_the_worker_brief_ignores_the_pipelines_own_comments_on_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  printf '%s\n' "In run r1. Nothing will touch the queue while it is in the run." "" "<!-- artisan-agent:run r1 -->" \
+    >"$FAKE_GH_DIR/comments-1.md"
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  case "$(cat "$RUN_DIR/prompts/1.1.md")" in *0001-unrelated*) fail "a pipeline comment matched an ADR" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}
