@@ -53,7 +53,8 @@ standards_clone() {
 #   parse_value: a command-line string as a number, true/false, null or text.
 #   settings_list: every setting as [{key, value}], keys dotted, in file order.
 #   orchestrator_settings($defaults): from a plan's config (., null for none),
-#     orchestrator_turns and orchestrator_usd_per_turn, each key it lacks from
+#     orchestrator_turns, orchestrator_usd_per_turn and orchestrator_restarts
+#     (#707), each key it lacks from
 #     $defaults (templates/config.yml): a plan from before a setting gets its default.
 #   orchestrator_turns_for($t; $ci): a wave orchestrator's --max-turns from the
 #     effective config (.): orchestrator_turns base + per_ticket x T + per_ci_gate
@@ -133,7 +134,8 @@ CONFIG_JQ_DEFS='
   def orchestrator_settings($defaults):
     . as $c
     | {orchestrator_turns: ($defaults.orchestrator_turns + ($c.orchestrator_turns // {})),
-       orchestrator_usd_per_turn: ($c.orchestrator_usd_per_turn // $defaults.orchestrator_usd_per_turn)};
+       orchestrator_usd_per_turn: ($c.orchestrator_usd_per_turn // $defaults.orchestrator_usd_per_turn),
+       orchestrator_restarts: ($c.orchestrator_restarts // $defaults.orchestrator_restarts // 0)};
   def orchestrator_turns_for($t; $ci):
     .orchestrator_turns as $k | $k.base + $k.per_ticket * $t + $k.per_ci_gate * $t * $ci | ceil;
   def orchestrator_estimate_for($turns):
