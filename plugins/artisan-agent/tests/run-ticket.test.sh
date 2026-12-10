@@ -517,3 +517,36 @@ test_an_add_dir_target_elsewhere_still_launches() {
   wait_for_file "$EXIT_RECORD"
   assert_eq 0 "$(field "$EXIT_RECORD" exit_code)"
 }
+
+# #738: a worker's brief lists the findings this run already filed for
+# triage, so the worker can name one in "same_as" instead of investigating it
+# again; a run that filed none adds no list, and an orchestrator gets none.
+test_a_worker_brief_lists_the_findings_the_run_filed_for_triage() {
+  setup_run
+  jq '. + {findings: [
+        {from: "40", seq: 1, title: "ssh to itself", script: "worker-suite.sh", error: "ssh refused"},
+        {from: "41", seq: 1, title: "Seen again", script: "worker-suite.sh", error: "ssh refused"},
+        {from: "41", seq: 2, title: "Gate is slow"}],
+      relays: [
+        {from: "40", seq: 1, target: "", action: "triage", issue: "https://github.com/o/r/issues/90"},
+        {from: "41", seq: 1, target: "", action: "triage", issue: "https://github.com/o/r/issues/90", same_as: "https://github.com/o/r/issues/90"},
+        {from: "41", seq: 2, target: "", action: "triage", issue: "https://github.com/o/r/issues/91"}]}' \
+    "$RUN/state.json" >"$RUN/state.tmp" && mv "$RUN/state.tmp" "$RUN/state.json"
+  launch complete
+  wait_for_file "$EXIT_RECORD"
+  local brief=
+  brief=$(cat "$RUN/workers/46.1/prompt.md")
+  assert_contains "$brief" "same_as"
+  assert_contains "$brief" "- #90: ssh to itself (worker-suite.sh: ssh refused)"
+  assert_contains "$brief" "- #91: Gate is slow"
+  assert_eq 1 "$(grep -c '#90' "$RUN/workers/46.1/prompt.md")"
+}
+
+test_a_brief_has_no_findings_list_when_the_run_filed_none() {
+  setup_run
+  launch complete
+  wait_for_file "$EXIT_RECORD"
+  case "$(cat "$RUN/workers/46.1/prompt.md")" in
+    *same_as*) fail "a run with no filed findings listed some" ;;
+  esac
+}

@@ -68,6 +68,8 @@
 # A worker (not an orchestrator or verifier) is also started with
 #   --name worker-<ticket> --settings '{"crossSessionInbound":"accept"}'
 # so the orchestrator can relay a finding to it (references/findings.md).
+# Its brief's runner notes also list the findings the run has filed for
+# triage so far (findings.sh known), so it can name one in "same_as" (#738).
 # An orchestrator or verifier is started with --name NAME when given one
 # (wave.sh and verify.sh build it from the run state, #189), so the agent
 # panel tells them apart; its exit record keeps the name. A worker's name is
@@ -284,12 +286,25 @@ else
   done_what="the ticket is done and your result file is written"
 fi
 
+# A worker hears which findings this run already filed for triage, so it can
+# name one in "same_as" rather than investigate it again (#738). Listing them
+# is best effort: a state file it can't read lists none.
+known_findings=
+if [ "$role" = worker ]; then
+  known_findings=$("$(dirname "$0")/findings.sh" known "$run_dir" 2>/dev/null \
+    | jq -r '"  - #\(.issue): \(.title)" + (if .script then " (\(.script)" + (if .error then ": \(.error)" else "" end) + ")" else "" end)' 2>/dev/null) \
+    || known_findings=
+fi
+[ -z "$known_findings" ] || known_findings="
+- Findings this run already filed for triage. If yours has the same cause as one, give its number as \"same_as\" in your finding line, and don't investigate it again:
+$known_findings"
+
 prompt="$(cat "$prompt_file")
 
 ---
 Notes from the ticket runner:
 - Write your result file to $result_file (also in \$ARTISAN_RESULT_FILE).
-- Append any findings, one JSON object per line, to $findings_file (also in \$ARTISAN_FINDINGS_FILE).
+- Append any findings, one JSON object per line, to $findings_file (also in \$ARTISAN_FINDINGS_FILE).$known_findings
 - Do not leave background commands running. Anything still running when you finish is stopped.
 - Never end a turn to wait for something (a test run, a command): in a headless session, ending the turn ends the session. Run it in the foreground, to the end. Don't run the whole test suite; run the test files covering your change. The merge gate runs the full suite.
 - Only when $done_what, end your final reply with this line on its own:
