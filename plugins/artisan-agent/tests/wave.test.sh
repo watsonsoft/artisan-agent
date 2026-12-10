@@ -69,6 +69,9 @@ fi
 sleep "${WORKER_SLEEP:-0}"
 echo "${WORKER_TEXT:-hi}" >"${WORKER_FILE:-hello.txt}"
 git add -A && git commit -q --allow-empty -m "worker"
+# WORKER_CARRY names a commit the worker merges, as a worker that merged the
+# integration branch while a sibling's merge (since undone) was on it (#573).
+[ -z "${WORKER_CARRY:-}" ] || git merge -q --no-edit "$WORKER_CARRY"
 # WORKER_MERGE=1 merges the current integration branch before hand-in when it
 # moved, reruns the suite and fixes what the merge broke, as
 # /artisan-agent:implement does (#269).
@@ -651,6 +654,42 @@ test_a_worker_that_did_not_merge_a_siblings_change_goes_red_at_the_merge_gate() 
   assert_eq blocked "$(state_get '.tickets["1"].status')"
   assert_contains "$(state_get '.tickets["1"].blocked_reason')" "suite failed"
   assert_eq null "$(jq -c '.integration_merge // null' "$RUN_DIR/results/1.1.result.json")"
+}
+
+# #573: the gate merged #2, then undid it; #1's worker had merged the
+# integration branch in between, so #1's branch carries #2's merge commit.
+# The gate refuses #1 with a decision, and #2's commits stay out.
+test_a_branch_carrying_an_undone_merge_is_refused_with_a_decision() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local iwt= undone=
+  iwt=$(state_get '.integration.worktree')
+  git_quiet -C "$iwt" checkout -q -b side2
+  echo bye >"$iwt/goodbye.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -q -m "worker 2"
+  git_quiet -C "$iwt" checkout -q run/r1
+  git_quiet -C "$iwt" merge -q --no-ff -m "Merge #2 (Add goodbye) into run/r1" side2
+  undone=$(git -C "$iwt" rev-parse HEAD)
+  git_quiet -C "$iwt" reset -q --hard HEAD^1
+  export WORKER_CARRY=$undone
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+  "$SCRIPTS/verify.sh" judge "$RUN_DIR" 1 >/dev/null
+  local pre= status=0
+  pre=$(git -C "$PROJECT" rev-parse run/r1)
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || status=$?
+  assert_eq 6 "$status" "$(cat "$TEST_TMPDIR/merge.err")"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "#2"
+  assert_eq "$pre" "$(git -C "$PROJECT" rev-parse run/r1)" "nothing merged"
+  git -C "$PROJECT" merge-base --is-ancestor "$undone" run/r1 && fail "#2's undone merge came back"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].blocked_reason')" "undone merge of #2"
+  assert_eq exception "$(state_get '.decisions[-1].kind')"
+  assert_eq 1 "$(state_get '.decisions[-1].ticket')"
 }
 
 test_a_worker_that_merged_a_siblings_change_passes_the_merge_gate() {

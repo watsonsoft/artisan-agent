@@ -1777,6 +1777,31 @@ merge_queue() {
       done
 }
 
+# undone_merges worktree branch: the tickets whose merge gate commits
+# ("Merge #<n> (...) into <integration branch>") the branch carries but the
+# integration branch no longer does, one "#<n>" each, comma-separated. Only the
+# gate makes those commits, on the integration branch, so one missing from it
+# was undone (a red or abandoned gate), and a branch carrying it took it from
+# the integration branch while it was there (#573).
+undone_merges() {
+  local ib=
+  ib=$(integration_branch)
+  git -C "$1" log --merges --format=%s "HEAD..$2" 2>/dev/null \
+    | awk -v s=" into $ib" 'substr($0, length($0) - length(s) + 1) == s && $0 ~ /^Merge #[0-9]+ \(/ {
+        n = substr($0, 8); sub(/ .*/, "", n); if (!(n in seen)) { seen[n] = 1; out = out (out == "" ? "" : ", ") "#" n } }
+      END { print out }'
+}
+
+# refuse_undone ticket worktree branch: 0 when the branch carries no undone
+# merge. Otherwise the ticket is blocked, with an exception decision, and 1.
+refuse_undone() {
+  local undone=
+  undone=$(undone_merges "$2" "$3")
+  [ -n "$undone" ] || return 0
+  block "$1" "its branch carries the undone merge of $undone (it merged the integration branch while that merge was on it); merging it would bring that work back. Rebuild the branch without it"
+  return 1
+}
+
 # merge_one ticket wait: a merge batch of one, the merge as it always was.
 merge_one() {
   local t="$1" wait="$2"
@@ -1828,6 +1853,8 @@ merge_one() {
       return 0
     fi
   fi
+  refuse_undone "$t" "$wt" "$branch" \
+    || state_die 6 "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')"
   if ! git -C "$wt" merge --no-ff --no-edit -m "Merge #$t ($title) into $ib" "$branch" >/dev/null 2>&1; then
     local paths= pjson=
     pjson=$(unmerged_json "$wt")
@@ -2176,6 +2203,14 @@ batch_start() {
   done
   abandon_pending_resolution "$wt"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
+  # A ticket whose branch carries an undone merge is left out, blocked (#573).
+  for t in $(jq -r '.[]' <<<"$list"); do
+    refuse_undone "$t" "$wt" "$(get --arg t "$t" '.tickets[$t].branch')" && continue
+    echo "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')" >&2
+    list=$(jq -c --arg t "$t" 'map(select(. != $t))' <<<"$list")
+    attempts=$(jq -c --arg t "$t" 'del(.[$t])' <<<"$attempts")
+  done
+  [ "$list" != '[]' ] || state_die 6 "wave.sh: nothing merged: every ticket named carries an undone merge"
   pre=$(git -C "$wt" rev-parse HEAD)
   id=$(( $(get '[.events[] | select(.event == "merge-batch")] | length') + 1 ))
   # Recorded before anything is merged, to be built (rebuild) by batch_run:
