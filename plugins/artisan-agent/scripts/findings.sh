@@ -21,7 +21,8 @@
 #       does the tracker half and records it, once: a comment on both tickets
 #       (relay, comment) or a needs-triage ticket plus a comment on the finding's
 #       ticket (triage); then `.relays` and a `finding` event in the state file.
-#       Marking again changes nothing.
+#       A finding whose <from> is not a ticket number (orchestrator-w1) gets
+#       no comment on its source (#592). Marking again changes nothing.
 #   findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]
 #       a late fact read from a worker's result notes: appends it to the
 #       ticket's findings file (source "result-notes", or S; once per title;
@@ -76,7 +77,7 @@ cmd_pending() {
 
 cmd_mark() {
   [ $# -eq 4 ] || state_usage "$0"
-  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv=""
+  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv="" by=
   local -a fargs=()
   case "$action" in relay | comment | triage) ;; *) state_usage "$0" ;; esac
   line=$(cmd_pending | jq -c --arg f "$from" --argjson s "$seq" --arg t "$target" \
@@ -85,16 +86,18 @@ cmd_mark() {
   repo=$(jq -r '.repo' "$FILE")
   title=$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .title // "untitled"' "$FILE")
   why=$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .why // ""' "$FILE")
+  # Only a ticket source takes a comment or lends its board fields (#592).
   case "$action" in
     relay)
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Relayed to the worker on #$target." >/dev/null || state_die 1 "could not comment on #$from"
+      ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Relayed to the worker on #$target." >/dev/null || state_die 1 "could not comment on #$from"
       gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why Relayed to this ticket's worker." >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     comment)
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Logged on #$target." >/dev/null || state_die 1 "could not comment on #$from"
+      ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Logged on #$target." >/dev/null || state_die 1 "could not comment on #$from"
       gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     triage)
+      if state_is_uint "$from"; then by="the worker on #$from while building"; else by="$from"; fi
       if [ "$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .source // ""' "$FILE")" = spot-check ]; then
         body="Found by the verifier of #$from. It blocks no ticket.
 
@@ -102,13 +105,13 @@ $why
 
 Needs triage before it can join any run."
       elif [ -z "$target" ]; then
-        body="Found by the worker on #$from while building. It blocks no ticket, so it was not relayed.
+        body="Found by $by. It blocks no ticket, so it was not relayed.
 
 $why
 
 Needs triage before it can join any run."
       else
-        body="Found by the worker on #$from while building, and about #$target, which has already finished, so it was not relayed.
+        body="Found by $by, and about #$target, which has already finished, so it was not relayed.
 
 $why
 
@@ -120,10 +123,11 @@ Needs triage before it can join any run."
         [ -z "$kv" ] || fargs+=(--field "$kv")
       done < <(jq -r --arg f "$from" --argjson s "$seq" \
         '.findings[] | select(.from == $f and .seq == $s) | (.fields // {}) | objects | to_entries[] | select(.value | type == "string" and . != "") | "\(.key)=\(.value)"' "$FILE")
-      issue=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind finding --from "$from" --run-dir "$RUN_DIR" \
-        ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from #$from: $title" --body-file - <<<"$body" --label needs-triage) \
+      ! state_is_uint "$from" || fargs+=(--from "$from")
+      issue=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind finding --run-dir "$RUN_DIR" \
+        ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from $(state_is_uint "$from" && echo "#")$from: $title" --body-file - <<<"$body" --label needs-triage) \
         || state_die 1 "could not file the finding for triage"
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
+      ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
       ;;
   esac
   state_with_lock "$RUN_DIR" state_apply "$RUN_DIR" "$STATE_JQ_DEFS"'
