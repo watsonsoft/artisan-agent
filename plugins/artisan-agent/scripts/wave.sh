@@ -137,9 +137,9 @@
 #       the merge gate is a queue (#703): with merge batching on, the gate
 #       free and the run not parked, the tickets named are joined by every
 #       other verified ticket waiting (returned, passing verdict at its branch
-#       tip, not urgent, no resolve on record, not left out at this attempt),
-#       in ticket order; a first-named ticket left out for a conflict merges
-#       alone. Each merge-gate event names its tickets.
+#       tip, not urgent, no resolve or ci_retry on record, not left out at
+#       this attempt), in ticket order; a first-named ticket that is any of
+#       those merges alone. Each merge-gate event names its tickets.
 #       several tickets, ready together, are a merge batch (#167; merge_batch
 #       in host.json, merge-gate.sh batch, default on): each is checked as
 #       below, they are merged --no-ff in order and the tip is gated once.
@@ -1662,10 +1662,12 @@ cmd_merge() {
   batching=$("$SCRIPT_DIR/merge-gate.sh" batch) || batching=
   # The merge gate is a queue (#703): with batching on and the gate free, it
   # takes every other verified ticket waiting beside the ones named, unless the
-  # first one named was left out of a merge batch for a conflict: that one
-  # merges alone. A gate in progress or a park is the named ticket's to settle.
-  if [ "$batching" = on ] && [ "$(get '.merge_gate == null and .ci_park == null and .base_park == null')" = true ] \
-      && ! left_out_now "${named[0]}"; then
+  # first one named merges alone: left out of a merge batch for a conflict, a
+  # gate to retry (ci_retry), a conflict resolution on record, or urgent. A
+  # gate in progress or a park is the named ticket's to settle.
+  if [ "$batching" = on ] && ! left_out_now "${named[0]}" \
+      && [ "$(get --arg t "${named[0]}" '.merge_gate == null and .ci_park == null and .base_park == null
+            and (.tickets[$t] | .ci_retry == null and .resolve == null and (.urgent // false | not))')" = true ]; then
     local queued=
     queued=$(merge_queue "${named[@]}")
     if [ -n "$queued" ]; then
@@ -1694,13 +1696,14 @@ left_out_now() {
 # merge_queue ticket...: every other ticket waiting at the merge gate, one id
 # per line in ticket order: returned, with a passing verdict for its current
 # attempt at its branch tip, not urgent (its own end gate), with no conflict
-# resolution on record (resolve: its one try is the conflict path's) and not
-# left out of a merge batch for a conflict at this attempt.
+# resolution on record (resolve: its one try is the conflict path's), no gate
+# to retry (ci_retry: its own merge retries it) and not left out of a merge
+# batch for a conflict at this attempt.
 merge_queue() {
   local t= branch= commit=
   get -r --argjson l "$(jq -nc '$ARGS.positional' --args "$@")" '.tickets | to_entries[]
       | select(.key as $k | $l | index($k) | not) | .value as $v
-      | select($v.status == "returned" and ($v.urgent // false | not) and $v.resolve == null
+      | select($v.status == "returned" and ($v.urgent // false | not) and $v.resolve == null and $v.ci_retry == null
           and $v.evidence != null and $v.evidence.verdict == "pass" and $v.evidence.attempt == $v.attempts
           and ($v.left_out == null or $v.left_out.attempt != $v.attempts))
       | "\(.key) \($v.branch) \($v.evidence.commit)"' | sort -n \
