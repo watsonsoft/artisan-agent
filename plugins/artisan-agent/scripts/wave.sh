@@ -124,7 +124,7 @@
 #       ignore one as a blocker; refuse unless the ticket is in scope (4), queued, every blocker is
 #       merged into the integration branch or closed (5), a slot is free
 #       under Max Agents (9) and its expected files overlap no ticket in
-#       flight or in this wave (10, wave-width.sh check), and budget.sh
+#       flight or returned (10, wave-width.sh check), and budget.sh
 #       guard passes (12 halted, 17 the overrun gate, 18 parked on plan
 #       usage); then branch a
 #       worktree from the integration tip and launch the worker with
@@ -267,6 +267,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
 # shellcheck source=lib/criteria-lib.sh
 . "$SCRIPT_DIR/lib/criteria-lib.sh"   # criteria_read/criteria_write: criteria where they live (#215)
+# shellcheck source=lib/paths-lib.sh
+. "$SCRIPT_DIR/lib/paths-lib.sh"   # paths_overlap: the retry brief's merged-since line (#708)
 # shellcheck source=lib/remote-suite-lib.sh
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
 state_require_jq
@@ -1322,10 +1324,10 @@ cmd_dispatch() {
   # comes as its lines, as `get` would print them, with an "x" after them so
   # no trailing newline of theirs is cut.
   local plugin_version= n_answers= answers= n_notes= notes= n_changes= changes= n_steering= steering=
-  local n_failures= attempts_allowed= last_failure= n_provisional= provisional=
+  local n_failures= attempts_allowed= last_failure= n_provisional= provisional= n_merged_since= merged_since=
   fields repo title path expected estimate minutes model turns deadline plugin_version \
     n_answers answers n_notes notes n_changes changes n_steering steering \
-    n_failures attempts_allowed last_failure n_provisional provisional -- '
+    n_failures attempts_allowed last_failure n_provisional provisional n_merged_since merged_since -- "$PATHS_JQ"'
     def lines(f): ([f | . + "\n"] | add // "") + "x";
     .plan.tickets[$t] as $p | .tickets[$t] as $k
     | [.repo, ($p.title // "untitled"), ($p.ticket_path // ""),
@@ -1346,7 +1348,20 @@ cmd_dispatch() {
        # The risk gates reviewed after the fact that this ticket is built on (#705).
        ([(.review_gates // [])[] | select(.after_the_fact and .status == "folded" and ((.built_on // []) | index($t)))] as $on
         | ([$on[].cards[]?] | length), lines($on[] | .id as $g | .cards[]?
-            | "  - #\(.ticket), risk gate \($g): \(.question // "-") → \(.choice // "-")"))]' --arg t "$t"
+            | "  - #\(.ticket), risk gate \($g): \(.question // "-") → \(.choice // "-")"))]
+       # Tickets whose expected files overlap this one that merged since its
+       # last attempt was dispatched (#708): they held nothing while it was
+       # not in flight, so its branch may not have them yet.
+       + (. as $s | (.plan.tickets[$t].expected_files // null) as $mine
+          | (last(.events[]? | select(.event == "dispatch" and .ticket == $t) | .seq) // null) as $since
+          | [if $since == null then empty else .events[]
+             | select(.event == "merge" and .ticket != $t and .seq > $since) | .ticket end]
+          | unique
+          | [.[] as $o | paths_overlap($mine; $s.plan.tickets[$o].expected_files // null) as $hit
+             | select($hit != null)
+             | "  - #\($o) (" + (if $hit == "unknown" then "one of you declares no expected_files"
+                                 else "both expect \($hit)" end) + ")"]
+          | [length, lines(.[])])' --arg t "$t"
   estimate=$(clamp_estimate "$estimate")
   if [ -n "$path" ]; then ref="$path (ticket $t)"; else ref="#$t on $repo"; fi
 
@@ -1414,6 +1429,10 @@ EOF
   fi
   if [ "$auto_retry" = true ]; then
     printf -- '- This is the automatic retry (#464): the last attempt ended without a completion line. A WIP commit holds its work, if it left any uncommitted; build on it and finish the ticket.\n' >>"$prompt"
+  fi
+  if [ "$n_merged_since" -gt 0 ]; then
+    printf -- '- These tickets whose expected files overlap yours have merged into the integration branch since your last attempt. Your branch may not have them yet: merge the integration branch before you build on the files you share:\n' >>"$prompt"
+    printf '%s' "${merged_since%x}" >>"$prompt"
   fi
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
