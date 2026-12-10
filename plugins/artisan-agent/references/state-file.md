@@ -24,6 +24,7 @@ The state file is the record of a run's plan, progress and evidence that lets an
       workers/orchestrator-w<w>.<n>/transcript.path  the orchestrator's transcript (its SessionStart hook), for drain.sh check
       workers/orchestrator-w<w>.<n>/handoff.json     the hand-off marker its PreCompact hook left
       .digest-seen                 the last event seq the chat was shown in the run digest (run-digest.sh)
+      findings.seen                how many entries of `findings` a `wave.sh wait` has already printed, so each wakes the chat once (#603)
       waiter.pid                   "<pid> <orchestrator-id> <attempt>" while a `wave.sh wait` waits on that orchestrator; status and the digest check the pid is alive (#237)
       status.json                  the run status file: one line for a display, rewritten with the state file (#192, "The run status file" below); nothing in the plugin reads it
 ```
@@ -78,7 +79,7 @@ Top level:
 | `plan` | top-level | the approved plan, as approved (below) |
 | `tickets` | top-level | per-ticket progress, keyed by ticket number as a string (below) |
 | `integration` | top-level | `branch`: the run's integration branch; `merges`: `[{ticket, commit}]` in merge order; `worktree` and `base`, once `wave.sh start` has made the integration worktree |
-| `findings` | top-level | the findings log: each line of each findings file, as `{from, seq, ...the worker's object}` (`{from, seq, raw}` if the line is not a JSON object) |
+| `findings` | top-level | the findings log: each line of each findings file, as `{from, seq, ...the worker's object}` (`{from, seq, raw}` if the line is not a JSON object), plus `wave`, the wave the sweep logged it in (absent before #603 or before the first launch); `findings.sh table` lists them per wave for the wave digest and the end gate packet |
 | `relays` | top-level | each finding handled: `{from, seq, target, action: relay\|comment\|triage, issue, at}`, plus `same_as` (the ticket it was added to) when a triage finding had the same cause as one already filed, written by `findings.sh mark` (`references/findings.md`) |
 | `lessons` | top-level | lessons noted during the run for the retro: `{kind: "slicing", ticket, note, at}`, written by the sweep when a worker stops for a design question; `{kind: "guardrail", gate, card, ticket, choice, guardrail_level, reach, area, by, at}`, when the Artisan makes a card a guardrail at a gate |
 | `findings_read` | top-level | per ticket, how many complete lines of its findings file are already logged |
@@ -215,6 +216,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `chat_session` | `null`: the chat's session is not known |
 | `orchestrators[].chat_pid` | absent: the run status file names no chat during that wave |
 | `findings_read` | `{}`; no finding line is read yet |
+| `findings[].wave` | absent: the finding is listed in the run's table but in no wave's |
 | `relays` | `[]` |
 | `tickets.<n>.auto_retry` | absent: the ticket has had no automatic retry (#464) |
 | `pushed` | `{}`: no ticket branch pushed, nothing to delete |

@@ -103,7 +103,7 @@ The approved scope is the run's scope, exactly: `state.sh dispatch` and `run-tic
 
 On every wake, also run `${CLAUDE_PLUGIN_ROOT}/scripts/tidy.sh --pending`.
 
-Then start `ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh wait <run folder>` as a **background** Bash task (`run_in_background`), so the orchestrator's exit wakes you: it returns as soon as the orchestrator has ended, however it ended (exit 3 after about 110 minutes with it still running: start it again). While it waits it keeps its pid in the run folder's `waiter.pid`, so `wave.sh status` and the run digest can tell when nothing is waiting on a running orchestrator. The orchestrator itself stays detached; only this wait is a background task. Tell the Artisan in two or three lines what is running and that you'll report when the wave ends, and **end your turn**. Don't poll, sleep or start a monitor beside that wait: the wave runs without you, and a chat that waits spends its context on nothing.
+Then start `ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh wait <run folder>` as a **background** Bash task (`run_in_background`), so the orchestrator's exit wakes you: it returns as soon as the orchestrator has ended, however it ended (exit 3 after about 110 minutes with it still running: start it again). It also returns, the orchestrator still running, at a red merge gate and once a finding or question has been logged (batched, each once; `references/findings.md`, "Reaching the Artisan mid-wave"). While it waits it keeps its pid in the run folder's `waiter.pid`, so `wave.sh status` and the run digest can tell when nothing is waiting on a running orchestrator. The orchestrator itself stays detached; only this wait is a background task. Tell the Artisan in two or three lines what is running and that you'll report when the wave ends, and **end your turn**. Don't poll, sleep or start a monitor beside that wait: the wave runs without you, and a chat that waits spends its context on nothing.
 
 ### 6. When you're woken: check, report, carry on
 
@@ -113,11 +113,13 @@ You learn what happened from files alone. Whenever you are woken (the Artisan wr
 ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh status <run folder>
 ```
 
+**Findings first.** When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line before anything else, whatever `next:` says: who found it, its title and why, a question naming its ticket for the Decision chat. Ask the Artisan nothing about it: relaying pauses nothing, and the wave carries on.
+
 The first line is the orchestrator's state from its exit record (`running`, `completed`, or `failed`/`not-completed` with a reason), the second is what to do next, then a ticket table. Once the orchestrator has ended, `status` takes the lock back for you and runs the reconciler (git, the sweep, the tracker) before printing. Notices are a convenience that may wake you sooner; nothing depends on them, and messaging can be off entirely.
 
 | `next:` | Do |
 |---|---|
-| `wait` | The wave is still running. Say so in one line, with the table if asked, and end your turn. |
+| `wait` | The wave is still running. Say so in one line, with the table if asked, start the wait again as in step 5 when it returned for a finding or a gate, and end your turn. |
 | `wait (no waiter running: …)` | The wave is still running and no `wave.sh wait` waits on it, so its end would wake no one (after a compaction, a resume or a plugin update mid-run). Start the wait as in step 5, as a background task, say so in one line, and end your turn. |
 | `launch` | Show the wave digest (below), then launch the next wave (step 5) without asking: the Artisan approved the plan. An `orchestrator-restart:` line under `next:` means the orchestrator exited without finishing its wave and is restarted automatically (below): say so in one line and launch the same way, with no decision and no notification. |
 | `halted` | A whole wave failed and the run stopped (`references/parallel-waves.md`). Report it with the decisions waiting, each with your recommendation, and wait for the Artisan; `wave.sh launch --resume` only on their say-so. Then end your turn with the `Waiting on you:` line (`${CLAUDE_PLUGIN_ROOT}/references/two-chats.md`, "Waiting on you"). |
@@ -135,7 +137,7 @@ The first line is the orchestrator's state from its exit record (`running`, `com
 | #12 (retry failed uploads) | 1 | claude-sonnet-5-5 | merged as `a1b2c3d`, closed |
 | #13 (billing tab) | 1 | claude-opus-5-5 | blocked: the suite failed after merging |
 
-Under it, one line each for: cost so far against the budget (`.costs`, `.plan.budget_usd`), findings logged, review remarks not acted on, and what runs next.
+Under it, one line each for: cost so far against the budget (`.costs`, `.plan.budget_usd`), review remarks not acted on, and what runs next. Then the wave's findings and questions, as printed: `${CLAUDE_PLUGIN_ROOT}/scripts/findings.sh table <run folder> --wave <n>` (each with who found it and what became of it; one line when there were none). Never write "findings: none" without running it.
 
 **Budget and plan usage.** An `overrun` decision (the overrun gate, defer only) or a `parked …` line on plan usage: follow `${CLAUDE_PLUGIN_ROOT}/references/cost-and-usage.md` (`scripts/budget.sh`).
 

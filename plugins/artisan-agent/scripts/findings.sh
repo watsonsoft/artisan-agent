@@ -32,6 +32,12 @@
 #       {issue (its number), url, title, from, script?, error?}. A finding added
 #       to an earlier ticket as another occurrence is not listed again. The
 #       worker brief lists these so a worker can name one in "same_as" (#738).
+#   findings.sh table <run-dir> [--wave N]
+#       a markdown table of the findings and questions logged in wave N (the
+#       wave digest) or in the whole run (the end gate packet), in the order
+#       logged: who found it, finding or question, its title and what became
+#       of it (relayed, commented, filed for triage, filed as a question
+#       ticket, or not handled yet). One line saying so when there are none (#603).
 #   findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]
 #       a late fact read from a worker's result notes: appends it to the
 #       ticket's findings file (source "result-notes", or S; once per title;
@@ -196,6 +202,33 @@ cmd_known() {
       + (if ($f.error // "") != "" then {error: $f.error} else {} end)' "$FILE"
 }
 
+cmd_table() {
+  local wave="" scope="this run"
+  if [ $# -gt 0 ]; then
+    [ $# -eq 2 ] && [ "$1" = --wave ] && state_is_uint "$2" || state_usage "$0"
+    wave=$2 scope="wave $2"
+  fi
+  jq -r --arg w "$wave" --arg scope "$scope" '
+    def num: tostring | sub("^.*/"; "") | ltrimstr("#") | "#" + .;
+    def cell: tostring | gsub("\\|"; "/") | gsub("\n"; " ");
+    . as $st
+    | [.findings[]? | select(.from != null) | select($w == "" or ((.wave // "") | tostring) == $w)] as $fs
+    | if ($fs | length) == 0 then "No findings or questions were logged in \($scope)."
+      else
+        "| From | Kind | Title | What became of it |",
+        "|---|---|---|---|",
+        ($fs[] | . as $f
+          | [($st.relays // [])[] | select(.from == $f.from and .seq == $f.seq)] as $rs
+          | (if $f.kind == "question" then "filed as \($f.ticket | num) for the Decision chat"
+             elif ($rs | length) == 0 then "not handled yet"
+             else [$rs[] | if .action == "relay" then "relayed to the worker on #\(.target)"
+                    elif .action == "comment" then "commented on #\(.target)"
+                    elif (.same_as // "") != "" then "added to \(.same_as | num), filed earlier"
+                    else "filed for triage as \(.issue | num)" end] | unique | join("; ") end) as $fate
+          | "| \($f.from | tostring | if test("^[0-9]+$") then "#" + . else . end) | \(if $f.kind == "question" then "question" else "finding" end) | \(($f.title // $f.raw // "untitled") | cell) | \($fate | cell) |")
+      end' "$FILE"
+}
+
 cmd_add() {
   [ $# -ge 3 ] || state_usage "$0"
   local from=$1 title=$2 why=$3 f=
@@ -215,6 +248,7 @@ cmd_add() {
 case "$cmd" in
   pending) cmd_pending ;;
   known) cmd_known ;;
+  table) cmd_table "$@" ;;
   mark) cmd_mark "$@" ;;
   add) cmd_add "$@" ;;
   *) state_usage "$0" ;;
