@@ -1,6 +1,6 @@
 {
   "name": "artisan-agent",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "The Artisan Agent pipeline: agents do most of the delivery, the Artisan sets the guardrails and supplies the taste. Layers on mattpocock-skills.",
   "author": {
     "name": "arathianevasion"
