@@ -201,7 +201,6 @@ test_a_finding_from_the_orchestrator_is_filed_once_without_a_source_comment() {
   "$SCRIPTS/findings.sh" mark "$RUN_DIR" orchestrator-w1 1 "" triage || rc=$?
   assert_eq 0 "$rc"
   assert_contains "$(cat "$FAKE_GH_DIR/issue-13.json")" needs-triage
-  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-13.json")" "Merge gate is slow"
   assert_eq "Finding from orchestrator-w1: Merge gate is slow" "$(jq -r .title "$FAKE_GH_DIR/issue-13.json")"
   [ ! -e "$FAKE_GH_DIR/issue-14.json" ] || fail "filed more than one ticket"
   [ ! -e "$FAKE_GH_DIR/comments-orchestrator-w1.md" ] || fail "commented on a source that is not a ticket"
