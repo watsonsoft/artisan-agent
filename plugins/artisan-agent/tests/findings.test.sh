@@ -286,3 +286,25 @@ test_same_as_matches_with_stray_spaces_but_not_a_ticket_in_another_repo() {
   [ ! -e "$FAKE_GH_DIR/issue-15.json" ] || fail "a padded same_as filed a new ticket"
   assert_contains "$(cat "$FAKE_GH_DIR/comments-13.md")" "Padded 13"
 }
+
+# #738: `known` lists the findings this run filed for triage, one line per
+# ticket filed (not per occurrence), so a worker brief can name them and a
+# worker can give "same_as".
+test_known_lists_each_ticket_the_run_filed_for_triage_once() {
+  setup
+  assert_eq "" "$("$SCRIPTS/findings.sh" known "$RUN_DIR")"
+  finding 10 '{"title":"ssh to itself","why":"x","blocks":[],"script":"worker-suite.sh","error":"ssh refused"}'
+  finding 11 '{"title":"Seen again","why":"y","blocks":[],"script":"worker-suite.sh","error":"ssh refused"}'
+  finding 11 '{"title":"Gate is slow","why":"z","blocks":[]}'
+  finding 10 '{"title":"Not yet filed","why":"w","blocks":[]}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 2 "" triage
+  local out=
+  out=$("$SCRIPTS/findings.sh" known "$RUN_DIR")
+  assert_eq 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  assert_eq "13|ssh to itself|worker-suite.sh|ssh refused|10" \
+    "$(printf '%s\n' "$out" | head -1 | jq -r '[.issue, .title, .script, .error, .from] | join("|")')"
+  assert_eq "14|Gate is slow|null|null" \
+    "$(printf '%s\n' "$out" | tail -1 | jq -r '[.issue, .title, (.script | tostring), (.error | tostring)] | join("|")')"
+}

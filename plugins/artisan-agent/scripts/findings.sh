@@ -27,6 +27,11 @@
 #       (its "same_as" names that ticket, or both give the same "script" and
 #       "error") files nothing: it comments on that ticket as another
 #       occurrence, and its relay records the ticket in "same_as" (#615).
+#   findings.sh known <run-dir>
+#       one JSON line per ticket this run filed for triage, in filing order:
+#       {issue (its number), url, title, from, script?, error?}. A finding added
+#       to an earlier ticket as another occurrence is not listed again. The
+#       worker brief lists these so a worker can name one in "same_as" (#738).
 #   findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]
 #       a late fact read from a worker's result notes: appends it to the
 #       ticket's findings file (source "result-notes", or S; once per title;
@@ -179,6 +184,18 @@ cmd_same_cause() {
     | first // empty' "$FILE"
 }
 
+cmd_known() {
+  jq -c '
+    . as $st
+    | (.relays // [])[]
+    | select(.action == "triage" and (.issue // "") != "" and (.same_as // "") == "")
+    | . as $r
+    | ($st.findings[] | select(.from == $r.from and .seq == $r.seq)) as $f
+    | {issue: ($r.issue | tostring | sub("^.*/"; "")), url: $r.issue, title: ($f.title // "untitled"), from: $r.from}
+      + (if ($f.script // "") != "" then {script: $f.script} else {} end)
+      + (if ($f.error // "") != "" then {error: $f.error} else {} end)' "$FILE"
+}
+
 cmd_add() {
   [ $# -ge 3 ] || state_usage "$0"
   local from=$1 title=$2 why=$3 f=
@@ -197,6 +214,7 @@ cmd_add() {
 
 case "$cmd" in
   pending) cmd_pending ;;
+  known) cmd_known ;;
   mark) cmd_mark "$@" ;;
   add) cmd_add "$@" ;;
   *) state_usage "$0" ;;
