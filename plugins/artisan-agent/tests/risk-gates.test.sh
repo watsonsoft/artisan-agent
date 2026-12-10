@@ -270,8 +270,9 @@ test_a_planned_risk_gate_with_no_unmerged_dependent_folds_into_its_slice_gate() 
   assert_eq "" "$("$G" sync "$RUN_DIR")"
 }
 
-test_a_risk_gate_with_an_unmerged_dependent_opens_and_holds_as_before() {
+test_a_blocking_risk_gate_with_an_unmerged_dependent_opens_and_holds_as_before() {
   setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.blocking_risk_gates = true'   # #705: else reviewed after the fact
   merged_with_cards 1 none
   local out=
   out=$("$G" sync "$RUN_DIR")
@@ -307,6 +308,7 @@ test_a_smell_only_reworks_risk_gate_folds_though_a_dependent_waits() {
 
 test_a_rework_with_a_new_seam_card_opens_its_own_risk_gate() {
   setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.blocking_risk_gates = true'   # #705: else reviewed after the fact
   rework_with_job 1 3 3
   local out=
   out=$("$G" sync "$RUN_DIR")
@@ -317,6 +319,7 @@ test_a_rework_with_a_new_seam_card_opens_its_own_risk_gate() {
 
 test_a_risk_gate_on_a_ticket_that_is_no_rework_opens_though_its_cards_are_job_13() {
   setup_risk '[{"kind": "slice", "tickets": ["1", "2"]}, {"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.blocking_risk_gates = true'   # #705: else reviewed after the fact
   rework_with_job 1 13 none
   "$SCRIPTS/state.sh" update "$RUN_DIR" 'del(.plan.tickets["1"].rework_of)'
   assert_not_contains "$("$G" sync "$RUN_DIR")" "folded"
@@ -382,4 +385,52 @@ test_guardrail_health_counts_a_folded_area_risk_gate_approved_unchanged_with_its
   local out=
   out=$(cd "$PROJECT" && "$PLUGIN_ROOT/scripts/guardrail-health.sh" health --runs "$RUN_DIR")
   assert_eq '["slice-1","risk-2"]' "$(jq -c '[.guardrails[] | select(.id == "billing-risk") | .loosen.evidence[] | select(.kind == "gate approved unchanged") | .gate]' <<<"$out")"
+}
+
+# ------------------------------------- risk gates after the fact (#705)
+# A risk gate with a ticket waiting on it no longer holds that ticket: it
+# folds into the end gate, recorded after the fact with the tickets built on
+# it, unless the run's config sets blocking_risk_gates.
+
+test_a_risk_gate_with_a_dependent_is_reviewed_after_the_fact_at_the_end_gate() {
+  setup_risk '[{"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  merged_with_cards 1 none
+  local out=
+  out=$("$G" sync "$RUN_DIR")
+  assert_contains "$out" "risk-1 reviewed after the fact at the end gate"
+  assert_eq "folded end true" "$(state_get '.review_gates[] | select(.id == "risk-1") | "\(.status) \(.folded_into) \(.after_the_fact)"')"
+  assert_eq '["2"]' "$(state_get '.review_gates[] | select(.id == "risk-1") | .built_on' | jq -c .)"
+  assert_eq "[1]" "$(jq -c . "$FAKE_GH_DIR/blocked_by-2.json")" "no gate blocks #2"
+  assert_eq 0 "$(review_gate_issues)"
+  assert_eq free "$("$G" holds "$RUN_DIR" 1)"
+  assert_eq '{"after_the_fact":true,"built_on":["2"]}' \
+    "$(state_get '.events[] | select(.event == "gate-folded" and .gate == "risk-1") | {after_the_fact, built_on}' | jq -c .)"
+}
+
+test_blocking_risk_gates_in_the_config_makes_a_risk_gate_hold_its_dependents() {
+  setup_risk '[{"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.blocking_risk_gates = true'
+  merged_with_cards 1 none
+  local out= num=
+  out=$("$G" sync "$RUN_DIR")
+  num=$(printf '%s\n' "$out" | sed -n 's/^opened #\([0-9]*\) risk-1$/\1/p')
+  [ -n "$num" ] || fail "sync opened no risk gate: $out"
+  assert_eq "[1,$num]" "$(jq -c . "$FAKE_GH_DIR/blocked_by-2.json")"
+}
+
+test_changing_an_after_the_fact_card_at_the_end_gate_opens_a_rework_naming_the_tickets_built_on_it() {
+  setup_risk '[{"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  merged_with_cards 1 none
+  "$G" sync "$RUN_DIR" >/dev/null
+  local packet= rw= body=
+  packet=$("$PLUGIN_ROOT/scripts/end-gate.sh" packet "$RUN_DIR" 2>&1)
+  assert_contains "$packet" "## Risk gates reviewed after the fact"
+  assert_contains "$packet" "- **Built on it:** #2 (Ticket 2)"
+  assert_contains "$packet" "| 1 | #1 | Where does the export seam go? → to_csv() | firm |"
+  jq -n '{number: 50, title: "End gate", state: "open", labels: [{name: "review-gate"}], body: "x"}' >"$FAKE_GH_DIR/issue-50.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.end_gate = {status: "open", issue: 50}'
+  rw=$("$G" change "$RUN_DIR" end 1 "the controller")
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")
+  assert_contains "$body" "## Built on the old choice"
+  assert_contains "$body" "- #2 (Ticket 2)"
 }

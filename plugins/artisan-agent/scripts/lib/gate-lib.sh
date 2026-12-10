@@ -17,11 +17,13 @@
 #   GATE_FOLD_JQ: the fold rule (#241), one jq def gate-plan.sh render and
 #     gate.sh open (sync, drain.sh gate) both use. fold_into($g; $gates;
 #     $waiting; $past) is where risk gate $g folds, or null when it opens on
-#     its own: null for a gate kept as its own (`own`, gate-plan.sh keep) or
-#     with a ticket still waiting on its ticket ($waiting: the unmerged
-#     dependents in scope), unless `smell_rework` is true on $g (#468: the
-#     ticket is a smell-only rework, which folds with dependents waiting);
-#     else the first slice gate in $gates covering its
+#     its own: null for a gate kept as its own (`own`, gate-plan.sh keep).
+#     A gate with a ticket still waiting on its ticket ($waiting: the
+#     unmerged dependents in scope) is reviewed after the fact (#705): "end"
+#     when $gates has an end gate not in $past, else null; null too when
+#     `blocking` is true on $g (the run's blocking_risk_gates). A smell-only
+#     rework (`smell_rework` true on $g, #468) folds as if none waited.
+#     Otherwise the first slice gate in $gates covering its
 #     ticket that is not in $past (the gates already opened or answered),
 #     else "end" when $gates has an end gate not in $past, else null.
 #     $gates: [{id, kind, tickets}], as the plan numbers them.
@@ -44,8 +46,11 @@ GATE_CLOSED_MARK='artisan-agent:gate-closed-by-hand'
 
 GATE_FOLD_JQ='
   def fold_into($g; $gates; $waiting; $past):
-    if ($g.kind // "") != "risk" or ($g.own // false)
-       or (($waiting | length) > 0 and (($g.smell_rework // false) | not)) then null
+    if ($g.kind // "") != "risk" or ($g.own // false) then null
+    elif ($waiting | length) > 0 and (($g.smell_rework // false) | not) then
+      if ($g.blocking // false) then null
+      elif any($gates[]; .kind == "end") and ($past | index("end")) == null then "end"
+      else null end
     else ([$gates[] | select(.kind == "slice" and (.id as $id | $past | index($id)) == null)
            | select(.tickets // [] | map(tostring) | any(. as $t | $g.tickets | map(tostring) | index($t) != null)) | .id]
           | first)

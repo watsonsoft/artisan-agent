@@ -277,6 +277,10 @@ cmd_open() {
   if [ "$(jq -r .kind <<<"$def")" = risk ]; then
     deps=$(dependents "$def")
     into=$(fold_target "$def" "$deps")
+    # Reviewed after the fact (#705): its waiting tickets go ahead, built on its cards.
+    if [ "$into" = end ] && [ "$(jq length <<<"$deps")" -gt 0 ]; then
+      fold_gate "$def" end "" "$(jq -c 'map(.number | tostring)' <<<"$deps")"; return 0
+    fi
     if [ -n "$into" ]; then fold_gate "$def" "$into"; return 0; fi
   fi
   repo=$(run_repo)
@@ -350,21 +354,24 @@ cmd_open() {
 # rule itself is GATE_FOLD_JQ (lib/gate-lib.sh), which gate-plan.sh shares.
 fold_target() { # def dependents-json
   jget "$GATE_FOLD_JQ"'
-    fold_into($g + {smell_rework: (($g.kind // "") == "risk" and ($g.tickets | length) == 1 and smell_only_rework($g.tickets[0]))};
+    fold_into($g + {smell_rework: (($g.kind // "") == "risk" and ($g.tickets | length) == 1 and smell_only_rework($g.tickets[0])),
+                    blocking: (.plan.config.blocking_risk_gates? // false)};
       [slice_gates[] | {id, kind, tickets}] + [(.plan.gates // [])[] | select(.kind? == "end") | {id: "end", kind: "end", tickets: []}];
       $w;
       [(.review_gates // [])[].id] + (if .end_gate.issue? != null or .end_gate.status? != null then ["end"] else [] end))
     // empty' --argjson g "$1" --argjson w "$2"
 }
 
-# fold_gate def into [carried]: records the gate as folded (no issue, no
+# fold_gate def into [carried] [built-on-json]: records the gate as folded (no issue, no
 # decision): its cards are kept for the gate it folds into, whose packet
 # shows it (packet.py folded) and whose answer answers it (answer_folded).
 # "carried" (#407): a slice or risk gate of a small clean run, carried to the
 # end gate; recorded with carried: true. Logs gate-folded (with carried), and
-# guardrail-fired for an area's risk gate.
+# guardrail-fired for an area's risk gate. built-on-json (#705): the tickets
+# that waited on a risk gate reviewed after the fact, dispatched on its cards;
+# recorded as after_the_fact: true and built_on, on the gate and the event.
 fold_gate() {
-  local def="$1" into="$2" carried="${3:-}" f=
+  local def="$1" into="$2" carried="${3:-}" built="${4:-}" f=
   f="$(gates_dir)/$(jq -r .id <<<"$def").fold.json"
   jq -n --argjson g "$def" --slurpfile s "$FILE" '{gate: ($g + {dependents: []}), state: $s[0]}' >"$f"
   PACKET cards <"$f" >"$f.cards"
@@ -377,12 +384,14 @@ fold_gate() {
           human_checks: [], left_run: ($g.left_run // []), status: "folded", folded_into: $into,
           folded_at: $now, opened_at: null, decisions: [], reworks: []}
           + (if $g.guardrails then {guardrails: $g.guardrails} else {} end)
-          + (if $carried then {carried: true} else {} end)])
+          + (if $carried then {carried: true} else {} end)
+          + (if $built then {after_the_fact: true, built_on: $built} else {} end)])
       | event({event: "gate-folded", gate: $g.id, kind: ($g.kind // "slice"), into: $into, tickets: $g.tickets}
-              + (if $carried then {carried: true} else {} end); $now)
+              + (if $carried then {carried: true} else {} end)
+              + (if $built then {after_the_fact: true, built_on: $built} else {} end); $now)
       | guardrails_fired($g; $now)
     end' --argjson g "$def" --arg into "$into" --arg run "$RUN_ID" --slurpfile cards "$f.cards" \
-    --argjson carried "$([ -n "$carried" ] && echo true || echo false)"
+    --argjson carried "$([ -n "$carried" ] && echo true || echo false)" --argjson built "${built:-null}"
   rm -f "$f" "$f.cards"
 }
 
@@ -624,7 +633,8 @@ cmd_change() {
               '[.[] | select(.title == $t and (.body | contains($mark)))] | first | .number // empty')
   [ -z "$num" ] || url="/$num"
   [ -n "$num" ] || url=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind rework --from "$t" --run-dir "$RUN_DIR" -- -R "$repo" --title "$title" --label ready-for-agent --label in-run --body-file - <<<"$(
-    jq -r --arg choice "$choice" --arg why "$WHY" --arg mark "${mark%,}" --arg run "$RUN_ID" --arg at "$at" '
+    jq -r --arg choice "$choice" --arg why "$WHY" --arg mark "${mark%,}" --arg run "$RUN_ID" --arg at "$at" \
+      --argjson built "$(jq -c '.built_on // []' <<<"$GATE")" --slurpfile s "$FILE" '
 "## Parent
 
 \($mark), on #\(.ticket). In run \($run).
@@ -638,11 +648,18 @@ At the \($at) gate the Artisan changed a decision #\(.ticket) made alone.
 | Question | \(.question // "-") |
 | Was | \(.choice // "-") |
 | Change to | \($choice) |
-" + (if $why != "" then "| Why | \($why) |\n" else "" end) + "
+" + (if $why != "" then "| Why | \($why) |\n" else "" end)
++ (if $built == [] then "" else "
+## Built on the old choice
+
+These tickets were built on the old choice while its risk gate waited for the end gate (#705). Check each against the new one.
+
+" + ($built | map("- #\(.)" + (($s[0].plan.tickets[.].title // null) | if . then " (\(.))" else "" end)) | join("\n")) + "
+" end) + "
 ## Acceptance criteria
 
 - [ ] \($choice), replacing: \(.choice // "the earlier choice")
-"' <<<"$card")") || die "could not open the rework ticket"
+" + ($built | map("- [ ] #\(.) works with the new choice\n") | join(""))' <<<"$card")") || die "could not open the rework ticket"
   num=${url##*/}
   gid=$(issue_id "$num") || die "could not read #$num"
   # A deferred gate's dependents already ran: the rework doesn't hold them.
@@ -991,7 +1008,7 @@ cmd_sync() {
     num=$(cmd_open "$RUN_DIR" "$id") || exit $?
     if [ -n "$num" ]; then echo "opened #$num $id"
     else
-      jq -r 'if .carried then "carried \(.id) to the end gate" else "folded \(.id) into \(.folded_into)" end' <<<"$(recorded "$id")"
+      jq -r 'if .carried then "carried \(.id) to the end gate" elif .after_the_fact then "\(.id) reviewed after the fact at the end gate" else "folded \(.id) into \(.folded_into)" end' <<<"$(recorded "$id")"
     fi
   done
   close_empty
