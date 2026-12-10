@@ -744,6 +744,8 @@ STATE_JQ_DEFS='
 #     Human check counting once it is answered or its ticket stayed in the run
 #   review_park_possible: the state-file half of gate-action.sh parked: no
 #     work moving or ready, no decision that isn't a gate, and a gate open
+#   is_hands_on($t): the Artisan's hands-on ticket (a human record, or the
+#     plan's hands_on ticket); never dispatched
 #   human_park_line: human.sh parked's line (only a hands-on ticket, and the
 #     work behind it, is left), or null
 #   halted_line, ci_park_line: the halted and parked-on-CI lines wave.sh
@@ -778,12 +780,13 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
     and (waiting_non_gate_decisions | map(select(.kind != "usage")) | length) == 0
     and ([(.review_gates // [])[], (.exception_gates // [])[] | select(.status == "open")]
          + [.tickets[] | select(.risk_gate.status? == "waiting")] | length) > 0;
+  def is_hands_on($t): .tickets[$t].human != null or ((.plan.hands_on.ticket // "" | tostring) == $t);
   def human_park_line:
     . as $s | ($s.plan.tickets // {}) as $pt
     | $s.plan.scope as $scope
     | [$scope[] | select($s.tickets[.].status != "merged" and $s.tickets[.].status != "closed")
         | select(. as $t | $s | is_human_check($t) | not)] as $open
-    | [$open[] | select($s.tickets[.].human != null or (($s.plan.hands_on.ticket // "" | tostring) == .))] as $hum
+    | [$open[] | select(. as $t | $s | is_hands_on($t))] as $hum
     | def blk($t): [($pt[$t].blocked_by // [])[] | tostring];
       (reduce range(0; ($scope | length) + 1) as $_ ($hum;
         . as $r | ($r + [$open[] | select(. as $t | blk($t) | any(. as $b | $r | index($b)))]) | unique)) as $held

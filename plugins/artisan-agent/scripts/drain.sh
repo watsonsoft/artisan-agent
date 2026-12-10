@@ -264,10 +264,10 @@ cmd_check() {
 
 # Why a fresh orchestrator could dispatch nothing (#581, #721). Only with
 # nothing in flight or returned (those still need an orchestrator), and in
-# this order: the run is halted, parked on CI, or parked on plan usage ($usage:
-# budget.sh parked); an open overrun gate holds every queued ticket; the
-# projection ($proj: budget.sh project) crosses the budget, so the next
-# dispatch would open the overrun gate; only Human checks are queued; or each
+# this order: the run is halted or parked on CI; an open overrun gate holds
+# every queued ticket; the usage guard refuses ($guard: the line budget.sh
+# guard printed with 17 or 18, else empty), parked on plan usage or with the
+# projection crossing the budget; only Human checks are queued; or each
 # queued ticket is held. A queued ticket is held when it is the Artisan's
 # hands-on ticket, when a gate the reconciler found it waiting on
 # (tickets.<t>.gate_waits) is still pending, when a blocker the state names
@@ -275,7 +275,7 @@ cmd_check() {
 # its attempts, or blocked by a decision) or merged under a pending gate or a
 # waiting legacy risk gate, or when such a blocker is itself queued and held.
 # An urgent ticket skips its blockers, so only a hands-on record holds it.
-# The halted and parked reasons are the lines wave.sh status prints. Prints
+# The halted and parked-on-CI reasons are the lines wave.sh status prints. Prints
 # {reason, tickets}, or nothing when one queued ticket could still go.
 HELD_JQ='
   . as $s
@@ -286,7 +286,7 @@ HELD_JQ='
   | ([slice_gates[] | . as $g | select($s | gate_pending($g)) | .id]) as $pending
   | def blk($t): [(($s.plan.tickets[$t].blocked_by // []) + ($s.tickets[$t].blocked_by // []))[] | tostring] | unique;
     def urgent($t): $s.tickets[$t].urgent // false;
-    def hands_on($t): $s.tickets[$t].human != null or (($s.plan.hands_on.ticket // "" | tostring) == $t);
+    def hands_on($t): $s | is_hands_on($t);
     def gate_ids($t):
       [($s.tickets[$t].gate_waits // [])[] | .id | select(. as $id | $pending | index($id) != null)]
       + [blk($t)[] | select($s.tickets[.].status? == "merged") | . as $b
@@ -306,13 +306,10 @@ HELD_JQ='
   if ($moving | length) > 0 or ($all | length) == 0 then empty
   elif .halted != null then {reason: "the run is \(halted_line)", tickets: $all}
   elif .ci_park != null then {reason: ci_park_line, tickets: $all}
-  elif .usage_park != null then {reason: $usage, tickets: $all}
   elif $og != null then
     {reason: "the overrun gate \($og.id)\(if $og.issue then " (#\($og.issue))" else "" end) holds every dispatch; queued: \(tickets_line($q))",
      tickets: $q}
-  elif $proj.over then
-    {reason: "the projected total $\(($proj.projected * 100 | round) / 100) crosses the budget $\($proj.budget): the next dispatch opens the overrun gate (budget.sh guard); queued: \(tickets_line($all))",
-     tickets: $all}
+  elif $guard != "" then {reason: $guard, tickets: $all}
   elif ($q | length) == 0 then
     {reason: "only Human checks are queued: \(tickets_line($all)); they are the Artisan'"'"'s", tickets: $all}
   else
@@ -353,10 +350,18 @@ cmd_handoff() {
   fi
 
   # No queued ticket dispatchable: launch nothing, record why (#581, #721).
-  local held= usage= proj=
-  usage=$("$SCRIPT_DIR/budget.sh" parked "$RUN_DIR" 2>/dev/null || true)
-  proj=$("$SCRIPT_DIR/budget.sh" project "$RUN_DIR")
-  held=$(get -c --arg usage "$usage" --argjson proj "$proj" "$STATE_JQ_DEFS$HELD_JQ")
+  # First the guard a fresh orchestrator's sweep would run, which a hold
+  # would otherwise never reach: it takes a fresh usage reading (a park the
+  # Artisan said resume to clears on one under the limits) and opens the
+  # overrun gate on a projected crossing. Only with nothing in flight or
+  # returned, and not while halted (the guard refuses with 12).
+  local held= guard= grc=0
+  if [ "$(get '.halted == null and ([.plan.scope[] as $t | .tickets[$t].status
+                 | select(. == "in_flight" or . == "returned")] | length) == 0')" = true ]; then
+    guard=$("$SCRIPT_DIR/budget.sh" guard "$RUN_DIR" 2>/dev/null) || grc=$?
+  fi
+  case "$grc" in 17 | 18) guard=$(tail -n 1 <<<"$guard") ;; *) guard= ;; esac
+  held=$(get -c --arg guard "$guard" "$STATE_JQ_DEFS$HELD_JQ")
   if [ -n "$held" ]; then
     apply 'event({event: "handoff-held", id: $id, attempt: $a, wave: current_wave,
                   reason: $h[0].reason, tickets: $h[0].tickets}; $now)' \

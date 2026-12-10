@@ -303,7 +303,7 @@ held_case() { # expected-reason
   assert_eq "none held: $1" "$out"
   assert_eq "handoff-held" "$(state_get '.events[-1].event')"
   assert_eq "$1" "$(state_get '.events[-1].reason')"
-  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff")] | length')"
+  assert_eq null "$(state_get '.orchestrators[0].handoff')"
   assert_eq 1 "$(state_get '.orchestrators | length')"
 }
 
@@ -327,13 +327,27 @@ test_a_hand_off_parked_on_plan_usage_launches_nothing() {
 
 test_a_hand_off_with_the_projection_over_budget_and_no_gate_yet_launches_nothing() {
   held_setup
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.budget_usd = 1
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.budget_usd = 5
     | .plan.tickets = {"10": {estimate_usd: 1}, "11": {estimate_usd: 1}, "12": {estimate_usd: 1}}'
-  held_case 'the projected total $3 crosses the budget $1: the next dispatch opens the overrun gate (budget.sh guard); queued: #10, #11, #12'
   # Within the budget, the projection holds nothing.
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.budget_usd = 5'
   assert_status 1 "$DRAIN" handoff "$RUN_DIR"
   assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
+  # Crossing it: the guard a fresh orchestrator would run opens the overrun
+  # gate now, so the Artisan has a gate to answer, and that gate holds.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.budget_usd = 1'
+  held_case "the overrun gate overrun-1 holds every dispatch; queued: #10, #11, #12"
+  assert_eq open "$(state_get '.overrun_gates[0].status')"
+}
+
+test_a_hand_off_parked_on_usage_the_artisan_resumed_hands_off() {
+  held_setup
+  # The Artisan said resume: the guard's fresh reading is under the limits,
+  # so the park clears and the hand-off goes ahead.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.usage_park = {window: "five_hour", why: "92% used", resets_at: null,
+    resume: {by: "Artisan", at: 1}}'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
+  assert_eq null "$(state_get '.usage_park')"
 }
 
 test_a_hand_off_with_only_human_checks_queued_launches_nothing() {
