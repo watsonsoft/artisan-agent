@@ -209,6 +209,24 @@ test_a_finding_from_the_orchestrator_is_filed_once_without_a_source_comment() {
   assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
 }
 
+# #735: a source that is not a ticket is named without a "#", so the relay
+# message and the target's comments don't read as a link to an issue that
+# doesn't exist. A ticket source keeps its "#".
+test_a_finding_from_the_orchestrator_names_its_source_without_a_hash() {
+  setup
+  finding orchestrator-w1 '{"title":"Gate is slow","why":"Serial CI.","blocks":["11","12"]}'
+  local relay=
+  relay=$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | jq -r 'select(.action == "relay") | .message')
+  assert_contains "$relay" "FINDING from orchestrator-w1: Gate is slow."
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" orchestrator-w1 1 11 relay
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" orchestrator-w1 1 12 comment
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-11.md")" "Finding from orchestrator-w1: Gate is slow."
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-12.md")" "Finding from orchestrator-w1: Gate is slow."
+  ! grep -q '#orchestrator' "$FAKE_GH_DIR/comments-11.md" "$FAKE_GH_DIR/comments-12.md" || fail "named the orchestrator as an issue"
+  finding 10 '{"title":"Ticket source","why":"x","blocks":["11"]}'
+  assert_contains "$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | jq -r .message)" "FINDING from #10: Ticket source."
+}
+
 # #615: a finding with the same cause as one already filed for triage in the
 # run (same "script" and "error", or a "same_as" naming its ticket) is added
 # to that ticket as another occurrence; a different cause still files.
