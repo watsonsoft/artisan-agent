@@ -174,7 +174,7 @@ while [ "\$(inflight)" -gt 0 ]; do
   "\$S/sweep.sh" "\$R"
 done
 snap returned
-[ -z "\${ORCH_PARK:-}" ] || "\$S/state.sh" update "\$R" '.ci_park = {ticket: "1", why: "test park"}' >/dev/null
+[ -z "\${ORCH_PARK_CI:-}" ] || "\$S/state.sh" update "\$R" '.ci_park = {ticket: "1", why: "test park"}' >/dev/null
 if [ "\${ORCH_STOP:-}" = returned ]; then "\$S/wave.sh" report "\$R" >"\$ARTISAN_RESULT_FILE"; exit 0; fi
 for t in \$(jq -r '.tickets | to_entries[] | select(.value.status == "returned") | .key' "\$R/state.json"); do
   n=\$(jq -r --arg t "\$t" '.tickets[\$t].attempts' "\$R/state.json")
@@ -825,21 +825,21 @@ test_a_bad_merge_poll_interval_is_a_usage_error() {
 
 # ---------------------------------------------- the orchestrator's exit (#171)
 
-# The restart cap set to 0 (#707), so an unclean exit opens its decision at once.
-no_restarts() {
+# The restart cap (#707), default 0, so an unclean exit opens its decision at once.
+set_restart_cap() {
   "$SCRIPTS/state.sh" update "$RUN_DIR" ".plan.config.orchestrator_restarts = ${1:-0}" >/dev/null
 }
 
 # Launch wave 1, wait for its orchestrator to end, and run status once. The
 # restart cap is RESTARTS, default 0, so the exit opens its decision at once.
 exit_wave() {
-  no_restarts "${RESTARTS:-0}"
+  set_restart_cap "${RESTARTS:-0}"
   start_and_launch
   wait_for "$ORCH_EXIT" 60
   STATUS_OUT=$("$SCRIPTS/wave.sh" status "$RUN_DIR")
 }
 
-assert_exit_decision_count() { # cause
+assert_one_exit_decision() { # cause
   assert_contains "$STATUS_OUT" "next: decide"
   assert_eq 1 "$(jq --arg c "$1" '[.decisions[] | select(.kind == "orchestrator-exit" and .cause == $c)] | length' "$RUN_DIR/state.json")"
 }
@@ -937,23 +937,30 @@ test_the_restart_cap_comes_from_the_config() {
   "$SCRIPTS/wave.sh" launch "$RUN_DIR" >/dev/null
   wait_for_runner_gone orchestrator-w1.2
   STATUS_OUT=$("$SCRIPTS/wave.sh" status "$RUN_DIR")
-  assert_exit_decision_count nonzero-exit
+  assert_one_exit_decision nonzero-exit
 }
 
-test_no_restart_while_the_run_is_parked() {
+test_a_restart_waits_while_the_run_is_parked_and_asks_nothing() {
   setup_wave
-  export ORCH_STOP=returned ORCH_PARK=ci
+  export ORCH_STOP=returned ORCH_PARK_CI=1
   RESTARTS=2 exit_wave
-  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
-  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "orchestrator-exit" and .cause == "no-verdict")] | length')"
-  assert_contains "$STATUS_OUT" "orchestrator-exit: no-verdict in wave 1"
+  # Parked on CI: no launch, and no decision either; the restart waits.
+  assert_contains "$STATUS_OUT" "next: parked"
+  assert_not_contains "$STATUS_OUT" "orchestrator-restart:"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "orchestrator-exit")] | length')"
+  assert_eq 1 "$(state_get '.restart_pending.restart')"
+  # The park lifted, the restart goes ahead.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.ci_park = null' >/dev/null
+  STATUS_OUT=$("$SCRIPTS/wave.sh" status "$RUN_DIR")
+  assert_contains "$STATUS_OUT" "next: launch"
+  assert_contains "$STATUS_OUT" "orchestrator-restart: no-verdict in wave 1 (#1): restart 1 of 2"
 }
 
 # The deadline comes once the orchestrator has reported and hangs: ALRM brings
 # its runner's deadline forward, so no clock races the dispatch (#190).
 test_a_deadline_queues_the_decision_with_that_cause() {
   setup_wave
-  no_restarts
+  set_restart_cap
   export FAKE_CLAUDE_ORCHESTRATOR_END=hang ORCH_STOP=returned
   start_and_launch
   wait_for "$RUN_DIR/results/orchestrator-w1.1.result.json" 60
@@ -972,7 +979,7 @@ test_a_deadline_queues_the_decision_with_that_cause() {
 # launched, and the orchestrator is gone before the launch is recorded.
 test_a_worker_launched_by_an_orchestrator_stopped_mid_dispatch_is_still_named() {
   setup_wave
-  no_restarts
+  set_restart_cap
   # The orchestrator's own steps, then it ends: wave.sh dispatch's first write
   # (the ticket's wave, worktree and base) and the worker's launch, and the
   # launch is never recorded.
@@ -1110,7 +1117,7 @@ assert_one_exit_decision_and_event() { # cause
 
 test_the_runner_judges_error_max_turns_with_no_wait_or_status_running() {
   setup_wave
-  no_restarts
+  set_restart_cap
   export FAKE_CLAUDE_ORCHESTRATOR_END=turns
   start_and_launch
   wait_for_runner_gone orchestrator-w1.1
@@ -1125,7 +1132,7 @@ test_the_runner_judges_error_max_turns_with_no_wait_or_status_running() {
 
 test_wait_and_status_racing_the_runner_still_leave_one_decision_and_event() {
   setup_wave
-  no_restarts
+  set_restart_cap
   export FAKE_CLAUDE_ORCHESTRATOR_END=turns ARTISAN_WAIT_INTERVAL=1
   start_and_launch
   # Status straight after wait returns, while the runner may still be judging.

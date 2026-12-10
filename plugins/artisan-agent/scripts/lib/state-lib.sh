@@ -813,10 +813,11 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
       elif $rec and $p.reviews then {next: "parked", why: "reviews"}
       # A red base pauses merging only: parked once nothing else can run.
       elif .base_park != null and $front == 0 then {next: "parked", why: "base"}
-      # An unclean orchestrator exit restarted without a decision (#707).
-      elif .restart_pending != null and (run_all_done | not) then {next: "launch", why: "restart"}
       elif $waiting > 0 then {next: "decide", why: "decisions"}
       elif ($rec | not) then {next: "blocked", why: "tracker"}
+      # An unclean orchestrator exit restarted without a decision (#707),
+      # after any park, waiting decision or unreadable tracker.
+      elif .restart_pending != null and (run_all_done | not) then {next: "launch", why: "restart"}
       elif $front > 0 then {next: "launch", why: "frontier"}
       # An urgent ticket to dispatch, or waiting for the extra slot (#205).
       elif (urgent_queued | length) > 0 then {next: "launch", why: "urgent"}
