@@ -526,6 +526,7 @@ test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
   : >"$FAKE_SSH_LOG"; ws_run
   assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
 }
 
 test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
@@ -580,6 +581,20 @@ test_ws_a_check_the_host_lacks_a_capability_for_is_left_out_and_named() {
   assert_eq "true ./suite.sh" "$(jq -r '"\(.passed) \(.command)"' <<<"$OUT")"
   assert_eq '[{"command":"./ksp.sh","needs":["ksp"],"missing":["ksp"]}]' "$(jq -c .left_out <<<"$OUT")"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "left out ./ksp.sh (needs: ksp; home-wsl lacks ksp)"
+}
+
+# A red entry for a check the host can't run stands: nothing can rerun it
+# there, so the record stays red (#723).
+test_ws_a_red_ledgered_check_the_host_cannot_run_keeps_the_suite_red() {
+  needs_project ksp
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  echo "1 failed" >"$TEST_TMPDIR/ksp.log"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" record --dir "$W" --in "$W" --commit "$(git rev-parse HEAD)" \
+    --command ./ksp.sh --exit-code 1 --log "$TEST_TMPDIR/ksp.log" --seconds 1 >/dev/null) || fail "could not ledger ./ksp.sh"
+  ws_run
+  assert_eq 7 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+  assert_eq "false ./ksp.sh 1" "$(jq -r '"\(.passed) \(.left_out[0].command) \(.ledger_reused | length)"' <<<"$OUT")"
 }
 
 test_ws_a_check_whose_needs_the_host_meets_still_runs() {

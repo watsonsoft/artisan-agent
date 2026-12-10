@@ -59,6 +59,8 @@
 #       and the record adds ledger_reused: the entries it did not run again.
 #       A red entry is never reused: its check runs again, so a flaky
 #       failure can be rerun on the same tree without a new commit (#723).
+#       A red entry for a check H leaves out stands: it joins ledger_reused
+#       and the record is red.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -216,7 +218,7 @@ cmd_run() {
 
   if ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
-  elif ! leave_out_unmet "$host" "$cmd"; then
+  elif ! { leave_out_unmet "$host" "$cmd" && keep_red_left_out; }; then
     why="could not read what $host can run (its host.json)"
   elif [ -z "$RUN" ]; then
     if [ "$REUSED" != '[]' ]; then
@@ -266,17 +268,29 @@ cmd_run() {
 # entry offered for reuse for commit's tree. Sets REUSED (a JSON array of the
 # newest entry for each) and MISSING (a JSON array of the commands without).
 # A check whose newest entry is red counts as missing, so it runs again: a
-# flaky failure can be rerun on the same tree (#723).
-REUSED='[]' MISSING='[]'
+# flaky failure can be rerun on the same tree (#723). RED keeps those red
+# entries, for a check the host then leaves out (keep_red_left_out).
+REUSED='[]' MISSING='[]' RED='[]'
 ledger_lookup() {
   local tree="" c="" e=""
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
     e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
-      | jq -c 'sort_by(.written_at) | last | select(.passed == true) // empty') || e=
-    if [ -n "$e" ]; then REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
-    else MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING"); fi
+      | jq -c 'sort_by(.written_at) | last // empty') || e=
+    if [ -n "$e" ] && jq -e '.passed == true' <<<"$e" >/dev/null; then
+      REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
+    else
+      MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING")
+      [ -z "$e" ] || RED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$RED")
+    fi
   done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
+}
+
+# keep_red_left_out: a red entry (RED) for a check the host leaves out (LEFT)
+# joins REUSED, since nothing can run it again there; the record stays red.
+keep_red_left_out() {
+  REUSED=$(jq -c --argjson red "$RED" --argjson l "$LEFT" \
+    '. + [$red[] | select(.command as $c | any($l[]; .command == $c))]' <<<"$REUSED")
 }
 
 # entry_paths entries: the entries' own files (each sits beside its log).
