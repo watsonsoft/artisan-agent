@@ -38,8 +38,11 @@
 #       orchestrator for the same wave (wave.sh launch --handoff, which takes
 #       the state lock over), and writes the hand-off report to
 #       $ARTISAN_RESULT_FILE. Prints "handed-off <id> <attempt> <pid>", or
-#       "none" when nothing in scope is queued, in flight or returned (write
-#       the wave report and exit as usual).
+#       "none" when nothing in scope is queued, in flight or returned, or
+#       "none held: <reason>" when nothing is in flight or returned and every
+#       queued ticket is held by the overrun gate or a review gate (#581): it
+#       launches nothing and records why (event "handoff-held"). On either
+#       "none", write the wave report and exit as usual.
 #   drain.sh chat <run-dir> --transcript FILE
 #       the Run chat's context, which never asks the Artisan to compact
 #       (Claude Code compacts it at chat_context.compact_percent, default 40,
@@ -256,6 +259,52 @@ cmd_check() {
 
 # ----------------------------------------------------------------- handoff
 
+# Why a fresh orchestrator could dispatch nothing (#581): with nothing in
+# flight or returned, an open overrun gate holds every queued ticket, or a
+# review gate holds each one. A queued ticket is held when a gate the
+# reconciler found it waiting on (tickets.<t>.gate_waits) is still pending,
+# when a blocker the state names (plan.tickets.<t>.blocked_by or
+# tickets.<t>.blocked_by) merged under a pending gate or a waiting legacy risk
+# gate, or when such a blocker is itself queued and held. An urgent ticket
+# skips its blockers, so only the overrun gate holds it. Prints
+# {reason, tickets}, or nothing when one queued ticket could still go.
+HELD_JQ='
+  . as $s
+  | [.plan.scope[] as $t | select(.tickets[$t].status == "in_flight" or .tickets[$t].status == "returned") | $t] as $moving
+  | [.plan.scope[] as $t | select(.tickets[$t].status == "queued") | select($s | is_human_check($t) | not) | $t] as $q
+  | ([(.overrun_gates // [])[] | select(.status == "open")] | last) as $og
+  | ([slice_gates[] | . as $g | select($s | gate_pending($g)) | .id]) as $pending
+  | def blk($t): [(($s.plan.tickets[$t].blocked_by // []) + ($s.tickets[$t].blocked_by // []))[] | tostring] | unique;
+    def direct($t):
+      (($s.tickets[$t].urgent // false) | not)
+      and (any(($s.tickets[$t].gate_waits // [])[]; .id as $id | $pending | index($id) != null)
+           or any(blk($t)[]; . as $b | $s.tickets[$b].status? == "merged"
+                  and (($s.tickets[$b].risk_gate.status? // "") == "waiting" or ($s | gate_holds($b; $t)))));
+  if ($moving | length) > 0 or ($q | length) == 0 then empty
+  elif $og != null then
+    {reason: "the overrun gate \($og.id)\(if $og.issue then " (#\($og.issue))" else "" end) holds every dispatch; queued: \($q | map("#" + .) | join(", "))",
+     tickets: $q}
+  else
+    [$q[] | select(direct(.))] as $d
+    | (reduce range(0; ($q | length) + 1) as $_ ($d;
+         . as $h | ($h + [$q[] | select((($s.tickets[.].urgent // false) | not)
+                                         and any(blk(.)[]; . as $b | $h | index($b) != null))]) | unique)) as $held
+    | if ($q | all(. as $t | $held | index($t) != null)) | not then empty
+      else
+        {reason: "every queued ticket waits on a review gate: \($q | map(. as $t | "#\($t) ("
+            + (if ($d | index($t)) != null
+               then ([($s.tickets[$t].gate_waits // [])[] | .id | select(. as $id | $pending | index($id) != null)]
+                     + [blk($t)[] | select($s.tickets[.].status? == "merged") | . as $b
+                        | [$s | slice_gates[] | select((.tickets | index($b)) != null and (.tickets | index($t)) == null)
+                           | .id | select(. as $id | $pending | index($id) != null)][]
+                          // (if ($s.tickets[$b].risk_gate.status? // "") == "waiting" then "risk gate on #\($b)" else empty end)]
+                     | unique | join(", "))
+               else "behind " + ([blk($t)[] | select(. as $b | $held | index($b) != null)] | map("#" + .) | join(", ")) end)
+            + ")") | join(", "))",
+         tickets: $q}
+      end
+  end'
+
 cmd_handoff() {
   open_run "${1:-}"
   local line= id= attempt= pid= me= remaining= band= reason= launched=
@@ -271,6 +320,17 @@ cmd_handoff() {
                     | select(. == "queued" or . == "in_flight" or . == "returned")] | length')
   if [ "$remaining" -eq 0 ]; then
     echo none
+    return 0
+  fi
+
+  # Every queued ticket held by a gate: launch nothing, record why (#581).
+  local held=
+  held=$(get -c "$STATE_JQ_DEFS$HELD_JQ")
+  if [ -n "$held" ]; then
+    apply 'event({event: "handoff-held", id: $id, attempt: $a, wave: current_wave,
+                  reason: $h[0].reason, tickets: $h[0].tickets}; $now)' \
+      --arg id "$id" --argjson a "$attempt" --slurpfile h /dev/stdin <<<"$held"
+    echo "none held: $(jq -r .reason <<<"$held")"
     return 0
   fi
 

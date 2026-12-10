@@ -305,6 +305,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `orchestrator-exit` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`: an orchestrator exited without finishing its wave, #171)
 - and `handoff` (`id`, `attempt`, `wave`, `reason`, `percent`)
 - `handoff-failed` (`id`, `attempt`: the next orchestrator didn't launch, the hand-off record was taken back)
+- `handoff-held` (`id`, `attempt`, `wave`, `reason`, `tickets`: no orchestrator was launched because every queued ticket is held by the overrun gate or a review gate, #581)
 - `risk-gate` (`ticket`, `percent`)
 - and `risk-gate-cleared` (`ticket`, `by`) for the context drain
 - and for worker questions `asked` (`ticket`, `question`)
