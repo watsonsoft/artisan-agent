@@ -123,3 +123,15 @@ test_parallel_waves_and_dispatch_describe_the_batched_merge_gate() {
     assert_contains "$text" "A merge batch of one is a merge exactly as before" "$f"
   done
 }
+
+test_orchestrator_step_4_states_the_merge_queue_order() {
+  # #734: wave.sh merge_queue takes the named tickets first, then the other
+  # verified tickets waiting in ticket order, merged as one batch and gated once.
+  local text=
+  text=$(cat "$SKILL_DIR/references/orchestrator.md")
+  assert_not_contains "$text" "one merge at a time"
+  assert_not_contains "$text" "in the order they passed"
+  assert_contains "$text" "the merge gate is a queue (#703)"
+  assert_contains "$text" "in ticket order after the ones named"
+  assert_contains "$text" "gated once"
+}
