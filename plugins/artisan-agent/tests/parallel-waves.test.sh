@@ -279,6 +279,12 @@ test_a_ticket_with_no_expected_files_runs_alone() {
   "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
   assert_eq "1" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>"$TEST_TMPDIR/held")"
   assert_contains "$(cat "$TEST_TMPDIR/held")" "held #2: overlaps #1: #1 declares no expected_files"
+  # The Run chat's status shows why the wave is serialised (#660).
+  local out=
+  out=$("$SCRIPTS/wave.sh" status "$RUN_DIR")
+  assert_contains "$out" "next: launch"
+  assert_contains "$out" "held #2: overlaps #1: #1 declares no expected_files"
+  assert_contains "$out" "held #3: overlaps #1: #1 declares no expected_files"
 }
 
 # ----------------------------------------------------------------- merges

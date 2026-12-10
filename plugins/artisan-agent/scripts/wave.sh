@@ -92,6 +92,9 @@
 #       pending dispatch on the extra slot" line, or "urgent: #<t> waits
 #       for the extra slot (held by #<u>)" while another urgent ticket holds
 #       the one slot above Max Agents.
+#       While next is launch or wait, each frontier ticket the wave picker
+#       holds back gets its "held #<t>: <why>" line (wave-width.sh pick), so
+#       a wave serialised by a ticket with no expected_files shows (#660).
 #       Status never writes the usage guard's state and never touches the
 #       tracker for it: the guard runs in the orchestrator's sweep and in
 #       launch, and a "usage guard: <verdict>, since <time>" line says
@@ -1083,6 +1086,11 @@ $reviews"
     || echo "parked base: $(base_red_line); merging waits, other work carries on; clear it with wave.sh unpark-base once the base is fixed"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
+  # Why each frontier ticket would wait for a later wave (#660): a ticket
+  # with no expected_files holds the rest back, and the chat should see it.
+  case "$next" in
+    launch* | wait*) "$SCRIPT_DIR/wave-width.sh" pick "$RUN_DIR" 2>&1 >/dev/null | grep '^held #' || true ;;
+  esac
   human_checks_line
   # The merge gate's waits for the GitHub API limit's reset (#460).
   get -r '[.events[]? | select(.event == "rate-limited")] | select(length > 0)
