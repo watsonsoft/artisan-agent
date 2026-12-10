@@ -57,7 +57,7 @@
 # rewrites the file in one step. Exit status: 0 ok, 1 error, 2 usage,
 # 3 the lock is held by another live process, 4 the ticket is outside the
 # approved scope, 6 refused (decide: no such waiting decision; set-plan: a
-# held gate dropped).
+# held gate dropped or moved).
 
 set -euo pipefail
 
@@ -294,8 +294,8 @@ cmd_set_plan() {
       # slice or the ticket it comes after, a risk gate both after and tests.
       local missing=
       missing=$(jq -r 'to_entries[] | .key as $k | .value
-        | if .kind == "slice" and .slice == null and .after == null then "slice gate \($k + 1) needs slice or after"
-          elif .kind == "risk" and (.after == null or ((.tests // []) | length) == 0) then "risk gate \($k + 1) needs after and tests"
+        | if .kind == "slice" and .slice == null and .after == null then "gate slice-\($k + 1) needs slice or after"
+          elif .kind == "risk" and (.after == null or ((.tests // []) | length) == 0) then "gate risk-\($k + 1) needs after and tests"
           else empty end' <<<"$value" | head -n 1)
       [ -z "$missing" ] \
         || state_die 2 "state.sh: $missing (references/state-file.md, plan.gates): $2"

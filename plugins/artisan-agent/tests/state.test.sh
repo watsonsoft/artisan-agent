@@ -296,10 +296,10 @@ test_set_plan_refuses_a_slice_gate_without_slice_or_after_and_a_risk_gate_withou
   before=$(state_sum)
   out=$("$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","tickets":["10"]}]' 2>&1) \
     && fail "set-plan accepted a slice gate with neither slice nor after"
-  assert_contains "$out" "slice gate 1 needs slice or after"
+  assert_contains "$out" "gate slice-1 needs slice or after"
   out=$("$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","after":"12"},{"kind":"risk","after":"11"}]' 2>&1) \
     && fail "set-plan accepted a risk gate without tests"
-  assert_contains "$out" "risk gate 2 needs after and tests"
+  assert_contains "$out" "gate risk-2 needs after and tests"
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"risk","tests":["security"]}]'
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"risk","after":"11","tests":[]}]'
   assert_eq "$before" "$(state_sum)" "a refused set-plan changed the state file"
