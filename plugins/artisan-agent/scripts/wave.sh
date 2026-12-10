@@ -275,6 +275,7 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/paths-lib.sh"   # paths_overlap: the retry brief's merged-since line (#708)
 # shellcheck source=lib/remote-suite-lib.sh
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
+. "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the worker brief names (#613)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -1432,6 +1433,14 @@ EOF
     printf -- '- Machine: you are on %s; the suite host is %s, reached over ssh by worker-suite.sh.\n' "$me" "$suite_host" >>"$prompt"
   fi
   [ -z "$brief" ] || printf -- '- Brief: %s\n' "$brief" >>"$prompt"
+  # The ADRs that govern the ticket, read from the main checkout's docs/adr
+  # now, so one written after the ticket was published is named too (#613).
+  local adrs=
+  adrs=$(governing_adrs "$MAIN" "$t" "$repo" "$path" "$title" "$expected" \
+    "$(get --arg t "$t" '.plan.tickets[$t].expected_files // null | tojson')")
+  if [ -n "$adrs" ]; then
+    printf -- '- ADRs that govern this ticket, including any written after it was published. Read each before you build and build to it. Where the ticket cannot be built without working against one, that is an open decision (criterion 8, case adr) to file, not a choice to make:\n%s\n' "$adrs" >>"$prompt"
+  fi
   # A risk gate reviewed after the fact (#705) didn't hold this ticket: it
   # builds on the gate's cards as they stand, which the end gate reviews.
   if [ "$n_provisional" -gt 0 ]; then
