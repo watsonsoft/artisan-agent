@@ -68,11 +68,11 @@ Two launcher failures look like a worker that died instantly, which is why the r
 
 ## Merging
 
-`wave.sh merge <run folder> <ticket>`, one ticket at a time, so a break is attributable:
+`wave.sh merge <run folder> <ticket> [<ticket> ...]`. Several tickets passed verification together merge as one merge batch, gated once: the merge gate is a queue (#703), so naming one takes every other verified ticket waiting into the same merge batch. A red gate is split until the red ticket is found, and only it gets the red handling (the other tickets merge), so a break is still attributable to one ticket. A merge batch of one is a merge exactly as before: a single verified ticket waiting is merged and gated alone. The rules: `${CLAUDE_PLUGIN_ROOT}/references/checks.md`, "Merge batches". For each ticket, `wave.sh merge`:
 
 1. Refuses unless the ticket is `returned`, the attempt `completed`, the evidence record's `commit` is the branch tip, and a fresh verifier passed that attempt at that commit (`verify.sh`; exit 13 otherwise). A ticket that misses a criterion is never merged: `verify.sh judge` counts it a failed attempt, retried by a fresh worker given the verifier's findings, or blocked after the last. The flow is in `${CLAUDE_PLUGIN_ROOT}/references/evidence-contract.md`.
 2. `git merge --no-ff` in the integration worktree. Always `--no-ff`: the reconciler finds merged tickets by merge commits on the integration branch's first-parent line, so a fast-forward looks as if nothing merged.
-3. Runs the plan's `suite_command` there; its output goes to `merges/<ticket>.<n>.suite.log`.
+3. Runs the plan's `suite_command` there, once for the merge batch; its output goes to `merges/<ticket>.<n>.suite.log` for a single ticket, or `merges/batch-<id>.g<gate>.suite.log` for a merge batch of several.
 4. Green: records the merge (an event in the state file) and removes the worker's worktree. The branch stays, so the reconciler can still find the merge.
 5. A conflict (11) gets one `/artisan-agent:resolve-conflicts` try before anything else (`parallel-waves.md`). A conflict it can't resolve (6) or a red local suite (7): the merge is undone, the ticket is blocked with an exception decision for the Artisan, and the branch and worktree stay. A red CI merge gate (7) is a failed attempt instead (#176): requeued with the failing tests in its notes, or blocked once its attempts are used up. Never hand-edit source to make a merge go through: that turns a reviewable ticket into an unreviewed one.
 
