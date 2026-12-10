@@ -247,3 +247,59 @@ test_init_refuses_a_run_folder_under_a_claude_folder_and_names_it() {
   assert_contains "$out" "$PROJECT/.claude"
   [ ! -e "$bad" ] || fail "init created the refused run folder"
 }
+
+# state.sh set-plan (#700): the Run chat's one way to change a running plan's
+# ticket fields, so nobody edits state.json by hand.
+test_set_plan_changes_a_tickets_expected_files_and_logs_who_changed_what() {
+  trap kill_workers EXIT
+  init_run '["10","11","12"]' '{"10": {"expected_files": ["a.sh"]}, "11": {}, "12": {}}'
+  local holder=
+  holder=$(start_worker)
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  ARTISAN_WRITER_PID=$holder ARTISAN_NOW=1000 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 10 expected_files scripts/x.sh docs/
+  assert_eq '["scripts/x.sh","docs/"]' "$(jq -c '.plan.tickets["10"].expected_files' "$RUN_DIR/state.json")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "plan-set")] | length')"
+  assert_eq "$(jq -cS . <<<'{"event":"plan-set","field":"expected_files","ticket":"10","old":["a.sh"],"new":["scripts/x.sh","docs/"],"by":"Artisan","writer":'"$holder"',"at":1000}')" \
+    "$(jq -cS '.events[] | select(.event == "plan-set") | del(.seq)' "$RUN_DIR/state.json")"
+}
+
+test_set_plan_replaces_the_plans_gates_and_logs_the_old_ones() {
+  init_run
+  "$SCRIPTS/state.sh" set-plan "$RUN_DIR" --by owner gates '[{"kind":"end"}]'
+  assert_eq '[{"kind":"end"}]' "$(jq -c '.plan.gates' "$RUN_DIR/state.json")"
+  assert_eq '[{"kind":"slice","after":"12"}]|[{"kind":"end"}]|owner' \
+    "$(jq -c '.events[] | select(.event == "plan-set" and .field == "gates") | "\(.old | tojson)|\(.new | tojson)|\(.by)"' -r "$RUN_DIR/state.json")"
+  # No gates at all is a valid plan: it removes the end gate too.
+  "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[]'
+  assert_eq '[]' "$(jq -c '.plan.gates' "$RUN_DIR/state.json")"
+}
+
+test_set_plan_refuses_an_unknown_field_a_bad_gate_and_a_ticket_outside_the_plan() {
+  init_run
+  local before=
+  before=$(state_sum)
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 10 model opus
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" max_agents 3
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 10 gates '[]'
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" "" expected_files a.sh
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"exception"}]'
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates 'not json'
+  assert_status 4 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 99 expected_files a.sh
+  assert_eq "$before" "$(state_sum)" "a refused set-plan changed the state file"
+}
+
+test_set_plan_is_refused_while_another_writer_holds_the_lock() {
+  trap kill_workers EXIT
+  init_run
+  local holder= before=
+  holder=$(start_worker)
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  before=$(state_sum)
+  assert_status 3 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 10 expected_files a.sh
+  assert_eq "$before" "$(state_sum)" "state file changed under someone else's lock"
+}
+
+test_the_run_chat_offers_set_plan_rather_than_a_hand_edit() {
+  assert_contains "$(cat "$PLUGIN_ROOT/skills/implement-plan/SKILL.md")" "state.sh set-plan <run folder> <ticket> expected_files"
+  assert_contains "$(cat "$PLUGIN_ROOT/skills/implement-plan/SKILL.md")" "state.sh set-plan <run folder> gates"
+}
