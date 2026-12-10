@@ -63,7 +63,8 @@
 #       It returns the same way once the sweep has logged a finding or
 #       question (#603): it waits ARTISAN_FINDINGS_SETTLE seconds (default 30)
 #       for the ones that come with it, then prints one line each,
-#       "finding from #<t>: <title>" or "question from #<t>: <title>". Each is
+#       "finding from #<t>: <title> (why: <why>)" or "question from #<t>:
+#       <title> (why: <why>)", the why left out when it has none. Each is
 #       printed once, by whichever waiter sees it first (findings.seen in the
 #       run folder); any not yet printed come before the end line.
 #   wave.sh status <run-dir>
@@ -582,7 +583,8 @@ wait_step() { # id attempt
 }
 
 # report_findings SEEN_FILE: one line per finding or question logged past the
-# count SEEN_FILE holds, then the new count (#603), so each is relayed once.
+# count SEEN_FILE holds (its source, title and why), then the new count
+# (#603), so each is relayed once.
 report_findings() {
   local out="" seen=0
   seen=$(cat "$1")
@@ -592,7 +594,8 @@ report_findings() {
     | ($f[$s:][]
        | "\(if .kind == "question" then "question" else "finding" end) from "
          + (.from | tostring | if test("^[0-9]+$") then "#" + . else . end)
-         + ": \(.title // .raw // "untitled")"),
+         + ": \(.title // .raw // "untitled")"
+         + (if (.why // "") == "" then "" else " (why: \(.why))" end)),
       ($f | length)')
   printf '%s\n' "$out" | sed '$d'
   printf '%s\n' "$out" | tail -n 1 >"$1"

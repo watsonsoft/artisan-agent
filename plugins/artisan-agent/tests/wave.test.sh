@@ -66,6 +66,9 @@ if [ -n "${WORKER_SIBLING:-}" ]; then
 fi
 # WORKER_SEES names a file for what the state says of #1 as the worker starts.
 [ -z "${WORKER_SEES:-}" ] || jq -c '.tickets["1"] | {wave, worktree}' "$ARTISAN_RUN_DIR/state.json" >"$WORKER_SEES"
+# WORKER_FINDING=1 logs a finding as it starts, as a worker does (#603).
+[ -z "${WORKER_FINDING:-}" ] \
+  || echo '{"title": "the parser drops tabs", "why": "tabs vanish from the output", "blocks": ["2"]}' >>"$ARTISAN_FINDINGS_FILE"
 sleep "${WORKER_SLEEP:-0}"
 echo "${WORKER_TEXT:-hi}" >"${WORKER_FILE:-hello.txt}"
 git add -A && git commit -q --allow-empty -m "worker"
@@ -1351,8 +1354,8 @@ test_wait_relays_findings_logged_mid_wave_batched_and_once_each() {
     "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
   local out=""
   out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)
-  assert_contains "$out" "finding from #1: the parser drops tabs"
-  assert_contains "$out" "question from #1: Question #88: which copy?"
+  assert_contains "$out" "finding from #1: the parser drops tabs (why: w)"
+  assert_contains "$out" "question from #1: Question #88: which copy? (why: q)"
   assert_contains "$out" "orchestrator: still running (wave 1"
   [ ! -f "$ORCH_EXIT" ] || fail "the orchestrator stopped at the findings"
   assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
@@ -1368,6 +1371,27 @@ test_the_first_wait_relays_findings_logged_before_it() {
     "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
   assert_contains "$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)" "finding from #1: an early fact"
   assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
+# #603: a worker's finding wakes the wait while the worker still builds; it
+# changes no ticket's status and opens no decision, and the wave carries on to
+# merge the ticket.
+test_a_finding_wakes_the_wait_and_the_wave_still_merges() {
+  setup_wave
+  export WORKER_FINDING=1 WORKER_SLEEP=6 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  start_and_launch
+  local out="" decisions=""
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60)
+  assert_contains "$out" "finding from #1: the parser drops tabs (why: tabs vanish from the output)"
+  assert_contains "$out" "orchestrator: still running (wave 1"
+  assert_eq in_flight "$(state_get '.tickets["1"].status')" "the finding paused nothing"
+  decisions=$(state_get '[.decisions // [] | .[] | select(.status == "waiting")] | length')
+  assert_eq 0 "$decisions" "the finding opened no decision"
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60)
+  assert_not_contains "$out" "finding from"
+  assert_contains "$out" "orchestrator: completed - (wave 1, attempt 1)"
+  assert_eq merged "$(state_get '.tickets["1"].status')"
+  assert_eq "$decisions" "$(state_get '[.decisions // [] | .[] | select(.status == "waiting")] | length')"
 }
 
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.

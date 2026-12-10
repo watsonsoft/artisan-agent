@@ -113,7 +113,7 @@ You learn what happened from files alone. Whenever you are woken (the Artisan wr
 ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh status <run folder>
 ```
 
-**Findings first.** When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line before anything else, whatever `next:` says: who found it and its title, a question naming its ticket for the Decision chat. Relaying pauses nothing.
+**Findings first.** When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line before anything else, whatever `next:` says: who found it, its title and why, a question naming its ticket for the Decision chat. Ask the Artisan nothing about it: relaying pauses nothing, and the wave carries on.
 
 The first line is the orchestrator's state from its exit record (`running`, `completed`, or `failed`/`not-completed` with a reason), the second is what to do next, then a ticket table. Once the orchestrator has ended, `status` takes the lock back for you and runs the reconciler (git, the sweep, the tracker) before printing. Notices are a convenience that may wake you sooner; nothing depends on them, and messaging can be off entirely.
 
