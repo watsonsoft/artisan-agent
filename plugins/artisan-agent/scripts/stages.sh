@@ -33,7 +33,8 @@
 # JSON shape:
 #   {now, tickets: {<t>: {status, stage, since, minutes, waits_on, tool_failures}},
 #    totals_seconds: {<stage>: seconds}, totals_minutes: {<stage>: minutes},
-#    first_attempt: {judged, passed, share}, tool_failures: N}
+#    first_attempt: {judged, passed, share}, tool_failures: N,
+#    tool_failures_by_ticket: {<t>: N}}
 # `tickets` holds the open tickets only (queued, in_flight, returned, blocked);
 # totals and tool failures cover every ticket in scope. first_attempt: of the
 # tickets whose first attempt a verifier judged, how many it passed (the
@@ -152,7 +153,8 @@ STAGES_JQ='
      first_attempt: ([$scope[] as $t | first($ev[] | select(.event == "verified" and (.ticket | tostring) == $t and (.attempt // 1) == 1)) | .verdict]
        | {judged: length, passed: (map(select(. == "pass")) | length)}
        | . + {share: (if .judged > 0 then ((.passed / .judged * 100 | round) / 100) else null end)}),
-     tool_failures: ([$tf[]] | add // 0)}'
+     tool_failures: ([$tf[]] | add // 0),
+     tool_failures_by_ticket: ($tf | with_entries(select(.value > 0)))}'
 
 # Tool failures a worker worked around, per ticket: the exit records'
 # permission denials and the hand-ins whose suite host did not answer.
