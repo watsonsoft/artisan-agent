@@ -19,7 +19,9 @@
 #                [--approve] [--by NAME]
 #       add a ticket to the running run. Without --approve it records nothing
 #       and prints the one-line approval: model, estimate and the new run
-#       budget (the scope gate). With --approve the ticket joins the scope at
+#       budget (the scope gate). --approve refuses (6) without
+#       --expected-files: a ticket with none overlaps every other ticket in
+#       wave-width.sh, so it would run alone in every wave it joins (#660). With --approve the ticket joins the scope at
 #       a priority above the plan's (default 1; 0 is a planned ticket), and
 #       dispatches in the next wave ahead of lower-priority tickets. Both the
 #       estimate and the overrun allowance on it join the run budget.
@@ -185,9 +187,11 @@ cmd_add() { # kind run-dir ticket ...
   [ "$(get '.end_gate.status // "" | . == "ended"')" != true ] || refuse "the run has ended"
   [ "$kind" = urgent ] || [ -z "$esc" ] || usage
   [ "$kind" != urgent ] || tests=$(escalation_tests "$t" "$esc" "$files") || exit "$?"
+  [ "$kind" != add ] || [ "$approve" -eq 0 ] || [ -n "$files" ] \
+    || refuse "#$t has no --expected-files: a ticket with none runs alone in every wave it joins; name the paths it will touch (a/,b.sh)"
   approval_line "$kind" "$t" "$model" "$est" "$title"
   if [ "$kind" = add ] && [ "$approve" -eq 0 ]; then
-    echo "Nothing is recorded. Approve with: lever.sh add $RUN_DIR $t --model $model --estimate-usd $est --approve"
+    echo "Nothing is recorded. Approve with: lever.sh add $RUN_DIR $t --model $model --estimate-usd $est --expected-files ${files:-<paths>} --approve"
     return 0
   fi
   mkdir -p "$RUN_DIR/levers"

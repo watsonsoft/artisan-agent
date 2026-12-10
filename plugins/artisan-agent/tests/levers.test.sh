@@ -155,7 +155,7 @@ test_adding_work_shows_a_one_line_approval_and_records_nothing_until_approved() 
 
 test_an_approved_addition_joins_the_scope_and_the_budget_includes_both_estimates() {
   setup_levers
-  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --title "Fix the parser" --approve >/dev/null
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --title "Fix the parser" --expected-files c/ --approve >/dev/null
   assert_eq '["1","3"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")"
   assert_eq 0.9 "$(state_get '.plan.estimate_usd')"
   assert_eq 1.13 "$(state_get '.plan.budget_usd')"
@@ -172,12 +172,29 @@ test_an_approved_addition_joins_the_scope_and_the_budget_includes_both_estimates
   assert_eq "$before" "$(state_sum)"
 }
 
+test_an_approved_addition_without_expected_files_is_refused_and_records_nothing() {
+  setup_levers
+  local before= err=
+  before=$(state_sum)
+  assert_status 6 "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --approve
+  err=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --approve 2>&1 >/dev/null || true)
+  assert_contains "$err" "--expected-files"
+  assert_eq "$before" "$(state_sum)" "nothing recorded"
+  [ ! -e "$RUN_DIR/levers/add-3.json" ] || fail "no lever request is left"
+  # The preview needs none, and its approve line asks for them.
+  local out=
+  out=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4)
+  assert_contains "$out" "--expected-files"
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c/,d.sh --approve >/dev/null
+  assert_eq '["c/","d.sh"]' "$(state_get '.plan.tickets["3"].expected_files' | jq -c .)"
+}
+
 test_a_ticket_added_mid_run_dispatches_in_the_next_wave_ahead_of_lower_priority_tickets() {
   setup_levers '["1","2"]'
-  "$L" add "$RUN_DIR" 4 --model claude-sonnet-5-5 --estimate-usd 0.25 --approve >/dev/null
+  "$L" add "$RUN_DIR" 4 --model claude-sonnet-5-5 --estimate-usd 0.25 --expected-files d/ --approve >/dev/null
   assert_eq "4 1 2" "$("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ' | sed 's/ $//')" "the added ticket leads the frontier"
   # An explicit lower priority than a later addition sorts below it.
-  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.25 --priority 5 --approve >/dev/null
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.25 --priority 5 --expected-files c/ --approve >/dev/null
   assert_eq "3 4 1 2" "$("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ' | sed 's/ $//')"
 }
 
@@ -187,7 +204,7 @@ test_an_addition_made_while_a_wave_holds_the_lock_joins_at_the_orchestrators_swe
   orch=$(start_worker)
   "$SCRIPTS/state.sh" unlock "$RUN_DIR"
   "$SCRIPTS/state.sh" lock "$RUN_DIR" "$orch"
-  ( unset ARTISAN_WRITER_PID; "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --approve >"$TEST_TMPDIR/out" )
+  ( unset ARTISAN_WRITER_PID; "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c/ --approve >"$TEST_TMPDIR/out" )
   assert_contains "$(cat "$TEST_TMPDIR/out")" "orchestrator holds the state lock"
   assert_eq '["1"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")"
   ARTISAN_WRITER_PID=$orch "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard
