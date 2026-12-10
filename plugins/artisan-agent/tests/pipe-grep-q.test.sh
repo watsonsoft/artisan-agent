@@ -5,11 +5,13 @@
 
 LINT="$TESTS_DIR/helpers/pipe-grep-q.awk"
 
-# Every shell file under dir: *.sh, plus extensionless files with a shell shebang.
+# Every shell file under dir: *.sh, plus extensionless files with a shell
+# shebang. The case reads the file's name, not its path: a dot in a folder
+# name (a worktree such as p717-1210-742.1) would hide every extensionless file.
 shell_files() {
   local f= first=
   while IFS= read -r f; do
-    case "$f" in
+    case "${f##*/}" in
       *.sh) printf '%s\n' "$f" ;;
       *.*) ;;
       *) IFS= read -r first < "$f" 2>/dev/null || true
@@ -18,13 +20,32 @@ shell_files() {
   done < <(find "$1" -type f ! -path '*/.git/*')
 }
 
+# hits dir: the lint's hits over every shell file under dir.
+hits() {
+  local files=
+  files=$(shell_files "$1")
+  [ -n "$files" ] || fail "found no shell files under $1"
+  tr '\n' '\0' <<<"$files" | xargs -0 awk -f "$LINT"
+}
+
 test_no_shell_file_pipes_echo_or_printf_into_grep_q() {
-  local files= hits=
-  files=$(shell_files "$PLUGIN_ROOT")
-  [ -n "$files" ] || fail "found no shell files under $PLUGIN_ROOT"
-  hits=$(tr '\n' '\0' <<<"$files" | xargs -0 awk -f "$LINT")
+  local hits=
+  hits=$(hits "$PLUGIN_ROOT")
   [ -z "$hits" ] || fail "echo or printf piped into grep -q (use grep -q PATTERN <<<\"\$text\"):
 $hits"
+}
+
+# A planted tree: a .sh script and an extensionless bash script are walked, a
+# file of another kind is not.
+test_the_walk_finds_a_planted_line_in_a_script_and_a_shebang_file() {
+  local root="$TEST_TMPDIR/plugin" p='|' out=
+  mkdir -p "$root/scripts" "$root/bin" "$root/docs"
+  echo "printf '%s' \"\$x\" $p grep -q y" > "$root/scripts/a.sh"
+  { echo '#!/usr/bin/env bash'; echo "echo \"\$x\" $p grep -Eq y"; } > "$root/bin/tool"
+  echo "printf x $p grep -q y" > "$root/docs/notes.md"
+  out=$(hits "$root" | cut -d: -f1,2 | sort)
+  assert_eq "$root/bin/tool:2
+$root/scripts/a.sh:1" "$out"
 }
 
 # The bad lines are built from parts, so this file holds none of them itself.
@@ -37,13 +58,21 @@ test_the_lint_flags_each_shape_with_file_and_line() {
     echo "if printf '%s' \"\$e\" $p grep -Eiq 'rate limit'; then :; fi"
     echo "printf '%s\\n' \"\$t\" $p grep -E -q x"
     echo "sh -c 'b=\$(cat); echo \"\$b\" $p grep -qiwF z'"
+    echo "printf '%s' \"\$x\" $p grep --quiet y"
+    echo "echo \"\$x\" $p grep -E --silent y"
+    echo "echo \"\$x\" $p egrep -q y"
+    echo "printf '%s' \"\$x\" $p fgrep -qx y"
   } > "$f"
   out=$(awk -f "$LINT" "$f" | cut -d: -f1,2)
   assert_eq "$f:2
 $f:3
 $f:4
 $f:5
-$f:6" "$out"
+$f:6
+$f:7
+$f:8
+$f:9
+$f:10" "$out"
 }
 
 test_the_lint_passes_here_strings_comments_and_other_writers() {
