@@ -135,6 +135,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/wave-lib.sh"
 # shellcheck source=lib/headless-lib.sh
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
+# shellcheck source=lib/adr-lib.sh
+. "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the verifier judges against (#613)
 state_require_jq
 
 DEFAULT_MODEL=claude-sonnet-5-5
@@ -368,6 +370,14 @@ cmd_start() {
     printf -- '- Guardrails that apply to this ticket (an area-scoped one only if the ticket touches its area): run %s resolve --run-dir %s --ticket %s\n' \
       "$SCRIPT_DIR/guardrails.sh" "$RUN_DIR" "$t"
     printf -- '- Expected output (from the plan): %s\n' "$expected"
+    # The ADRs that govern the ticket, from the main checkout's docs/adr now,
+    # so one written after the ticket was published counts too (#613).
+    local adrs=""
+    adrs=$(governing_adrs "$MAIN" "$t" "$repo" "$path" "$title" "$expected" \
+      "$(get --arg t "$t" '.plan.tickets[$t].expected_files // null | tojson')")
+    if [ -n "$adrs" ]; then
+      printf -- '- ADRs that govern this ticket, including any written after it was published. Read each and judge the work against each: a criterion met in a way that works against one is unmet, and its evidence names the ADR:\n%s\n' "$adrs"
+    fi
     printf -- '- Dependencies (such as node_modules) are installed by the project'"'"'s worktree_setup before you start. "Not found" or a missing module is a setup failure, not a code failure: say so in notes and never mark a criterion unmet for it.\n'
     [ -z "$suite" ] || printf -- '- The full suite: %s\n' "$suite"
     printf -- '- The worker'"'"'s evidence record (a claim to check, not proof): %s\n' "$result"
