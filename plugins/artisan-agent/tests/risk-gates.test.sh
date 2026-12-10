@@ -434,3 +434,24 @@ test_changing_an_after_the_fact_card_at_the_end_gate_opens_a_rework_naming_the_t
   assert_contains "$body" "## Built on the old choice"
   assert_contains "$body" "- #2 (Ticket 2)"
 }
+
+test_a_ticket_built_on_an_after_the_fact_risk_gate_is_told_the_provisional_choice() {
+  setup_risk '[{"kind": "risk", "after": "1", "tests": ["new-seam"]}, {"kind": "end"}]'
+  merged_with_cards 1 none
+  "$G" sync "$RUN_DIR" >/dev/null
+  # #1 merged into run/r1 for real, so #2 may be dispatched on it.
+  local sha=
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  branch_with_commit 1
+  sha=$(merge_ticket 1) || fail "merge failed"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].merge_commit = $c' --arg c "$sha"
+  local script="$TEST_TMPDIR/worker.sh" prompt=
+  echo 'exit 0' >"$script"
+  export FAKE_CLAUDE_SCRIPT_WORKER=$script
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 2 >/dev/null || fail "dispatch #2 failed"
+  prompt=$(cat "$RUN_DIR/prompts/2.1.md")
+  assert_contains "$prompt" "You build on choices the Artisan has not reviewed yet"
+  assert_contains "$prompt" "  - #1, risk gate risk-1: Where does the export seam go? → to_csv()"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 4 >/dev/null 2>&1 || true
+  [ ! -f "$RUN_DIR/prompts/4.1.md" ] || assert_not_contains "$(cat "$RUN_DIR/prompts/4.1.md")" "not reviewed yet"
+}
