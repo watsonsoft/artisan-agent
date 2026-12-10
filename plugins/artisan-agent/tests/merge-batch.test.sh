@@ -406,3 +406,30 @@ test_mb_a_red_ticket_the_queue_took_is_the_only_one_charged() {
   # The batch is red and [1] green, so 2 is the red ticket without a gate of its own.
   assert_eq '[["1","2"],["1"]]' "$(state_get '[.events[] | select(.event == "merge-gate") | .tickets] | tojson')"
 }
+
+# #573: #2's worker merged the integration branch while #3's merge was on it,
+# and that merge was undone since. The batch leaves #2 out, blocked with a
+# decision, and merges #1 without #3's commits.
+test_mb_a_ticket_carrying_an_undone_merge_is_left_out_of_the_batch_with_a_decision() {
+  setup_batch
+  local iwt= undone=
+  iwt=$(state_get '.integration.worktree')
+  git_quiet -C "$iwt" checkout -q -b side3
+  echo three >"$iwt/t3.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -q -m "worker 3"
+  git_quiet -C "$iwt" checkout -q run/r1
+  git_quiet -C "$iwt" merge -q --no-ff -m "Merge #3 (Ticket 3) into run/r1" side3
+  undone=$(git -C "$iwt" rev-parse HEAD)
+  git_quiet -C "$iwt" reset -q --hard HEAD^1
+  ready 1 a.txt
+  WORKER_CARRY=$undone ready 2 b.txt
+  merge_batch 1 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged blocked" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_contains "$(state_get '.tickets["2"].blocked_reason')" "undone merge of #3"
+  assert_eq "exception 2" "$(state_get '.decisions[-1] | "\(.kind) \(.ticket)"')"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "#2 not merged"
+  git -C "$PROJECT" merge-base --is-ancestor "$undone" run/r1 && fail "#3's undone merge came back"
+  true
+}

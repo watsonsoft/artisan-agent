@@ -151,7 +151,11 @@
 #       whose merge turns a green tip red is found: it alone is undone and
 #       blocked, and the tickets after it are merged afresh without it and
 #       gated again. A ticket that conflicts while building is left out, to
-#       be merged alone (the conflict path below). Prints one line per
+#       be merged alone (the conflict path below). A ticket whose branch
+#       carries an undone merge (a "Merge #<n> (...) into <integration
+#       branch>" commit the integration branch no longer has, #573) is never
+#       merged: it is blocked with an exception decision, left out of a merge
+#       batch, and a ticket merging alone exits 6. Prints one line per
 #       ticket: "#<t> merged <commit>", "#<t> red" or "#<t> left out:
 #       conflict in <paths>; merge it alone (...)". 0 none red, 7 one red,
 #       19 parked on CI (the tickets not merged stay returned; merge them
@@ -1777,6 +1781,40 @@ merge_queue() {
       done
 }
 
+# undone_merges worktree branch ticket: the other tickets whose undone merges
+# the branch carries, one "#<n>" each, comma-separated (#573). Only the gate
+# makes "Merge #<n> (...) into <integration branch>" commits, on the
+# integration branch, so a branch carrying one the integration branch (the
+# worktree's HEAD) lacks took it from there while it was on it. It was undone
+# (a red or abandoned gate) when the tip it merged (its second parent) is not
+# on the integration branch either; a merge commit remade on the same tip (a
+# rebuilt merge batch, a retried gate) undid no work. The ticket's own merges
+# bring back only its own work.
+undone_merges() {
+  local ib= p2= subject= n= out=""
+  ib=$(integration_branch)
+  while read -r _ p2 subject; do
+    case "$subject" in "Merge #"*" ("*") into $ib") ;; *) continue ;; esac
+    n=${subject#Merge #}
+    n=${n%% *}
+    case "$n" in "$3" | *[!0-9]* | "") continue ;; esac
+    case ", $out, " in *", #$n, "*) continue ;; esac
+    ! git -C "$1" merge-base --is-ancestor "$p2" HEAD 2>/dev/null || continue
+    out="${out:+$out, }#$n"
+  done < <(git -C "$1" log --merges --format='%P %s' "HEAD..$2" 2>/dev/null)
+  printf '%s\n' "$out"
+}
+
+# refuse_undone ticket worktree branch: 0 when the branch carries no undone
+# merge. Otherwise the ticket is blocked, with an exception decision, and 1.
+refuse_undone() {
+  local undone=
+  undone=$(undone_merges "$2" "$3" "$1")
+  [ -n "$undone" ] || return 0
+  block "$1" "its branch carries the undone merge of $undone (it merged the integration branch while that merge was on it); merging it would bring that work back. Rebuild the branch without it"
+  return 1
+}
+
 # merge_one ticket wait: a merge batch of one, the merge as it always was.
 merge_one() {
   local t="$1" wait="$2"
@@ -1828,6 +1866,8 @@ merge_one() {
       return 0
     fi
   fi
+  refuse_undone "$t" "$wt" "$branch" \
+    || state_die 6 "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')"
   if ! git -C "$wt" merge --no-ff --no-edit -m "Merge #$t ($title) into $ib" "$branch" >/dev/null 2>&1; then
     local paths= pjson=
     pjson=$(unmerged_json "$wt")
@@ -2176,6 +2216,14 @@ batch_start() {
   done
   abandon_pending_resolution "$wt"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
+  # A ticket whose branch carries an undone merge is left out, blocked (#573).
+  for t in $(jq -r '.[]' <<<"$list"); do
+    refuse_undone "$t" "$wt" "$(get --arg t "$t" '.tickets[$t].branch')" && continue
+    echo "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')" >&2
+    list=$(jq -c --arg t "$t" 'map(select(. != $t))' <<<"$list")
+    attempts=$(jq -c --arg t "$t" 'del(.[$t])' <<<"$attempts")
+  done
+  [ "$list" != '[]' ] || state_die 6 "wave.sh: nothing merged: every ticket named carries an undone merge"
   pre=$(git -C "$wt" rev-parse HEAD)
   id=$(( $(get '[.events[] | select(.event == "merge-batch")] | length') + 1 ))
   # Recorded before anything is merged, to be built (rebuild) by batch_run:
