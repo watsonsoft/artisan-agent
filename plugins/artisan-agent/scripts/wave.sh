@@ -60,6 +60,12 @@
 #       (#447): "red merge gate: #<t>: failing: <tests>; <what happens next>",
 #       or "unreadable merge gate: #<t>: ..." when the gate named no test.
 #       Wait again to keep watching; status lists unreadable gates.
+#       It returns the same way once the sweep has logged a finding or
+#       question (#603): it waits ARTISAN_FINDINGS_SETTLE seconds (default 30)
+#       for the ones that come with it, then prints one line each,
+#       "finding from #<t>: <title>" or "question from #<t>: <title>". Each is
+#       printed once, by whichever waiter sees it first (findings.seen in the
+#       run folder); any not yet printed come before the end line.
 #   wave.sh status <run-dir>
 #       how the run stands, from files only: the orchestrator's exit record
 #       and classification, then (once it has ended) the reconciler (git, the
