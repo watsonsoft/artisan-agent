@@ -3,7 +3,7 @@ the chat round, the satisfaction record and its triggers, and the edits a
 kept lesson makes. retro.sh calls it; nothing here touches git or the tracker.
 
 Usage (python3 -I retro.py <command> ...):
-  facts <state.json> <jobs.md> [<actions.jsonl>] [<misses.jsonl>] [<satisfaction.jsonl>] [<denied.json>]
+  facts <state.json> <jobs.md> [<actions.jsonl>] [<misses.jsonl>] [<satisfaction.jsonl>] [<denied.json>] [<stages.json>]
       the run's facts and signals as JSON; the leverage trend reads earlier
       runs' facts from the satisfaction record; a non-empty denied.json (the
       tools the preparer was denied) marks the focus shares incomplete
@@ -372,7 +372,19 @@ def gate_changed(s, d):
     return bool(g and (g.get("reworks") or any(x.get("outcome") == "change" for x in g.get("decisions") or [])))
 
 
-def facts(state_path, jobs_md, actions_path=None, misses_path=None, history_path=None, denied_path=None):
+def stages_facts(path):
+    """The run's time by stage, its first-attempt verifier pass share and the
+    tool failures workers worked around, from stages.sh json (#710)."""
+    v = load(path, {}) if path else None
+    if not isinstance(v, dict) or not v:
+        return None
+    return {"totals_minutes": v.get("totals_minutes") or {},
+            "first_attempt": v.get("first_attempt"),
+            "tool_failures": v.get("tool_failures", 0),
+            "tool_failures_by_ticket": v.get("tool_failures_by_ticket") or {}}
+
+
+def facts(state_path, jobs_md, actions_path=None, misses_path=None, history_path=None, denied_path=None, stages_path=None):
     s = load(state_path)
     jobs = job_focuses(jobs_md)
     plan = s.get("plan") or {}
@@ -471,6 +483,7 @@ def facts(state_path, jobs_md, actions_path=None, misses_path=None, history_path
         "merge_gates": gate_limit(s, merge_gate_costs(s, len(merged))),
         "artisan_wait": artisan_wait(s),
         "open_decision_wait": open_decision_wait(s),
+        "stages": stages_facts(stages_path),
     }
 
 
@@ -1274,8 +1287,8 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     cmd, args = argv[1], argv[2:]
-    if cmd == "facts" and 2 <= len(args) <= 6:
-        print(json.dumps(facts(*(args + [None] * (6 - len(args)))), indent=2))
+    if cmd == "facts" and 2 <= len(args) <= 7:
+        print(json.dumps(facts(*(args + [None] * (7 - len(args)))), indent=2))
         return 0
     if cmd == "chat-turns" and len(args) == 1:
         return chat_turns(args[0])
