@@ -553,6 +553,27 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
 }
 
+# The same when one check is reused and the other two rerun joined (#740).
+test_ws_a_green_joined_rerun_beside_a_reused_check_is_ledgered_under_each_command() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `echo ok`: proven to fail on 2026-11-22, breaking: w\n- `test ! -e %s/flaky && echo a`: proven to fail on 2026-11-22, breaking: x\n- `test ! -e %s/flaky && echo b`: proven to fail on 2026-11-22, breaking: y\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "one steady check, two flaky"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  touch "$TEST_TMPDIR/flaky"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  for f in "$ARTISAN_RUN_DIR"/ledger/*.json; do
+    jq '.written_at = "2026-01-01T00:00:00Z"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  done
+  rm "$TEST_TMPDIR/flaky"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true 1" "$(jq -r '"\(.where) \(.passed) \(.ledger_reused | length)"' <<<"$OUT")" "two checks rerun joined, one reused"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "ledger true 3" "$(jq -r '"\(.where) \(.passed) \(.ledger | length)"' <<<"$OUT")" "every check's green entry is reused"
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
 # A red joined rerun can't say which check failed, so it adds no entry under a
 # check's own command (#740).
 test_ws_a_red_joined_rerun_adds_no_entry_under_a_checks_own_command() {
