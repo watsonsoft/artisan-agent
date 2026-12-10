@@ -170,3 +170,73 @@ test_every_adr_in_the_repo_has_a_subject() {
     | jq -r --slurpfile s "$REPO_ADRS/subjects.json" '.[] | select(($s[0][.number].terms // []) | length == 0) | .file')
   assert_eq "" "$missing" "ADRs with no terms in docs/adr/subjects.json"
 }
+
+# #739: a project with ADRs and no subjects entry for them gets a drafted
+# entry per ADR, to show the Artisan; nothing is written until a yes.
+seed_repo_adrs() {
+  RROOT="$TEST_TMPDIR/proj"
+  RADRS="$RROOT/docs/adr"
+  mkdir -p "$RADRS" "$RROOT/scripts"
+  : >"$RROOT/scripts/run-lock.sh"
+  printf '# One run at a time\n\nTake the lock with `run-lock.sh` in `scripts/run-lock.sh`; see `scripts/gone.sh` and `docs/`.\n' >"$RADRS/0001-one-run.md"
+  printf '# Bash 3.2 scripts\n\nbody\n' >"$RADRS/0002-bash.md"
+}
+
+test_unmapped_drafts_an_entry_for_each_adr_without_one() {
+  seed_repo_adrs
+  local out=
+  out=$("$AC" unmapped --adr-dir "$RADRS")
+  assert_eq "0001 0002" "$(jq -r 'map(.number) | join(" ")' <<<"$out")"
+  assert_eq '{"terms":["One run at a time","run-lock.sh"],"paths":["scripts/run-lock.sh"]}' "$(jq -c '.[0].draft' <<<"$out")"
+  assert_eq '{"terms":["Bash 3.2 scripts"],"paths":[]}' "$(jq -c '.[1].draft' <<<"$out")"
+  assert_eq "0001-one-run.md" "$(jq -r '.[0].file' <<<"$out")"
+  # an ADR that has an entry is not listed; the drafts are not written
+  printf '{"0001": {"terms": ["run lock"], "paths": []}}\n' >"$RADRS/subjects.json"
+  assert_eq "0002" "$("$AC" unmapped --adr-dir "$RADRS" | jq -r 'map(.number) | join(" ")')"
+  assert_eq '{"0001": {"terms": ["run lock"], "paths": []}}' "$(cat "$RADRS/subjects.json")"
+}
+
+test_unmapped_with_no_adr_dir_lists_nothing() {
+  assert_eq "[]" "$("$AC" unmapped --adr-dir "$TEST_TMPDIR/none/docs/adr")"
+}
+
+test_render_lists_adrs_without_a_subjects_entry_with_a_draft_each() {
+  seed_repo_adrs
+  printf '{"0001": {"terms": ["run lock"], "paths": []}}\n' >"$RADRS/subjects.json"
+  echo '{"plan_adrs": [], "tickets": [], "gaps": []}' >"$TEST_TMPDIR/c.json"
+  local out=; out=$("$AC" render "$TEST_TMPDIR/c.json" --adr-dir "$RADRS")
+  assert_contains "$out" "### ADRs without a subjects entry"
+  assert_contains "$out" '| 0002 | Bash 3.2 scripts | terms: "Bash 3.2 scripts"; paths: none |'
+  assert_not_contains "$out" "| 0001 | One run"
+  # every ADR mapped: said plainly
+  printf '{"0001": {"terms": ["a"]}, "0002": {"terms": ["b"]}}\n' >"$RADRS/subjects.json"
+  assert_contains "$("$AC" render "$TEST_TMPDIR/c.json" --adr-dir "$RADRS")" "Every ADR has a subjects entry."
+}
+
+test_render_with_no_adr_dir_has_no_subjects_section() {
+  echo '{"plan_adrs": [], "tickets": [], "gaps": []}' >"$TEST_TMPDIR/c.json"
+  assert_not_contains "$("$AC" render "$TEST_TMPDIR/c.json" --adr-dir "$TEST_TMPDIR/none/docs/adr")" "subjects entry"
+}
+
+test_subjects_add_writes_approved_entries_and_keeps_existing_ones() {
+  seed_repo_adrs
+  printf '{"0001": {"terms": ["run lock"], "paths": []}}\n' >"$RADRS/subjects.json"
+  printf '{"0001": {"terms": ["other"], "paths": []}, "0002": {"terms": ["bash 3.2"], "paths": ["scripts/*.sh"]}}\n' >"$TEST_TMPDIR/approved.json"
+  local out=; out=$("$AC" subjects-add "$TEST_TMPDIR/approved.json" --adr-dir "$RADRS")
+  assert_contains "$out" "changed: docs/adr/subjects.json has 0002"
+  assert_contains "$out" "kept: 0001"
+  assert_eq '["run lock"]' "$(jq -c '."0001".terms' "$RADRS/subjects.json")"
+  assert_eq '["scripts/*.sh"]' "$(jq -c '."0002".paths' "$RADRS/subjects.json")"
+  # a rerun changes nothing; an unknown ADR is refused, writing nothing
+  assert_not_contains "$("$AC" subjects-add "$TEST_TMPDIR/approved.json" --adr-dir "$RADRS")" "changed:"
+  printf '{"0009": {"terms": ["x"]}}\n' >"$TEST_TMPDIR/bad.json"
+  assert_status 1 "$AC" subjects-add "$TEST_TMPDIR/bad.json" --adr-dir "$RADRS"
+  assert_eq "null" "$(jq -c '."0009"' "$RADRS/subjects.json")"
+}
+
+test_subjects_add_creates_the_file_with_its_about_line() {
+  seed_repo_adrs
+  printf '{"0002": {"terms": ["bash 3.2"], "paths": []}}\n' >"$TEST_TMPDIR/approved.json"
+  "$AC" subjects-add "$TEST_TMPDIR/approved.json" --adr-dir "$RADRS" >/dev/null
+  assert_eq '_about 0002' "$(jq -r 'keys_unsorted | join(" ")' "$RADRS/subjects.json")"
+}
