@@ -75,13 +75,13 @@ cmd_pending() {
     | {from: $f.from, seq: $f.seq, target: $t, action: $action, title: ($f.title // $f.raw // "untitled")}
       + (if $action == "relay" then {
           name: ("worker-" + $t),
-          message: ("FINDING from #\($f.from): \($f.title // "untitled"). \($f.why // "") This concerns your ticket #\($t). Take it as a fact. If it means a design or interface change, stop and record the question; do not reply or negotiate with the other worker.")
+          message: ("FINDING from \($f.from | if test("^[0-9]+$") then "#" + . else . end): \($f.title // "untitled"). \($f.why // "") This concerns your ticket #\($t). Take it as a fact. If it means a design or interface change, stop and record the question; do not reply or negotiate with the other worker.")
         } else {} end)' "$FILE"
 }
 
 cmd_mark() {
   [ $# -eq 4 ] || state_usage "$0"
-  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv="" by= same=
+  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv="" by= same= src=$1
   local -a fargs=()
   case "$action" in relay | comment | triage) ;; *) state_usage "$0" ;; esac
   line=$(cmd_pending | jq -c --arg f "$from" --argjson s "$seq" --arg t "$target" \
@@ -90,15 +90,17 @@ cmd_mark() {
   repo=$(jq -r '.repo' "$FILE")
   title=$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .title // "untitled"' "$FILE")
   why=$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .why // ""' "$FILE")
-  # Only a ticket source takes a comment or lends its board fields (#592).
+  # Only a ticket source takes a comment or lends its board fields (#592),
+  # and only a ticket source is named with a "#" (#735).
+  ! state_is_uint "$from" || src="#$from"
   case "$action" in
     relay)
       ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Relayed to the worker on #$target." >/dev/null || state_die 1 "could not comment on #$from"
-      gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why Relayed to this ticket's worker." >/dev/null || state_die 1 "could not comment on #$target"
+      gh issue comment "$target" -R "$repo" --body "Finding from $src: $title. $why Relayed to this ticket's worker." >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     comment)
       ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Logged on #$target." >/dev/null || state_die 1 "could not comment on #$from"
-      gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
+      gh issue comment "$target" -R "$repo" --body "Finding from $src: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     triage)
       if state_is_uint "$from"; then by="the worker on #$from while building"; else by="$from"; fi
@@ -137,7 +139,7 @@ Needs triage before it can join any run."
         '.findings[] | select(.from == $f and .seq == $s) | (.fields // {}) | objects | to_entries[] | select(.value | type == "string" and . != "") | "\(.key)=\(.value)"' "$FILE")
       ! state_is_uint "$from" || fargs+=(--from "$from")
       issue=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind finding --run-dir "$RUN_DIR" \
-        ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from $(state_is_uint "$from" && echo "#")$from: $title" --body-file - <<<"$body" --label needs-triage) \
+        ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from $src: $title" --body-file - <<<"$body" --label needs-triage) \
         || state_die 1 "could not file the finding for triage"
       ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
       fi
