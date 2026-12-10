@@ -281,6 +281,7 @@ test_set_plan_refuses_an_unknown_field_a_bad_gate_and_a_ticket_outside_the_plan(
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 10 model opus
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" max_agents 3
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 10 gates '[]'
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" "" expected_files a.sh
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"exception"}]'
   assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates 'not json'
   assert_status 4 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" 99 expected_files a.sh

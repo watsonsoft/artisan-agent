@@ -287,26 +287,25 @@ cmd_set_plan() {
         || state_die 2 "state.sh: gates is a JSON array of gate objects, each with kind slice, risk or end (references/state-file.md, plan.gates): $2"
       ;;
     *)
+      state_is_uint "$1" \
+        || state_die 2 "state.sh: set-plan changes a ticket's expected_files or the plan's gates, not $1"
       t=$1
       [ $# -ge 2 ] || usage
       field=$2
       shift 2
-      case "$field" in
-        expected_files) value=$(jq -cn '$ARGS.positional' --args "$@") ;;
-        *) state_die 2 "state.sh: set-plan changes a ticket's expected_files or the plan's gates, not $field" ;;
-      esac
+      [ "$field" = expected_files ] \
+        || state_die 2 "state.sh: set-plan changes a ticket's expected_files or the plan's gates, not $field"
+      value=$(jq -cn '$ARGS.positional' --args "$@")
       ;;
   esac
-  [ -z "$t" ] || state_is_uint "$t" || state_die 2 "state.sh: set-plan: $t is not a field (gates) or a ticket number"
-  case "$t:$field" in
-    :expected_files | ?*:gates) state_die 2 "state.sh: set-plan: gates belong to the plan, expected_files to a ticket" ;;
-  esac
   state_require_run_dir "$run_dir"
-  [ -z "$t" ] || require_in_scope "$run_dir" "$t"
   state_with_lock "$run_dir" set_plan_write "$run_dir" "$t" "$field" "$value" "$by"
 }
 
 set_plan_write() { # run_dir ticket-or-empty field value-json by. Caller holds the lock.
+  # The scope check under the lock, so a ticket the orchestrator just took out
+  # of the plan is refused, not written back in.
+  [ -z "$2" ] || require_in_scope "$1" "$2"
   state_apply "$1" "$STATE_JQ_DEFS"'
     (if $t == "" then [$f] else ["tickets", $t, $f] end) as $path
     | (.plan | getpath($path)) as $old
