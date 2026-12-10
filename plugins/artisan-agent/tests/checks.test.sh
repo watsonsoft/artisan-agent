@@ -364,6 +364,44 @@ test_c_lookup_offers_a_non_hermetic_entry_only_in_its_own_environment() {
   assert_eq 0 "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree 0000 --command 'echo unit ok' | jq length)" "another tree"
 }
 
+# A red then a green entry for one check and tree, from two environments (a
+# hermetic check is offered in both), written in the same second (#747).
+# The green entry's file is renamed to sort first, so a tie on written_at
+# alone would leave the red one last.
+test_c_lookup_puts_a_green_entry_written_after_a_red_one_in_the_same_second_last() {
+  ledger_project
+  printf '## Checks\n\n- `test ! -e ../flaky && echo ok`: x\n' >p/CODING_STANDARDS.md
+  git -C p -c user.name=t -c user.email=t@t commit -qam flaky
+  touch flaky
+  ARTISAN_HOST_OS=macos "$CHECKS" run --dir p --in p --ledger led >/dev/null || true
+  mv led/*.json led/z.json
+  rm flaky
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local green=
+  green=$(grep -l '"passed": true' led/*.json)
+  mv "$green" led/0.json
+  local at=
+  at=$(jq -r .written_at led/0.json)
+  jq --arg at "$at" '.written_at = $at' led/z.json >led/z.tmp && mv led/z.tmp led/z.json
+  local tree=
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  assert_eq '[false,true]' "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'test ! -e ../flaky && echo ok' | jq -c 'map(.passed)')" "the green entry is the newest"
+}
+
+# An older ledger's entries carry whole-second written_at and no seq: they
+# still read, newest written_at last (#747).
+test_c_lookup_reads_an_older_ledger_without_seq_newest_last() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local f= tree=
+  f=$(grep -l '"echo unit ok"' led/*.json)
+  jq '.written_at = "2026-01-01T00:00:02Z" | .passed = true | del(.seq)' "$f" >led/a.json
+  jq '.written_at = "2026-01-01T00:00:01Z" | .passed = false | .environment.os = "macos" | del(.seq)' "$f" >led/b.json
+  rm -f led/*.json.tmp* "$f"
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  assert_eq '[false,true]' "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok' | jq -c 'map(.passed)')"
+}
+
 test_c_a_suite_joining_a_non_hermetic_check_is_offered_only_in_its_own_environment() {
   ledger_project
   local suite= tree= out=

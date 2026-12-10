@@ -538,11 +538,6 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   touch "$TEST_TMPDIR/flaky"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
-  # written_at has one-second resolution: date the red entries a second back,
-  # so the green ones below can't share their second and tie with them
-  for f in "$ARTISAN_RUN_DIR"/ledger/*.json; do
-    jq '.written_at = "2026-01-01T00:00:00Z"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
-  done
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
@@ -561,9 +556,6 @@ test_ws_a_green_joined_rerun_beside_a_reused_check_is_ledgered_under_each_comman
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   touch "$TEST_TMPDIR/flaky"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
-  for f in "$ARTISAN_RUN_DIR"/ledger/*.json; do
-    jq '.written_at = "2026-01-01T00:00:00Z"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
-  done
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
