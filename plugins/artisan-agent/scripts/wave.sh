@@ -68,11 +68,12 @@
 #       ("next: wait (no waiter running: start wave.sh wait <run-dir> in the
 #       background)" while the orchestrator runs and no live wave.sh wait in
 #       waiter.pid waits on it, #237), then a
-#       ticket table, then the status view (stages.sh status, #710): a "Time
-#       by stage:" line and each open ticket's stage, minutes in it, what it
-#       waits on and its tool failures worked around; after a "Human checks: N open (next slice gate, end
+#       ticket table, after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
+#       Last comes the status view (stages.sh status, #710): a "Time by
+#       stage:" line, then each open ticket's stage, the minutes in it, what
+#       it waits on and the tool failures its workers worked around.
 #       "parked" (with a line naming it) means the merge gate
 #       on CI got no verdict ("parked ci: ...", cleared with unpark-ci), or
 #       merging is parked on a red base and nothing else can run ("parked
@@ -2974,8 +2975,7 @@ cmd_report() {
   # The run's time by stage (#710): its summary line, and the view behind it.
   local stages=
   stages=$("$SCRIPT_DIR/stages.sh" json "$RUN_DIR" 2>/dev/null) || stages=null
-  stages=$(jq -c --arg line "$("$SCRIPT_DIR/stages.sh" summary "$RUN_DIR" 2>/dev/null || true)" \
-    'if . == null then null else {summary: $line, totals_minutes, first_attempt, tool_failures, tickets} end' <<<"$stages")
+  stages=$(jq -c 'if . == null then null else {summary, totals_minutes, first_attempt, tool_failures, tickets} end' <<<"$stages")
   jq --argjson stages "$stages" "$STATE_JQ_DEFS"'{
     run_id, wave: ((.orchestrators // []) | last | .wave // null),
     integration: .integration,

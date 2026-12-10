@@ -61,6 +61,10 @@ test_a_ticket_in_a_ci_merge_gate_waits_on_its_run() {
   assert_eq in_gate "$(jq -r '.tickets["10"].stage' <<<"$out")"
   assert_eq 20 "$(jq -r '.tickets["10"].minutes' <<<"$out")"
   assert_eq https://github.com/o/r/actions/runs/7 "$(jq -r '.tickets["10"].waits_on' <<<"$out")"
+  # Before the gate knows its run: the gate workflow's runs on its branch.
+  set_state '.repo = "o/r" | del(.merge_gate.url)'
+  assert_eq "https://github.com/o/r/actions/workflows/gate.yml?query=branch%3Aci%2Fx" \
+    "$(stages json | jq -r '.tickets["10"].waits_on')"
 }
 
 test_a_blocked_ticket_waits_on_a_review_and_names_its_gate_issue() {

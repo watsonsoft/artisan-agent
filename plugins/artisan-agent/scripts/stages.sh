@@ -31,7 +31,7 @@
 # ticket's next stage, or to now for its last.
 #
 # JSON shape:
-#   {now, tickets: {<t>: {status, stage, since, minutes, waits_on, tool_failures}},
+#   {now, summary (the "Time by stage:" line), tickets: {<t>: {status, stage, since, minutes, waits_on, tool_failures}},
 #    totals_seconds: {<stage>: seconds}, totals_minutes: {<stage>: minutes},
 #    first_attempt: {judged, passed, share}, tool_failures: N,
 #    tool_failures_by_ticket: {<t>: N}}
@@ -106,8 +106,12 @@ STAGES_JQ='
     elif $stage == "in_gate" then
       ((.merge_gate // null) as $g
        | if $g != null and ([$g.ticket // empty] + ($g.tickets // []) | map(tostring) | index($t)) then
-           ($g.url // (if ($g.mode // "") == "ci" then "CI run of \($g.workflow // "the gate workflow") on \($g.branch // "its branch")"
-                       else "the local suite" end))
+           # The run URL once the gate has it, else the gate workflow
+           # runs on the gate branch: a link to the run before its id is known.
+           ($g.url // (if ($g.mode // "") != "ci" then "the local suite"
+                       elif $g.workflow and $g.branch and .repo then
+                         "https://github.com/\(.repo)/actions/workflows/\($g.workflow)?query=branch%3A\($g.branch | @uri)"
+                       else "CI run of \($g.workflow // "the gate workflow") on \($g.branch // "its branch")" end))
          else "the merge gate" end)
     elif $stage == "waiting_on_review" then
       (gate_issue($t)
@@ -154,7 +158,9 @@ STAGES_JQ='
        | {judged: length, passed: (map(select(. == "pass")) | length)}
        | . + {share: (if .judged > 0 then ((.passed / .judged * 100 | round) / 100) else null end)}),
      tool_failures: ([$tf[]] | add // 0),
-     tool_failures_by_ticket: ($tf | with_entries(select(.value > 0)))}'
+     tool_failures_by_ticket: ($tf | with_entries(select(.value > 0)))}
+  | .summary = "Time by stage: " + ([.totals_minutes | to_entries[] | "\(.key | stage_name) \(.value | hm)"]
+      | if length == 0 then "nothing yet" else join(", ") end)'
 
 # Tool failures a worker worked around, per ticket: the exit records'
 # permission denials and the hand-ins whose suite host did not answer.
@@ -176,7 +182,7 @@ tool_failures() { # run-dir
 view_json() { # run-dir
   local file="$1/state.json"
   [ -f "$file" ] || { echo "stages.sh: no state file at $file" >&2; exit 4; }
-  jq --argjson now "$(state_now)" --argjson tf "$(tool_failures "$1")" "$STAGES_JQ" "$file"
+  jq --argjson now "$(state_now)" --argjson tf "$(tool_failures "$1")" "$LABEL_JQ$STAGES_JQ" "$file"
 }
 
 # shellcheck disable=SC2016
@@ -185,20 +191,16 @@ LABEL_JQ='def stage_name: {queued: "queued", building: "building", hand_in_check
     in_gate: "in the gate", waiting_on_review: "waiting on a review"}[.] // .;
   def hm: if . >= 60 then "\(. / 60 | floor)h\(. % 60)m" else "\(.)m" end;'
 
-summary_line() { # view-json
-  jq -r "$LABEL_JQ"'"Time by stage: " + ([.totals_minutes | to_entries[] | "\(.key | stage_name) \(.value | hm)"]
-      | if length == 0 then "nothing yet" else join(", ") end)' <<<"$1"
-}
 
 [ $# -eq 2 ] || usage
 cmd=$1
 run_dir=$2
 case "$cmd" in
   json) view_json "$run_dir" ;;
-  summary) summary_line "$(view_json "$run_dir")" ;;
+  summary) view_json "$run_dir" | jq -r .summary ;;
   status)
     view=$(view_json "$run_dir")
-    summary_line "$view"
+    jq -r .summary <<<"$view"
     jq -r "$LABEL_JQ"'.tickets | to_entries | select(length > 0)
       | "", "| Ticket | Stage | Minutes | Waits on | Tool failures |", "|---|---|---|---|---|",
         (.[] | "| #\(.key) | \(.value.stage | stage_name) | \(.value.minutes) | \(.value.waits_on) | \(.value.tool_failures) |")' <<<"$view"
