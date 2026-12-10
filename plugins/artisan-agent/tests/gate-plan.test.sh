@@ -61,6 +61,7 @@ test_the_artisan_removes_slice_risk_and_end_gates() {
   "$GP" remove draft.json end >/dev/null
   "$GP" remove draft.json slice-2 >/dev/null
   assert_eq '[{"kind":"slice","slice":"export"},{"kind":"risk","after":"3","tests":["judgement-criteria","vocabulary-adr"]}]' "$(jq -c .gates draft.json)"
+  assert_eq true "$(jq .end_gate_removed draft.json)" "plan.sh build reads it to leave the end gate out"
 }
 
 test_an_exception_gate_can_never_be_removed() {
