@@ -62,8 +62,9 @@ small_run_tickets: 3
 # waiting on it after the fact. Those tickets are dispatched on its cards,
 # and the cards come to the end gate listing them; a changed card opens a
 # rework ticket. true makes a risk gate hold its dependents until the
-# Artisan answers it, as before. Source: run p565-1207, where the Artisan
-# kept 16 of 17 risk gates unchanged and one held the run for 11.3 hours.
+# Artisan answers it, as every risk gate did before #705. Source: run
+# p565-1207, a 2026-12 artisan-agent run in which the Artisan kept 16 of 17
+# risk gates unchanged and one held the run for 11.3 hours.
 blocking_risk_gates: false
 
 # The orchestrator's turn budget (#175): wave.sh launch gives each wave's

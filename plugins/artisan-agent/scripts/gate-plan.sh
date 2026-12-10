@@ -82,8 +82,8 @@ JQ_DEFS="$GATE_FOLD_JQ"'
           | select(($d.tickets[.].blocked_by // []) | map(tostring) | any(. as $b | $ts | index($b) != null))] as $w
        | {key: $ids[$k], value: fold_into($g + {tickets: $ts, blocking: ($d.blocking_risk_gates // false)}; $gs; $w; [])}]
     | from_entries;
-  # The risk gates with a ticket in scope waiting on them, which fold into the
-  # end gate reviewed after the fact (#705) rather than as nothing waits.
+  # The risk gates a ticket in scope waits on. They fold into the end gate to
+  # be reviewed after the fact (#705), not because nothing waits on them.
   def waited_on($d): . as $d | ids as $ids
     | [.gates // [] | to_entries[] | select(.value.kind == "risk") | .key as $k
        | (.value | gate_ts($d)) as $ts
