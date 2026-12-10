@@ -368,6 +368,16 @@ test_a_hand_off_with_only_the_hands_on_ticket_and_its_dependents_launches_nothin
   held_case "no queued ticket can dispatch: #11 (the Artisan's hands-on ticket), #12 (behind #11)"
 }
 
+test_a_hand_off_with_only_a_ready_for_human_ticket_not_yet_set_up_launches_nothing() {
+  held_setup
+  # 11 is labelled ready-for-human on the tracker (the reconciler recorded
+  # it), but human.sh setup has not reached it: no human record, not the
+  # plan's pick. 12 waits on it; 10 is done (#736).
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["10"].status = "merged"
+    | .tickets["11"].ready_for_human = true | .tickets["12"].blocked_by = [11]'
+  held_case "no queued ticket can dispatch: #11 (the Artisan's hands-on ticket), #12 (behind #11)"
+}
+
 test_a_hand_off_with_only_tickets_behind_a_blocked_one_launches_nothing() {
   held_setup
   # 10 failed its attempts (blocked); 11 waits on it, 12 on 11.
