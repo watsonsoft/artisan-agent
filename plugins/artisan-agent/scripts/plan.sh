@@ -104,6 +104,8 @@
 #                  deadline for the ticket with the most criteria, from the
 #                  recorded checks' measured time (verifier-deadline.sh);
 #                  render shows it and its source.
+#   gates          the draft's, with the end gate added when it has none and
+#                  the draft has no end_gate_removed: true (#614)
 #   recorded_checks the recorded checks (checks.sh json over --standards,
 #                  default CODING_STANDARDS.md at the checkout's top):
 #                  {recorded, file, commands, suite} or {recorded: false, reason}
@@ -456,6 +458,14 @@ cmd_build() {
     out=$(printf '%s' "$out" | jq 'if ((.config.worktree_setup // "") | tostring | test("^\\s*$"))
       then .worktree_setup_warning = {file: "package.json"} else . end')
   fi
+  # The end gate (#614): placed unless the Artisan removed it with
+  # gate-plan.sh remove end, so "end gate only" written as gates: [] (or no
+  # gates at all) still ends at the end gate, as gate-plan.sh propose places it.
+  out=$(printf '%s' "$out" | jq '
+    if (.end_gate_removed // false) or any((.gates // [])[]; .kind? == "end") then .
+    else (.route // "feature") as $r
+      | .gates = (.gates // []) + [{kind: "end"} + (if $r == "feature" then {} else {doubles_as_slice: true} end)
+                                   + (if $r == "bug" then {bug: true} else {} end)] end')
   # A folder entry two or more tickets share (#415): wave-width.sh then sees
   # them overlap and runs them one at a time. A warning, never a refusal.
   out=$(printf '%s' "$out" | jq '
