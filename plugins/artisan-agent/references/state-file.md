@@ -185,6 +185,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `ci_retry` | `{pre, sha, at}`: the merge gate (on CI, or since #142 a local one too) is retried on merge commit `sha` at this ticket's next merge, if the integration branch is still at `pre` (otherwise it is merged afresh). Set by `wave.sh unpark-ci` and by a gate that died with no outcome and nothing to wait on; cleared by that merge |
 | `tracker_closed` | `true` once the ticket is closed on the tracker with its evidence posted |
 | `wave` | the wave its last dispatch belonged to (the last orchestrator's wave; 0 before any) |
+| `left_out` | `{batch, attempt}`: this attempt conflicted while merge batch `batch` was built and was left out (#703). The merge queue skips it at that attempt, and `wave.sh merge` naming it first merges it alone |
 | `resolve` | its one conflict-resolution try: `{attempt, paths, pre, outcome, why?, at}`, `outcome` `pending` (the merge left in progress), `resolved`, `unresolved` or `abandoned` |
 | `context_risk` | `{percent, at}` when it merged while the orchestrator was at the review band (`drain.sh gate`): the fact that raises the risk gate `risk-context-<t>`, which holds its dependents like any review gate |
 | `risk_gate` | legacy, from before that gate was an issue: `{status, percent, at, cleared_at?}`; `waiting` still holds its dependents off the frontier and out of `wave.sh dispatch` until `cleared` (`drain.sh gate-cleared`). Nothing writes it now |
@@ -243,7 +244,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `ci_retry` | absent (ticket field): no gate to retry |
 | `tracker_closed` | `false` (ticket field) |
 | `wave` | `0` (ticket field) |
-| `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `blocked_by`, `blockers_waiting` | absent (ticket fields) |
+| `left_out`, `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `blocked_by`, `blockers_waiting` | absent (ticket fields) |
 | `questions`, `answers` | `[]` (ticket fields) |
 
 #54 added `events`, `plan.suite_command`, `plan.orchestrator`, the ticket's `tracker_closed`, and (with the two-tier scripts) `integration.worktree`, `integration.base`, the ticket's `worktree`, `base` and `suite`. It also let a ticket's `cost_usd` fall back to the session's `total_cost_usd` when the result file has none. Reviewed in #96: none of these changed the meaning or type of a field that existed before (the cost fallback only fills a value that was `null`), so none needed a bump.

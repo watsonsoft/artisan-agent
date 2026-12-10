@@ -431,11 +431,13 @@ test_a_resolution_that_never_came_back_is_abandoned_before_the_next_merge() {
   for t in 1 2 3; do "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$t" >/dev/null; done
   for t in 1 2 3; do wait_for "$RUN_DIR/results/$t.1.exit.json"; done
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
-  for t in 1 2 3; do verify_ticket "$t"; done
+  for t in 1 2; do verify_ticket "$t"; done
+  # The merge gate takes 2 beside 1 (#703); 2 conflicts, is left out and merges alone.
   "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >/dev/null
   assert_status 11 "$SCRIPTS/wave.sh" merge "$RUN_DIR" 2
   git -C "$INTEGRATION" rev-parse -q --verify MERGE_HEAD >/dev/null || fail "the conflict is not left in progress"
   # The orchestrator ended mid-try; the next merge clears it first.
+  verify_ticket 3
   "$SCRIPTS/wave.sh" merge "$RUN_DIR" 3 >/dev/null
   assert_eq "merged blocked merged" "$(status_of 1) $(status_of 2) $(status_of 3)"
   assert_eq abandoned "$(state_get '.tickets["2"].resolve.outcome')"

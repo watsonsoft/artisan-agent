@@ -301,11 +301,12 @@ test_mb_a_ticket_named_beside_a_batch_in_progress_is_reported_not_dropped() {
     --arg d "$TEST_TMPDIR"
   ready 1 a.txt
   ready 2 b.txt
-  ready 3 c.txt
   echo 1 >"$TEST_TMPDIR/slow"
   MERGE_STATUS=0
   "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2 --wait 0 >/dev/null 2>&1 || MERGE_STATUS=$?
   assert_eq 20 "$MERGE_STATUS"
+  # Verified after the merge batch started, so not in it (#703 takes the queue at its start).
+  ready 3 c.txt
   local i=0
   MERGE_STATUS=20
   while [ "$MERGE_STATUS" -eq 20 ]; do
@@ -330,4 +331,78 @@ test_mb_a_batch_of_release_only_changes_over_a_green_commit_is_gated_without_a_d
   assert_eq "true true" "$(state_get '[.tickets["1","2"].suite.skipped] | map(tostring) | join(" ")')"
   assert_eq '9000 ["1","2"]' "$(state_get '[.events[] | select(.event == "merge-gate-skipped")] | last | "\(.run_id) \(.tickets | tojson)"')" \
     "the event names the green run and the batch's tickets"
+}
+
+# The merge gate as a queue (#703): merging one ticket takes every other
+# verified ticket waiting into the same merge batch, unasked.
+test_mb_merging_one_ticket_takes_every_verified_ticket_waiting_into_one_gate() {
+  setup_batch
+  ready 1 a.txt
+  ready 2 b.txt
+  ready 3 c.txt
+  merge_batch 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged merged merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
+  assert_eq 1 "$(gates)" "one gate for the queue"
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/run-*.json | wc -l | tr -d ' ')" "one CI run for the queue"
+  assert_eq '["2","1","3"]' "$(state_get '[.events[] | select(.event == "merge-gate")][0].tickets | tojson')" \
+    "the named ticket first, then the queue in ticket order"
+}
+
+test_mb_a_ticket_left_out_for_a_conflict_waits_for_the_next_gate_and_merges_alone() {
+  setup_batch
+  ready 1 a.txt one
+  ready 2 a.txt two
+  merge_batch 1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged returned" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.out")" "#2 left out: conflict in a.txt"
+  ready 3 c.txt
+  # The next gate takes 3 from the queue but never 2 again: 2 merges alone.
+  merge_batch 3
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged returned merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
+  assert_eq '["3"]' "$(state_get '[.events[] | select(.event == "merge-gate")][-1].tickets | tojson')"
+  merge_batch 2
+  assert_eq 11 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+}
+
+test_mb_a_gate_on_one_ticket_names_its_tickets_too() {
+  setup_batch
+  ready 1 a.txt
+  merge_batch 1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '["1"]' "$(state_get '[.events[] | select(.event == "merge-gate")][0].tickets | tojson')"
+}
+
+test_mb_a_ticket_whose_gate_is_to_be_retried_merges_alone_and_the_queue_leaves_retries_out() {
+  setup_batch
+  ready 1 a.txt
+  ready 2 b.txt
+  ready 3 c.txt
+  # 1's gate is to be retried (unpark-ci, or a gate that died): its merge is its own.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].ci_retry = {pre: "0000000", sha: "0000000", at: "2026-12-09T00:00:00Z"}
+    | .tickets["3"].ci_retry = {pre: "0000000", sha: "0000000", at: "2026-12-09T00:00:00Z"}'
+  merge_batch 1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged returned returned" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
+  # Naming 2 takes no ticket whose gate is to be retried.
+  merge_batch 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged merged returned" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "merge-batch")] | length')" "no batch"
+}
+
+test_mb_a_red_ticket_the_queue_took_is_the_only_one_charged() {
+  setup_batch
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  ready 1 a.txt
+  ready 2 BROKEN
+  merge_batch 1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged queued" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq "0 1" "$(state_get '[.tickets["1","2"].failures | length] | join(" ")')" "only the culprit is charged"
+  # The batch is red and [1] green, so 2 is the red ticket without a gate of its own.
+  assert_eq '[["1","2"],["1"]]' "$(state_get '[.events[] | select(.event == "merge-gate") | .tickets] | tojson')"
 }
