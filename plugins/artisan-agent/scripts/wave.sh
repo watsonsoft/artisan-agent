@@ -68,7 +68,9 @@
 #       ("next: wait (no waiter running: start wave.sh wait <run-dir> in the
 #       background)" while the orchestrator runs and no live wave.sh wait in
 #       waiter.pid waits on it, #237), then a
-#       ticket table, after a "Human checks: N open (next slice gate, end
+#       ticket table, then the status view (stages.sh status, #710): a "Time
+#       by stage:" line and each open ticket's stage, minutes in it, what it
+#       waits on and its tool failures worked around; after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
 #       "parked" (with a line naming it) means the merge gate
