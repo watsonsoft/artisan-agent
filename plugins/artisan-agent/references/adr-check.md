@@ -23,9 +23,11 @@ Write `<folder>/adr-check.json` (shape in the header of `scripts/adr-check.sh`):
 
 ## 3. Show it
 
-`${CLAUDE_PLUGIN_ROOT}/scripts/adr-check.sh render <folder>/adr-check.json --guardrails <folder>/resolve.json` prints, in order: the plan against its ADRs, each ticket against its ADRs with `TENSION` flagged, the gaps, then every guardrail conflict with the level that applies. It refuses an ADR number that has no file, so a mis-cited ADR is caught before the Artisan sees it. Show the output as printed, then your recommendation for each tension and gap (resolve it by changing the ticket, by changing the ADR, or by accepting it) and the strongest alternative you rejected.
+`${CLAUDE_PLUGIN_ROOT}/scripts/adr-check.sh render <folder>/adr-check.json --guardrails <folder>/resolve.json` prints, in order: the plan against its ADRs, each ticket against its ADRs with `TENSION` flagged, the gaps, then every guardrail conflict with the level that applies. It refuses an ADR number that has no file, so a mis-cited ADR is caught before the Artisan sees it. When the project has `docs/adr/`, a last ADR section, "ADRs without a subjects entry", names each ADR with no entry in `docs/adr/subjects.json`, with a drafted one (`adr-check.sh unmapped` prints the same as JSON); such an ADR is named in a brief only when the ticket cites it. A project with no `docs/adr/` has no such section. Show the output as printed, then your recommendation for each tension and gap (resolve it by changing the ticket, by changing the ADR, or by accepting it) and the strongest alternative you rejected.
 
 This view comes **before** the approval of the plan itself. Nothing is created or dispatched from a plan whose check the Artisan hasn't seen.
+
+For each ADR without an entry, offer its drafted entry: tighten the terms to the words a ticket touching it would use, and the paths to the files it governs. Writing one is the Artisan's call. Nothing is written without a yes: put the approved entries in a file (`{"<NNNN>": {"terms": [...], "paths": [...]}}`) and land it like an ADR edit (section 4, step 3), with `adr-check.sh subjects-add <file>` run in the change's worktree. It only adds, so an entry the project has is kept.
 
 ## 4. The ADR adjustment loop
 
