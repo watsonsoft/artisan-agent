@@ -630,6 +630,20 @@ test_ws_a_red_ledgered_check_the_host_cannot_run_keeps_the_suite_red() {
   assert_eq "false ./ksp.sh 1" "$(jq -r '"\(.passed) \(.left_out[0].command) \(.ledger_reused | length)"' <<<"$OUT")"
 }
 
+test_ws_a_green_joined_run_ledgers_no_entry_for_a_check_the_host_left_out() {
+  needs_project ksp
+  printf -- '- `echo lint ok`: proven to fail on 2026-11-22, breaking: y\n' >>"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "a third check"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  for c in ./suite.sh 'echo lint ok'; do
+    assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command "$c" | jq length)" "$c ledgered on its own"
+  done
+  assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command ./ksp.sh | jq length)" "the left-out check"
+}
+
 test_ws_a_check_whose_needs_the_host_meets_still_runs() {
   needs_project ksp
   # the host's own host.json, not the worker's
