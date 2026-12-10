@@ -149,7 +149,7 @@ test_the_end_gates_human_checks_name_the_agent_ticket_they_verify() {
   assert_not_contains "$body" "#None"
 }
 
-test_the_end_gate_lists_and_waits_on_a_deferred_overrun_gate() {
+test_the_end_gate_lists_a_deferred_overrun_gate_and_approve_resolves_it() {
   setup_end
   "$SCRIPTS/state.sh" update "$RUN_DIR" '
     .overrun_gates = [{id: "overrun-1", kind: "exception", title: "Exception gate: overrun (run r1)", issue: 50,
@@ -160,11 +160,29 @@ test_the_end_gate_lists_and_waits_on_a_deferred_overrun_gate() {
   body=$("$E" packet "$RUN_DIR")
   assert_contains "$body" "| Exception gate: overrun (run r1) | #50 | overrun | Artisan | demo first | - |"
   assert_not_contains "$body" "overrun 2"
-  product_boundary slice
-  err=$("$E" approve "$RUN_DIR" 2>&1) && fail "approved with a deferred overrun gate"
-  assert_status 6 "$E" approve "$RUN_DIR"
-  assert_contains "$err" "Exception gate: overrun (run r1) #50"
   assert_contains "$("$SCRIPTS/gate-action.sh" deferred "$RUN_DIR")" "| #50 | overrun | Artisan |"
+  # A raised overrun gate never stops the end gate (#614): its raise is
+  # already applied, so approving the end gate resolves it with the run.
+  jq -n '{number: 50, title: "overrun", state: "open", labels: [], body: "x"}' >"$FAKE_GH_DIR/issue-50.json"
+  product_boundary slice
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  assert_eq approved "$("$E" status "$RUN_DIR")"
+  assert_eq resolved "$(state_get '.overrun_gates[0].status')"
+  assert_eq closed "$(jq -r .state "$FAKE_GH_DIR/issue-50.json")"
+}
+
+test_a_raised_overrun_gate_never_stops_approving_a_removed_end_gate() {
+  setup_end '[]'
+  jq -n '{number: 50, title: "overrun", state: "open", labels: [], body: "x"}' >"$FAKE_GH_DIR/issue-50.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .overrun_gates = [{id: "overrun-1", kind: "exception", title: "Exception gate: overrun (run r1)", issue: 50,
+       status: "deferred", gate_actions: ["defer"], deferred_at: 5,
+       decision: {card: 1, option: "raise", choice: "raise", why: "demo", by: "Artisan", job: 10, at: 5}}]'
+  assert_eq removed "$("$E" status "$RUN_DIR")"
+  "$E" approve "$RUN_DIR" --boundary run >/dev/null
+  assert_eq approved "$("$E" status "$RUN_DIR")"
+  assert_eq resolved "$(state_get '.overrun_gates[0].status')"
 }
 
 test_the_end_gate_approves_once_gate_action_has_resolved_the_deferred_overrun_gate() {
@@ -176,7 +194,6 @@ test_the_end_gate_approves_once_gate_action_has_resolved_the_deferred_overrun_ga
        decision: {card: 1, option: "raise", choice: "raise", why: "demo", by: "Artisan", job: 10, at: 5}}]'
   product_boundary slice
   "$E" open "$RUN_DIR" >/dev/null
-  assert_status 6 "$E" approve "$RUN_DIR"
   "$SCRIPTS/gate-action.sh" approve "$RUN_DIR" 50 --by Andrew >/dev/null
   "$E" approve "$RUN_DIR" >/dev/null
   assert_eq approved "$("$E" status "$RUN_DIR")"
@@ -1122,4 +1139,35 @@ test_finishing_marks_the_runs_snapshot_on_origin_ended() {
   cut_all
   "$E" finish "$RUN_DIR" >/dev/null 2>&1
   assert_eq ended "$(git -C "$TEST_TMPDIR/origin.git" show runs/r1:.artisan-agent/runs/r1/state.json | jq -r '.end_gate.status')"
+}
+
+# #614: the PR boundary changes after approval, until the first PR is cut.
+test_the_pr_boundary_changes_after_approval_until_a_pr_is_cut() {
+  setup_end
+  product_boundary slice
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_status 6 "$E" boundary "$RUN_DIR" --set run   # not approved yet: approve --boundary
+  "$E" approve "$RUN_DIR" >/dev/null
+  assert_eq 2 "$("$E" prs "$RUN_DIR" --json | jq length)"
+  "$E" boundary "$RUN_DIR" --set run --by Andrew --why "one review" >/dev/null
+  assert_eq '{"value":"run","source":"approved","by":"Andrew"}' "$("$E" boundary "$RUN_DIR")"
+  assert_eq 1 "$("$E" prs "$RUN_DIR" --json | jq length)"
+  assert_eq "run true" "$(state_get '[.decisions[] | select(.kind == "pr-boundary")] | last | "\(.choice) \(.changed)"')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "pr-boundary-changed")] | length')"
+  cut_all
+  assert_status 6 "$E" boundary "$RUN_DIR" --set slice
+}
+
+test_prs_warns_when_a_slice_boundary_gives_one_pr_per_ticket() {
+  setup_end
+  product_boundary slice
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  local err=
+  err=$("$E" prs "$RUN_DIR" 2>&1 >/dev/null)
+  assert_eq "" "$err" "slice export holds two tickets"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.tickets |= with_entries(.value |= del(.slice))'
+  err=$("$E" prs "$RUN_DIR" 2>&1 >/dev/null)
+  assert_contains "$err" "one PR per ticket"
+  assert_contains "$err" "end-gate.sh boundary"
 }

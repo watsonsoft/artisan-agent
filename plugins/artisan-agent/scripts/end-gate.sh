@@ -26,10 +26,15 @@
 #       pr-boundaries guardrail (product, then team, then individual), the
 #       approved one once recorded, or {value: null, proposed: "slice",
 #       source: "none"}.
+#   end-gate.sh boundary <run-dir> --set slice|plan|ticket|run [--by NAME] [--why W]
+#       changes the boundary after approval (#614): records it as approved, a
+#       pr-boundary decision (job 17) and event pr-boundary-changed. Refused
+#       (6) before approval (give approve --boundary) or once a PR is cut.
 #   end-gate.sh approve <run-dir> [--boundary slice|plan|ticket|run] [--by NAME]
 #                       [--why W] [--changed] [--keep-branches]
 #       the Artisan approves the end gate: refused (6) while a deferred gate
-#       is still open or an open decision raised at a gate (gate-action.sh
+#       other than an overrun gate is still open (a deferred overrun gate is
+#       resolved by the approval, gate-action.sh approve, #614) or an open decision raised at a gate (gate-action.sh
 #       triage) is not ruled on (it reads the rulings with questions.sh sync
 #       first), refused (22) while a Human check is open and not
 #       deferred, or (6) with no boundary recorded and none given (job 17 is
@@ -46,6 +51,7 @@
 #       before the end gate is due.
 #   end-gate.sh prs <run-dir> [--json]
 #       the PRs to cut, stacked in merge order: number, branch, base, tickets.
+#       Warns on stderr when one PR per slice gives one PR per ticket (#614).
 #       One PR per run is the integration branch into the default branch. A
 #       group whose tickets are all on the default branch, and no cut PR
 #       carries, is left out; the table names it with the reason (#363).
@@ -193,7 +199,38 @@ current_boundary() {
   printf '%s\n' "$b"
 }
 
-cmd_boundary() { [ $# -eq 1 ] || usage; open_run "$1"; current_boundary; }
+# boundary <run-dir> --set B: the Artisan changes the approved boundary
+# (#614). Only between approval and the first PR cut: before approval the
+# boundary is given to approve, and a cut PR has fixed the groups.
+cmd_boundary() {
+  [ $# -ge 1 ] || usage
+  open_run "$1"
+  shift
+  [ $# -gt 0 ] || { current_boundary; return; }
+  local set= by=Artisan why= old=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --set) [ $# -ge 2 ] || usage; set=$2; shift 2 ;;
+      --by) [ $# -ge 2 ] || usage; by=$2; shift 2 ;;
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  case "$set" in slice|plan|ticket|run) ;; *) usage ;; esac
+  [ "$(status_word)" = approved ] \
+    || refuse "the boundary changes after the end gate's approval; before it, give it to approve (--boundary $set)"
+  [ "$(get '(.end_gate.prs // []) | length')" -eq 0 ] \
+    || refuse "a PR is already cut along one PR per $(get -r '.end_gate.boundary.value'); the boundary can't change now"
+  old=$(get -r '.end_gate.boundary.value')
+  apply '.end_gate.boundary = {value: $v, source: "approved", by: $by}
+    | .decisions += [{id: ((.decisions | length) + 1), kind: "pr-boundary", gate: "end",
+        question: "How are the PRs to main cut?", status: "decided", at: $now, decided_at: $now,
+        choice: $v, by: $by, job: 17, changed: ($v != $old), was: $old}
+        + (if $why == "" then {} else {why: $why} end)]
+    | event({event: "pr-boundary-changed", from: $old, to: $v, by: $by}; $now)' \
+    --arg v "$set" --arg by "$by" --arg why "$why" --arg old "$old"
+  echo "PRs one per $set (was $old); next: end-gate.sh prs"
+}
 
 # --------------------------------------------------------------------- PRs
 
@@ -307,6 +344,12 @@ cmd_prs() {
   local plan= groups=
   groups=$(pr_groups "$(get -r '.end_gate.boundary.value')")
   plan=$(jq -c .prs <<<"$groups")
+  # One PR per slice where no slice holds two tickets is one PR per ticket
+  # (#614): a warning, with the command to cut fewer.
+  if [ "$(get -r '.end_gate.boundary.value')" = slice ] \
+    && jq -e 'length > 1 and all(.[]; (.tickets | length) == 1)' <<<"$plan" >/dev/null; then
+    echo "end-gate.sh: warning: one PR per slice gives one PR per ticket here ($(jq length <<<"$plan") PRs): no slice holds two tickets. To cut fewer: end-gate.sh boundary $RUN_DIR --set plan|run" >&2
+  fi
   if [ "${2:-}" = --json ]; then printf '%s\n' "$plan"; return; fi
   echo "| PR | Branch | Into | Tickets | Cut |"
   echo "|---|---|---|---|---|"
@@ -701,8 +744,14 @@ open_reworks() {
     | unique | map("#" + .) | join(", ")'
 }
 
+# The deferred gates that hold approval. A deferred overrun gate doesn't
+# (#614): its raise, cut or stop is already applied, so approve resolves it.
 open_deferred() {
-  get -r "$(state_deferred_gates_jq)"'| map("\(.title) #\(.issue)") | join("; ")'
+  get -r "$(state_deferred_gates_jq)"'| map(select(.kind != "overrun") | "\(.title) #\(.issue)") | join("; ")'
+}
+
+deferred_overruns() {
+  get -r '(.overrun_gates // [])[] | select(.status == "deferred") | .issue // empty'
 }
 
 # The cards the Artisan kept at the run's gates (#426), for the kept-cards
@@ -845,6 +894,11 @@ cmd_approve() {
     | event({event: "end-gate-approved", by: $by, boundary: $b.value, source: $src, changed: $changed}; $now)
     | answer_folded("end"; "approved"; $by; $changed; $now)' \
     --arg by "$by" --arg why "$why" --argjson changed "$changed" --argjson b "$b" --arg src "$src" --argjson remote "$remote"
+  local o=
+  for o in $(deferred_overruns); do
+    "$SCRIPT_DIR/gate-action.sh" approve "$RUN_DIR" "$o" --by "$by" >/dev/null \
+      || die "approved, but could not resolve overrun gate #$o: gate-action.sh approve $RUN_DIR $o"
+  done
   if [ -n "$issue" ]; then
     gh issue close "$issue" -R "$(get -r .repo)" --comment "Approved by $by. PRs to main: one per $(jq -r .value <<<"$b") ($src$([ "$src" = guardrail ] && printf ', %s level' "$(jq -r .level <<<"$b")")).$([ -n "$why" ] && printf ' Why: %s' "$why")" >/dev/null \
       || die "approved in the state file, but could not close #$issue"

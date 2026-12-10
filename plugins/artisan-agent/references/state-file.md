@@ -142,7 +142,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `scope` | the agreed scope: every ticket in the run, and the only tickets that dispatch. `state.sh dispatch` and `run-ticket.sh` refuse any other ticket with exit status 4. A ticket added later (triage-admitted, urgent) is added here, by its own approval, and the reconciler gives it a `tickets` entry |
 | `waves` | the forecast waves, `[[ticket, ...], ...]`. A forecast only: the frontier never comes from it |
 | `tickets` | per ticket: `model`, `caps` (`max_budget_usd`, `max_turns`, `deadline_seconds`), `branch` (default `agent/<ticket>`); from the plan step also `title`, `expected_output`, `expected` (`input_tokens`, `output_tokens`, `minutes`), `escalation` (an urgent ticket only: the escalation tests it meets, shown in its end gate packet), `expected_files` (paths the ticket will touch; a trailing `/` covers a directory; they bound the wave width), `estimate_usd` and `estimate_basis` |
-| `gates` | the gates the Artisan approved for this run; a slice gate is `{kind: "slice", slice, tickets?, after?, problem?, solution?, role?}` (`references/review-gates.md`), a risk gate `{kind: "risk", after, tests}` and the end gate `{kind: "end", doubles_as_slice?, bug?}` (`references/end-gate.md`); exception gates are never here |
+| `gates` | the gates the Artisan approved for this run; a slice gate is `{kind: "slice", slice, tickets?, after?, problem?, solution?, role?}` (`references/review-gates.md`), a risk gate `{kind: "risk", after, tests}` and the end gate `{kind: "end", doubles_as_slice?, bug?}` (`references/end-gate.md`); exception gates are never here. `plan.sh build` places the end gate unless the draft has `end_gate_removed: true` (`gate-plan.sh remove end`, #614), which the plan keeps |
 | `route` | optional: `feature`, `small-change` or `bug`, as the plan step proposed the gates |
 | `max_agents` | Max Agents (default 5) |
 | `budget_usd` | the run's approved budget; raised only at the overrun gate, each change in `budget_history` (`{from, to, gate, by, at}`) |
@@ -324,7 +324,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - and for gate actions and exception gates (`scripts/gate-action.sh`)
 - `gate-opened` with `kind: "exception"` (or `"end"`)
 - the end gate's `end-gate-approved`, and `kept-cards-filed` (`issue`, `cards`, `left_out`) when approving it filed the run's kept-cards ticket (#426; also `end_gate.kept_cards`: `{issue, cards, left_out, at}`)
-- `pr-cut` and `run-ended` (`references/end-gate.md`)
+- `pr-boundary-changed` (`from`, `to`, `by`; `end-gate.sh boundary --set`, #614), `pr-cut` and `run-ended` (`references/end-gate.md`)
 - `end-gate-setup-failed` (`n`, `branch`, `command`, `exit`, `stderr`, `decision`: a PR's `worktree_setup` failed at the end gate, #182)
 - `integration-setup-failed` (`branch`, `worktree`, `command`, `exit`, `stderr`: the run's `worktree_setup` failed in a new integration worktree at `wave.sh start`, which removed the worktree, and the branch if it made it, and exited 6, #252)
 - `gate-redirected`
