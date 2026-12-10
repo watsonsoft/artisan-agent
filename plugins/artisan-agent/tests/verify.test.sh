@@ -1120,3 +1120,14 @@ test_v_a_result_that_does_not_name_the_branch_tip_after_exit_is_still_refused() 
   assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
   assert_eq blocked "$(state_get '.tickets["1"].status')"
 }
+
+test_v_a_result_rewritten_to_failed_before_the_worker_exits_is_a_failed_attempt() {
+  setup_wave
+  returned_ticket
+  jq '.status = "failed" | .notes = "the suite went red after the merge"' "$RUN_DIR/results/1.1.result.json" >"$TEST_TMPDIR/r.json"
+  mv "$TEST_TMPDIR/r.json" "$RUN_DIR/results/1.1.result.json"
+  assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq queued "$(state_get '.tickets["1"].status')" "retried by a fresh worker"
+  assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "final result says failed"
+  assert_eq 0 "$(state_get '.tickets["1"].verifications // [] | length')"
+}
