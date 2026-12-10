@@ -42,7 +42,11 @@
 #                                             change a running plan's field under
 #                                             the lock, logging a plan-set event
 #                                             (old, new, by, writer); 2 an unknown
-#                                             field, 4 a ticket not in the plan (#700)
+#                                             field or a gate missing its kind's
+#                                             fields, 4 a ticket not in the plan
+#                                             (#700), 6 a slice or risk gate
+#                                             dropped or moved while its review is
+#                                             open or a ticket waits on it (#733)
 #   state.sh in-scope <run-dir> <ticket>      exit 0 if the ticket is in the
 #                                             approved scope, 4 if not
 #
@@ -52,7 +56,8 @@
 # Every write takes the lock unless ARTISAN_WRITER_PID already holds it, and
 # rewrites the file in one step. Exit status: 0 ok, 1 error, 2 usage,
 # 3 the lock is held by another live process, 4 the ticket is outside the
-# approved scope, 6 refused (decide: no such waiting decision).
+# approved scope, 6 refused (decide: no such waiting decision; set-plan: a
+# held gate dropped or moved).
 
 set -euo pipefail
 
@@ -285,6 +290,15 @@ cmd_set_plan() {
       value=$(jq -c 'if type == "array" and all(.[]; type == "object" and (.kind == "slice" or .kind == "risk" or .kind == "end"))
                      then . else error("bad") end' <<<"$2" 2>/dev/null) \
         || state_die 2 "state.sh: gates is a JSON array of gate objects, each with kind slice, risk or end (references/state-file.md, plan.gates): $2"
+      # The fields gate.sh needs for each kind (#733): a slice gate names its
+      # slice or the ticket it comes after, a risk gate both after and tests.
+      local missing=
+      missing=$(jq -r 'to_entries[] | .key as $k | .value
+        | if .kind == "slice" and .slice == null and .after == null then "gate slice-\($k + 1) needs slice or after"
+          elif .kind == "risk" and (.after == null or ((.tests // []) | length) == 0) then "gate risk-\($k + 1) needs after and tests"
+          else empty end' <<<"$value" | head -n 1)
+      [ -z "$missing" ] \
+        || state_die 2 "state.sh: $missing (references/state-file.md, plan.gates): $2"
       ;;
     *)
       state_is_uint "$1" \
@@ -302,10 +316,34 @@ cmd_set_plan() {
   state_with_lock "$run_dir" set_plan_write "$run_dir" "$t" "$field" "$value" "$by"
 }
 
+# refuse_dropping_held_gates run_dir new-gates-json (#733): exits 6 when the new
+# list drops a slice or risk gate whose review is open in review_gates, or that
+# a queued ticket's gate_waits names. A gate's id is its kind and position
+# (slice-<n>, as slice_gates builds it), so a gate kept only at another
+# position is dropped too: the open review and the waiting ticket name the old
+# id. Caller holds the lock.
+refuse_dropping_held_gates() {
+  local held=
+  held=$(jq -r "$STATE_JQ_DEFS"'
+    [. as $s
+    | ($s | .plan.gates = $new | slice_gates) as $kept
+    | $s | slice_gates[] | . as $g
+    | select(any($kept[]; .id == $g.id and .kind == $g.kind and .slice == $g.slice) | not)
+    | ([($s.review_gates // [])[] | select(.id == $g.id and .status == "open") | "its review is open"]
+       + [$s.tickets | to_entries[] | select(any((.value.gate_waits // [])[]; .id == $g.id))
+          | "ticket \(.key) waits on it"]) as $why
+    | select($why != [])
+    | "\($g.id) (\($g.slice)): \($why | join(", "))"] | join("; ")' \
+    --argjson new "$2" "$(state_file "$1")")
+  [ -z "$held" ] \
+    || state_die 6 "state.sh: refusing to drop or move a gate that is still held; keep it at its place in the list: $held"
+}
+
 set_plan_write() { # run_dir ticket-or-empty field value-json by. Caller holds the lock.
   # The scope check under the lock, so a ticket the orchestrator just took out
   # of the plan is refused, not written back in.
   [ -z "$2" ] || require_in_scope "$1" "$2"
+  [ "$3" != gates ] || refuse_dropping_held_gates "$1" "$4"
   state_apply "$1" "$STATE_JQ_DEFS"'
     (if $t == "" then [$f] else ["tickets", $t, $f] end) as $path
     | (.plan | getpath($path)) as $old
