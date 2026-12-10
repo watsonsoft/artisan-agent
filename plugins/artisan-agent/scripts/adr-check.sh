@@ -23,6 +23,17 @@
 #                                                        in D/subjects.json its text or an expected
 #                                                        file F touches (#613). Read from the ADRs on
 #                                                        disk, so one newer than the ticket counts.
+#   adr-check.sh unmapped [--adr-dir D]                  ADRs with no entry in D/subjects.json as JSON
+#                                                        [{number, file, title, draft: {terms, paths}}],
+#                                                        a drafted entry each for the Artisan to approve
+#                                                        or edit (#739); writes nothing. [] with no D.
+#   adr-check.sh subjects-add <entries.json> [--adr-dir D]
+#                                                        add the approved entries ({"<NNNN>": {terms,
+#                                                        paths}}) to D/subjects.json, creating it; an
+#                                                        ADR that has an entry keeps it. Run only after
+#                                                        the Artisan's yes.
+#
+# render also lists, when D exists, each ADR with no subjects entry and its draft.
 #
 # subjects.json: {"<NNNN>": {"terms": [T...], "paths": [glob...]}}. A term is a
 # string, matched as whole words in any case, or a list of strings that must
@@ -72,6 +83,35 @@ adrs_json() {
 }
 
 pad() { printf '%04d' "$((10#$1))"; }
+
+# unmapped_json: [{number, file, title, draft: {terms, paths}}], one per ADR
+# with no entry in subjects.json (#739). The draft is a starting point for the
+# Artisan: the title, then each name in backquotes (no slash) as terms, and
+# each backquoted path that exists from the repo root (two levels above the
+# ADR directory) as paths. Nothing is written.
+unmapped_json() {
+  local subjects="$adr_dir/subjects.json" have='{}' f= n= t= root= tok= terms= paths= out=""
+  if [ -f "$subjects" ]; then
+    have=$(jq -ce 'select(type == "object")' "$subjects" 2>/dev/null) || die "$subjects is not a subjects file"
+  fi
+  root=$(cd "$adr_dir/../.." 2>/dev/null && pwd) || root=""
+  for f in "$adr_dir"/[0-9][0-9][0-9][0-9]-*.md; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" | cut -c1-4)
+    jq -e --arg n "$n" 'has($n)' <<<"$have" >/dev/null && continue
+    t=$(sed -n 's/^# *//p' "$f" | head -n 1)
+    terms=$(jq -nc --arg t "$t" '[$t]') paths='[]'
+    while IFS= read -r tok; do
+      case "$tok" in
+        */*) [ -n "$root" ] && [ -e "$root/$tok" ] && [ "${tok%/}" = "$tok" ] && paths=$(jq -c --arg p "$tok" '. + [$p] | unique' <<<"$paths") ;;
+        *) terms=$(jq -c --arg p "$tok" 'if index($p) then . else . + [$p] end' <<<"$terms") ;;
+      esac
+    done < <({ grep -oE '`[A-Za-z0-9_./:-]{2,60}`' "$f" || true; } | tr -d '`')
+    out="$out$(jq -nc --arg n "$n" --arg f "$(basename "$f")" --arg t "$t" --argjson te "$terms" --argjson p "$paths" \
+      '{number: $n, file: $f, title: $t, draft: {terms: $te, paths: $p}}')"$'\n'
+  done
+  printf '%s' "$out" | jq -sc '.'
+}
 
 need_check() {
   [ -f "$file" ] || die "no check file: ${file:-<none>}"
@@ -139,6 +179,34 @@ case "$cmd" in
     done < <(adrs_json | jq -r '.[] | [.number, .file, .title] | @tsv')
     printf '%s' "$out" | jq -sc '.'
     ;;
+  unmapped) unmapped_json ;;
+  subjects-add)
+    # #739: write the entries the Artisan approved. Only adds: an ADR that
+    # already has an entry keeps it. An entry for an ADR with no file is refused.
+    [ -f "$file" ] || die "no entries file: ${file:-<none>}"
+    jq -e 'type == "object" and ([to_entries[] | select(.key != "_about") | .value | type == "object" and ((.terms // []) | type == "array") and ((.paths // []) | type == "array")] | all)' "$file" >/dev/null 2>&1 \
+      || die "$file is not a subjects file: {\"<NNNN>\": {\"terms\": [...], \"paths\": [...]}}"
+    bad=$(jq -r --argjson known "$(adrs_json)" '[keys[] | select(. != "_about") | select(. as $k | ($known | map(.number) | index($k)) | not)] | join(", ")' "$file")
+    [ -z "$bad" ] || die "ADR not found in $adr_dir: $bad"
+    subjects="$adr_dir/subjects.json"
+    name="$(basename "$(dirname "$adr_dir")")/$(basename "$adr_dir")/subjects.json"
+    if [ -f "$subjects" ]; then
+      jq -e 'type == "object"' "$subjects" >/dev/null 2>&1 || die "$subjects is not a subjects file"
+      have=$(cat "$subjects")
+    else
+      have=$(jq -n '{_about: "What each ADR governs, for `adr-check.sh govern`: a ticket whose text matches one of an ADR'"'"'s terms (a string, or a list whose every string must appear; whole words, any case), or whose expected files match one of its paths (globs from the repo root), gets that ADR named in its worker and verifier briefs. Add an entry with every new ADR."}')
+    fi
+    new=$have
+    for n in $(jq -r 'keys[] | select(. != "_about")' "$file"); do
+      if jq -e --arg n "$n" 'has($n)' <<<"$have" >/dev/null; then
+        echo "kept: $n already has an entry in $name"
+      else
+        new=$(jq --arg n "$n" --argjson e "$(jq -c --arg n "$n" '.[$n] | {terms: (.terms // []), paths: (.paths // [])}' "$file")" '. + {($n): $e}' <<<"$new")
+        echo "changed: $name has $n"
+      fi
+    done
+    [ "$new" = "$have" ] || printf '%s\n' "$new" >"$subjects"
+    ;;
   render)
     need_check; validate
     known=$(adrs_json)
@@ -171,6 +239,19 @@ case "$cmd" in
       else "| Decision | Tickets | Suggested |", "|---|---|---|",
         ((.gaps // [])[] | "| \(.decision | cell) | \((.tickets // []) | map("#" + .) | join(", ")) | \(.suggestion // "" | cell) |") end' "$file"
     echo
+    # #739: an ADR with no subjects entry governs only the tickets that cite it.
+    # A project with no ADRs has no such section.
+    if [ "$(adrs_json)" != "[]" ]; then
+      echo "### ADRs without a subjects entry"
+      echo
+      unmapped_json | jq -r '
+        def cell: gsub("\\|"; "\\|") | gsub("\n"; " ");
+        def list: if length == 0 then "none" else map(if type == "array" then join(" + ") else . end | tojson) | join(", ") end;
+        if length == 0 then "Every ADR has a subjects entry."
+        else "| ADR | Title | Drafted entry |", "|---|---|---|",
+          (.[] | "| \(.number) | \(.title | cell) | \("terms: \(.draft.terms | list); paths: \(.draft.paths | list)" | cell) |") end'
+      echo
+    fi
     echo "### Guardrail conflicts"
     echo
     if [ -z "$gfile" ]; then
