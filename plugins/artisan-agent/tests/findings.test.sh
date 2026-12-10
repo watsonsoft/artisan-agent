@@ -308,3 +308,36 @@ test_known_lists_each_ticket_the_run_filed_for_triage_once() {
   assert_eq "14|Gate is slow|null|null" \
     "$(printf '%s\n' "$out" | tail -1 | jq -r '[.issue, .title, (.script | tostring), (.error | tostring)] | join("|")')"
 }
+
+# #603: the wave digest and the end gate packet list the findings and the
+# questions logged in a wave, each with what became of it.
+set_wave() { # n
+  jq --argjson w "$1" '.orchestrators = [{id: "orchestrator-w\($w)", wave: $w, attempt: 1}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+}
+
+test_table_lists_a_waves_findings_and_questions_with_what_became_of_them() {
+  setup
+  set_wave 1
+  finding 10 '{"title":"an old fact","why":"w","blocks":["11"]}'
+  set_wave 2
+  finding 10 '{"title":"parse() drops blanks","why":"w","blocks":["11"]}'
+  finding 11 '{"kind":"question","ticket":"88","asked_by":"11","criterion":"3","title":"Question #88: which copy?","why":"q","blocks":[]}'
+  assert_eq 2 "$(state_get '.findings[1].wave')" "the sweep stamps the wave it logged in"
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 2 11 relay
+  local out=""
+  out=$("$SCRIPTS/findings.sh" table "$RUN_DIR" --wave 2)
+  assert_contains "$out" "| From | Kind | Title | What became of it |"
+  assert_contains "$out" "| #10 | finding | parse() drops blanks | relayed to the worker on #11 |"
+  assert_contains "$out" "| #11 | question | Question #88: which copy? | filed as #88 for the Decision chat |"
+  assert_not_contains "$out" "an old fact"
+  out=$("$SCRIPTS/findings.sh" table "$RUN_DIR")
+  assert_contains "$out" "| #10 | finding | an old fact | not handled yet |"
+}
+
+test_table_says_so_when_a_wave_logged_none() {
+  setup
+  set_wave 3
+  assert_eq "No findings or questions were logged in wave 3." "$("$SCRIPTS/findings.sh" table "$RUN_DIR" --wave 3)"
+  assert_eq "No findings or questions were logged in this run." "$("$SCRIPTS/findings.sh" table "$RUN_DIR")"
+}

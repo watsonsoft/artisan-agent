@@ -292,10 +292,13 @@ sweep() {
     # argument: they grow with the worker's findings (#264).
     step "$STATE_JQ_DEFS"'
       ($raw | rtrimstr("\n") | split("\n")) as $lines
+      # The wave it was logged in (#603), for the findings table of the wave digest.
+      | ((.orchestrators // []) | last | .wave? // null) as $w
       | .findings += ($lines | to_entries | map(
         {from: $t, seq: ($seen + .key + 1)}
         + ((.value | try fromjson catch null) as $j
-           | if ($j | type) == "object" then $j else {raw: .value} end)))
+           | if ($j | type) == "object" then $j else {raw: .value} end)
+        + (if $w == null then {} else {wave: $w} end)))
       | .findings_read[$t] = $total
       # A worker filing a criterion-2 question is the scope floor firing
       # (#148). The read counter makes this once per question, not per sweep.
