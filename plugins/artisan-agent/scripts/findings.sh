@@ -158,7 +158,8 @@ Needs triage before it can join any run."
 cmd_same_cause() {
   jq -r --arg f "$1" --argjson s "$2" '
     def norm: if type == "string" then gsub("\\s+"; " ") | gsub("^ | $"; "") else "" end;
-    def num: tostring | sub("^.*/"; "") | ltrimstr("#");
+    def trim: gsub("^\\s+|\\s+$"; "");
+    def num: tostring | trim | sub("^.*/"; "") | ltrimstr("#");
     . as $st
     | (.findings[] | select(.from == $f and .seq == $s)) as $new
     | [ (.relays // [])[]
@@ -167,8 +168,8 @@ cmd_same_cause() {
         | . as $r
         | ($st.findings[] | select(.from == $r.from and .seq == $r.seq)) as $old
         | select(
-            (($new.same_as // "") | tostring) as $sa
-            | ($sa != "" and ($sa | num) == ($r.issue | num))
+            (($new.same_as // "") | tostring | trim) as $sa
+            | ($sa != "" and (if ($sa | contains("/")) then ($sa | sub("#.*$"; "")) == $r.issue else ($sa | num) == ($r.issue | num) end))
               or (($new.script | norm) != "" and ($new.error | norm) != ""
                   and ($new.script | norm) == ($old.script | norm)
                   and ($new.error | norm) == ($old.error | norm)))

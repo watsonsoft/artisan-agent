@@ -255,3 +255,16 @@ test_a_finding_with_a_different_cause_still_files_its_own_ticket() {
   assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-16.json")" "same_as outside the run"
   [ ! -e "$FAKE_GH_DIR/comments-13.md" ] || fail "a different cause was added to the first ticket"
 }
+
+test_same_as_matches_with_stray_spaces_but_not_a_ticket_in_another_repo() {
+  setup
+  finding 10 '{"title":"Gate is slow","why":"x","blocks":[]}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
+  finding 11 '{"title":"Other repo 13","why":"y","blocks":[],"same_as":"https://github.com/other/repo/issues/13"}'
+  finding 11 '{"title":"Padded 13","why":"z","blocks":[],"same_as":" #13 "}'
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 2 "" triage
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-14.json")" "Other repo 13"
+  [ ! -e "$FAKE_GH_DIR/issue-15.json" ] || fail "a padded same_as filed a new ticket"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-13.md")" "Padded 13"
+}
