@@ -46,14 +46,17 @@ usage() { state_usage "$0"; }
 # null.
 WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
   def files($t): .plan.tickets[$t].expected_files // null;
-  def overlap($x; $y): paths_overlap($x; $y);
   # The tickets being worked, which hold the candidate back (#708): in flight,
-  # or returned (being verified or merged). One merged, blocked (at a gate),
-  # or failed and waiting to retry holds nothing, whatever its wave.
+  # or returned (being verified or merged) and not parked on a red base.
+  # One merged, blocked (at a gate), parked, or failed and waiting to retry
+  # holds nothing, whatever its wave.
   def peers($t):
-    [.tickets | to_entries[] | select(.key != $t)
-     | select(.value.status == "in_flight" or .value.status == "returned")
-     | .key];
+    ((.base_park // null) | if . == null then [] else (.tickets // [.ticket]) end) as $parked
+    | [.tickets | to_entries[] | select(.key != $t)
+       | .key as $k
+       | select(.value.status == "in_flight"
+                or (.value.status == "returned" and (any($parked[]; . == $k) | not)))
+       | .key];
   # Urgent tickets (lever.sh urgent) still to dispatch, and the one holding
   # the extra slot above Max Agents (null while it is free).
   def urgent_pending: [.tickets | to_entries[]
@@ -62,7 +65,7 @@ WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
     | select(.value.urgent == true and .value.status == "in_flight") | .key) // null;
   def in_the_way($t; $others):
     . as $s
-    | first($others[] as $o | overlap($s | files($t); $s | files($o)) as $hit
+    | first($others[] as $o | paths_overlap($s | files($t); $s | files($o)) as $hit
             | select($hit != null)
             | {ticket: $o,
                why: (if $hit == "unknown"
@@ -74,7 +77,7 @@ cmd_check() {
   local file="$1" t="$2" hit=
   hit=$(jq -r --arg t "$t" "$WIDTH_JQ"'
     in_the_way($t; peers($t)) | if . == null then "" else "overlaps #\(.ticket): \(.why)" end' "$file")
-  [ -z "$hit" ] || state_die 10 "wave-width.sh: #$t can't join this wave: it $hit"
+  [ -z "$hit" ] || state_die 10 "wave-width.sh: #$t can't be dispatched now: it $hit"
 }
 
 cmd_pick() {

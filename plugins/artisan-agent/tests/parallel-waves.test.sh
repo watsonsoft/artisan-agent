@@ -273,9 +273,13 @@ test_only_a_ticket_in_flight_holds_its_overlaps() {
   assert_eq "" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>"$TEST_TMPDIR/held" | tr '\n' ' ' | sed 's/ $//')"
   assert_contains "$(cat "$TEST_TMPDIR/held")" "held #2: overlaps #1: both expect src/a.txt"
   assert_status 10 "$SCRIPTS/wave-width.sh" check "$RUN_DIR" 2
+  assert_contains "$("$SCRIPTS/wave-width.sh" check "$RUN_DIR" 2 2>&1)" "#2 can't be dispatched now: it overlaps #1"
   # Returned (being verified or merged) is still being worked: held.
   "$SCRIPTS/state.sh" update "$RUN_DIR" "$pick"' | .tickets["1"].status = "returned"'
   assert_eq "" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+  # Returned but parked on a red base, waiting for the Artisan: nothing held.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.base_park = {ticket: "1", tickets: ["1"]}'
+  assert_eq "2 3 4" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "#1 parked"
 }
 
 test_tickets_with_overlapping_expected_files_are_never_in_flight_together() {
