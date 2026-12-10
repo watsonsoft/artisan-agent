@@ -288,7 +288,7 @@ HELD_JQ='
   | ([slice_gates[] | . as $g | select($s | gate_pending($g)) | .id]) as $pending
   | def blk($t): [(($s.plan.tickets[$t].blocked_by // []) + ($s.tickets[$t].blocked_by // []))[] | tostring] | unique;
     def urgent($t): $s.tickets[$t].urgent // false;
-    def hands_on($t): ($s | is_hands_on($t)) or ($s.tickets[$t].ready_for_human // false);
+    def hands_on($t): $s | is_hands_on($t);
     def gate_ids($t):
       [($s.tickets[$t].gate_waits // [])[] | .id | select(. as $id | $pending | index($id) != null)]
       + [blk($t)[] | select($s.tickets[.].status? == "merged") | . as $b
