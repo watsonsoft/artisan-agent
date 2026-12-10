@@ -198,6 +198,19 @@ cmd_scan() {
   node_setup_default "$m"
   capture_scan "$m"
   design_docs "$m"
+  adr_subjects_scan "$m"
+}
+
+# adr_subjects_scan main: a drafted docs/adr/subjects.json entry for each ADR
+# that has none (#739), "adr-subject<TAB>NNNN<TAB>title<TAB>draft JSON", for the
+# Artisan to approve or edit. Nothing without docs/adr; nothing is written here.
+# A subjects file that isn't one: "adr-subjects<TAB>unreadable<TAB>why".
+adr_subjects_scan() {
+  [ -d "$1/docs/adr" ] || return 0
+  local json=
+  json=$("$ROOT/scripts/adr-check.sh" unmapped --adr-dir "$1/docs/adr" 2>/dev/null) \
+    || { printf 'adr-subjects\tunreadable\tdocs/adr/subjects.json is not a subjects file; fix it by hand\n'; return 0; }
+  jq -r '.[] | ["adr-subject", .number, .title, (.draft | tojson)] | @tsv' <<<"$json"
 }
 
 # capture_scan main: the capture command (#323). A recorded one,
@@ -431,6 +444,12 @@ cmd_apply() {
         || die "tracker.board did not read back from $f as $board; set it by hand"
       echo "changed: tracker.board is $(jq -r '"\(.owner)/\(.number), fields at filing: \(.fields_at_filing | join(", "))"' <<<"$board")"
     fi
+  fi
+  # The subjects entries the Artisan approved (#739), from scan's adr-subject
+  # drafts; only added, never over an entry the project has. No docs/adr: none.
+  if [ "$(jq -c '.adr_subjects // {}' "$answers")" != '{}' ] && [ -d "$wt/docs/adr" ]; then
+    jq -c '.adr_subjects' "$answers" >"$tmp/subjects.json"
+    "$ROOT/scripts/adr-check.sh" subjects-add "$tmp/subjects.json" --adr-dir "$wt/docs/adr" || die "refused adr_subjects"
   fi
   # runs/ holds run state; designs/ holds design.sh's uncommitted "before" screenshots.
   local ignored=
