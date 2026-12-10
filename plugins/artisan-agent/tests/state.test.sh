@@ -288,6 +288,64 @@ test_set_plan_refuses_an_unknown_field_a_bad_gate_and_a_ticket_outside_the_plan(
   assert_eq "$before" "$(state_sum)" "a refused set-plan changed the state file"
 }
 
+# #733: a gate missing the field gate.sh needs for its kind is refused
+# (references/state-file.md, plan.gates).
+test_set_plan_refuses_a_slice_gate_without_slice_or_after_and_a_risk_gate_without_tests() {
+  init_run
+  local before= out=
+  before=$(state_sum)
+  out=$("$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","tickets":["10"]}]' 2>&1) \
+    && fail "set-plan accepted a slice gate with neither slice nor after"
+  assert_contains "$out" "slice gate 1 needs slice or after"
+  out=$("$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","after":"12"},{"kind":"risk","after":"11"}]' 2>&1) \
+    && fail "set-plan accepted a risk gate without tests"
+  assert_contains "$out" "risk gate 2 needs after and tests"
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"risk","tests":["security"]}]'
+  assert_status 2 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"risk","after":"11","tests":[]}]'
+  assert_eq "$before" "$(state_sum)" "a refused set-plan changed the state file"
+  # Each kind with its fields still goes through.
+  "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","after":"12"},{"kind":"slice","slice":"B"},{"kind":"risk","after":"11","tests":["security"]},{"kind":"end"}]'
+  assert_eq 4 "$(state_get '.plan.gates | length')"
+}
+
+# #733: a gate whose review is open, or that a queued ticket waits on, can't be
+# dropped, or the open review and the waiting ticket lose the gate they belong to.
+test_set_plan_refuses_dropping_a_gate_whose_review_is_open() {
+  init_run
+  jq '.review_gates = [{id: "slice-1", kind: "slice", slice: "slice 1", tickets: ["12"], status: "open"}]' \
+    "$RUN_DIR/state.json" >"$TEST_TMPDIR/s.json" && mv "$TEST_TMPDIR/s.json" "$RUN_DIR/state.json"
+  local before= out=
+  before=$(state_sum)
+  out=$("$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"end"}]' 2>&1) && fail "set-plan dropped a gate with an open review"
+  assert_contains "$out" "slice-1 (slice 1)"
+  assert_contains "$out" "its review is open"
+  assert_status 6 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"end"}]'
+  # Moving it changes its id (slice-<position>), which loses the open review too.
+  assert_status 6 "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","slice":"A"},{"kind":"slice","after":"12"}]'
+  assert_eq "$before" "$(state_sum)" "a refused set-plan changed the state file"
+  # Keeping it in place and adding another is fine.
+  "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[{"kind":"slice","after":"12"},{"kind":"end"}]'
+  assert_eq '[{"kind":"slice","after":"12"},{"kind":"end"}]' "$(jq -c '.plan.gates' "$RUN_DIR/state.json")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "plan-set")] | length')"
+}
+
+test_set_plan_refuses_dropping_a_gate_a_queued_ticket_waits_on() {
+  init_run
+  jq '.tickets["11"].gate_waits = [{id: "slice-1", kind: "slice", slice: "slice 1"}]' \
+    "$RUN_DIR/state.json" >"$TEST_TMPDIR/s.json" && mv "$TEST_TMPDIR/s.json" "$RUN_DIR/state.json"
+  local before= out=
+  before=$(state_sum)
+  out=$("$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[]' 2>&1) && fail "set-plan dropped a gate a ticket waits on"
+  assert_contains "$out" "slice-1 (slice 1)"
+  assert_contains "$out" "ticket 11 waits on it"
+  assert_eq "$before" "$(state_sum)" "a refused set-plan changed the state file"
+  # An answered review holds nothing: once no ticket waits, the gate can go.
+  jq '.tickets["11"] |= del(.gate_waits) | .review_gates = [{id: "slice-1", kind: "slice", slice: "slice 1", tickets: ["12"], status: "approved"}]' \
+    "$RUN_DIR/state.json" >"$TEST_TMPDIR/s.json" && mv "$TEST_TMPDIR/s.json" "$RUN_DIR/state.json"
+  "$SCRIPTS/state.sh" set-plan "$RUN_DIR" gates '[]'
+  assert_eq '[]' "$(jq -c '.plan.gates' "$RUN_DIR/state.json")"
+}
+
 test_set_plan_is_refused_while_another_writer_holds_the_lock() {
   trap kill_workers EXIT
   init_run
