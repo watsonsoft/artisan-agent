@@ -21,7 +21,9 @@ Usage:
   python3 -I packet.py folded < view.json
       the "## Folded risk gates" section: each risk gate the run folded into
       this gate (#241: review_gates with folded_into its id; "end" for the
-      end gate), with what raised it and its cards; then "## Gates carried
+      end gate), with what raised it and its cards; then "## Risk gates
+      reviewed after the fact" (#705: after_the_fact true), each with the
+      tickets built on it and its cards; then "## Gates carried
       to the end gate": the slice and risk gates a small clean run carried
       there (#407: carried true), each with its cards; nothing when none.
   python3 -I packet.py risk < view.json
@@ -253,12 +255,34 @@ def risk_section(view):
     return ["## Risk", ""] + (rows or ["No escalation tests met."]) + [""]
 
 
-def folded_gates(view, carried=False):
+def folded_gates(view, carried=False, after=False):
     """The gates folded into this one: the risk gates folded by #241, or with
-    carried, the slice and risk gates a small clean run carried here (#407)."""
+    carried, the slice and risk gates a small clean run carried here (#407),
+    or with after, the risk gates reviewed after the fact (#705)."""
     gate_id = view["gate"].get("id") or ("end" if view["gate"].get("kind") == "end" else None)
     return [g for g in view["state"].get("review_gates") or []
-            if gate_id is not None and g.get("folded_into") == gate_id and bool(g.get("carried")) == carried]
+            if gate_id is not None and g.get("folded_into") == gate_id and bool(g.get("carried")) == carried
+            and bool(g.get("after_the_fact")) == after]
+
+
+def after_section(view):
+    """The risk gates reviewed after the fact (#705): their waiting tickets
+    were dispatched on these cards, so each gate names the tickets built on it."""
+    after = folded_gates(view, after=True)
+    if not after:
+        return []
+    state = view["state"]
+    out = ["## Risk gates reviewed after the fact", "",
+           "These risk gates did not hold the tickets waiting on them: those tickets were built on the cards below "
+           "as they stand. Approving the end gate answers each. Changing a card opens a rework ticket that names "
+           "every ticket built on the old choice.", ""]
+    for f in after:
+        ts = [str(t) for t in f.get("tickets") or []]
+        out += ["### %s: %s" % (f["id"], ", ".join(ticket_label(state, t) for t in ts)), "",
+                "- **Raised for:** %s" % cell(f.get("why") or "-"),
+                "- **Built on it:** %s" % ", ".join(ticket_label(state, str(t)) for t in f.get("built_on") or [])]
+        out += cards_table(f.get("cards") or [])
+    return out
 
 
 def cards_table(cs):
@@ -576,7 +600,7 @@ def main():
     elif cmd == "checks":
         sys.stdout.write("\n".join(end_checks(view)) + "\n")
     elif cmd == "folded":
-        lines = folded_section(view) + carried_section(view)
+        lines = folded_section(view) + after_section(view) + carried_section(view)
         if lines:
             sys.stdout.write("\n".join(lines) + "\n")
     elif cmd == "risk":

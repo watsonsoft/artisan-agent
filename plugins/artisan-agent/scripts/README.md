@@ -179,6 +179,7 @@ With an `agent_standards_repo`, a key left out or left empty takes the value in 
 | stale usage reading | `stale_usage_minutes` | 10 |
 | attempts per ticket | `attempts_per_ticket` | 2 |
 | small run, its gates carried to the end gate (#407; 0 off) | `small_run_tickets` | 3 |
+| risk gates hold their dependents instead of being reviewed after the fact (#705) | `blocking_risk_gates` | false |
 | deferral review | `deferral_review_days` | 30 |
 | evidence threshold | `evidence_threshold` | 3 |
 | hands-on nudge | `hands_on_nudge_runs` | 5 |

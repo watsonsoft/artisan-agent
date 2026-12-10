@@ -80,8 +80,17 @@ JQ_DEFS="$GATE_FOLD_JQ"'
        | [$d.scope // [] | .[] | tostring | select(. as $u | $ts | index($u) == null)
           | select($d.tickets[.].human_check_for == null)
           | select(($d.tickets[.].blocked_by // []) | map(tostring) | any(. as $b | $ts | index($b) != null))] as $w
-       | {key: $ids[$k], value: fold_into($g + {tickets: $ts}; $gs; $w; [])}]
+       | {key: $ids[$k], value: fold_into($g + {tickets: $ts, blocking: ($d.blocking_risk_gates // false)}; $gs; $w; [])}]
     | from_entries;
+  # The risk gates a ticket in scope waits on. They fold into the end gate to
+  # be reviewed after the fact (#705), not because nothing waits on them.
+  def waited_on($d): . as $d | ids as $ids
+    | [.gates // [] | to_entries[] | select(.value.kind == "risk") | .key as $k
+       | (.value | gate_ts($d)) as $ts
+       | select(any($d.scope // [] | .[] | tostring; . as $u | ($ts | index($u)) == null
+           and $d.tickets[$u].human_check_for == null
+           and (($d.tickets[$u].blocked_by // []) | map(tostring) | any(. as $b | $ts | index($b) != null))))
+       | $ids[$k]];
 '
 
 write() { # draft filter [jq args]: rewrite the draft in one step
@@ -98,7 +107,8 @@ cmd_render() {
   [ $# -eq 1 ] || usage
   need_draft "$1"
   jq -r "$JQ_DEFS"'
-    . as $d | ids as $ids | folds($d) as $folds
+    . as $d | ids as $ids | folds($d) as $folds | waited_on($d) as $waited
+    | ($folds | with_entries(select(.value != null and (.key as $i | $waited | index($i) == null)))) as $plain
     | "| Gate | Kind | Opens after | Why | Can be removed |", "|---|---|---|---|---|",
       (.gates // [] | to_entries[] | .key as $k | .value as $g
        | ($g.tickets // (if $g.after then [$g.after] else null end)
@@ -106,7 +116,8 @@ cmd_render() {
        | "| \($ids[$k]) | \($g.kind) | "
          + (if $g.kind == "end" then "every ticket in scope is done"
             else ($ts | map(tref($d)) | join(", ")) + (if ($ts | length) == 1 then " merges" else " merge" end) end)
-         + (if $folds[$ids[$k]] then "; folded into \($folds[$ids[$k]])"
+         + (if $folds[$ids[$k]] and ($waited | index($ids[$k])) != null then "; reviewed after the fact at the end gate"
+            elif $folds[$ids[$k]] then "; folded into \($folds[$ids[$k]])"
             elif $g.kind == "risk" and $g.own then "; kept as its own gate" else "" end)
          + " | "
          + (if $g.kind == "slice" then "the slice \($g.slice // $ts[0] | tostring) is reviewable end to end"
@@ -119,7 +130,10 @@ cmd_render() {
        | if ($in | length) == 0 then empty
          else "| Ticket | Areas |", "|---|---|",
               ($in[] | . as $t | "| \($t | tref($d)) | \($d.tickets[$t].areas | join(", ")) |"), "" end),
-      (if ($folds | to_entries | map(select(.value)) | length) == 0 then empty
+      (if any(.gates // [] | .[]; .kind == "risk") | not then empty
+       elif $d.blocking_risk_gates // false then "Risk gates block (blocking_risk_gates: true): a risk gate with tickets waiting on it opens its own issue when its ticket merges and holds them until you answer it.", ""
+       else "Risk gates are reviewed after the fact (the default): a risk gate with tickets waiting on it holds none of them. They are built on its cards as they stand, its cards come to the end gate listing those tickets, and changing a card there opens a rework ticket. To make risk gates hold their dependents, set `blocking_risk_gates: true` in the project config.", "" end),
+      (if ($plain | length) == 0 then empty
        else "A folded risk gate opens no issue of its own: no ticket in scope depends on its ticket, so nothing waits on it. Its section goes into the packet of the gate it is folded into, and approving that gate answers it. To keep one as its own gate: `gate-plan.sh keep <draft.json> <gate-id>`.", "" end),
       "Exception gates are never placed here: the run opens one whenever it gives up on a ticket or a check won'"'"'t go green, and none can be removed."' "$1"
 }
@@ -172,7 +186,8 @@ cmd_propose() {
        | {kind: "risk", after: $t, tests: $e}] as $risks
     | ({kind: "end"} + (if $route == "feature" then {} else {doubles_as_slice: true} end)
        + (if $route == "bug" then {bug: true} else {} end)) as $end
-    | $d | .gates = $slices + $risks + [$end]' --argjson areas "$areas"
+    | $d | .gates = $slices + $risks + [$end]
+    | .blocking_risk_gates = $blocking' --argjson areas "$areas" --argjson blocking "$(jq '.blocking_risk_gates // false' <<<"$cfg")"
   cmd_render "$1"
 }
 
