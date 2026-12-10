@@ -292,7 +292,8 @@ fi
 known_findings=
 if [ "$role" = worker ]; then
   known_findings=$("$(dirname "$0")/findings.sh" known "$run_dir" 2>/dev/null \
-    | jq -r '"  - #\(.issue): \(.title)" + (if .script then " (\(.script)" + (if .error then ": \(.error)" else "" end) + ")" else "" end)' 2>/dev/null) \
+    | jq -r '"  - #\(.issue): \(.title)" + (if .script then " (\(.script)" + (if .error then ": \(.error)" else "" end) + ")" else "" end)
+        + ", found by " + (.from | tostring | if test("^[0-9]+$") then "#" + . else . end)' 2>/dev/null) \
     || known_findings=
 fi
 [ -z "$known_findings" ] || known_findings="

@@ -537,8 +537,8 @@ test_a_worker_brief_lists_the_findings_the_run_filed_for_triage() {
   local brief=
   brief=$(cat "$RUN/workers/46.1/prompt.md")
   assert_contains "$brief" "same_as"
-  assert_contains "$brief" "- #90: ssh to itself (worker-suite.sh: ssh refused)"
-  assert_contains "$brief" "- #91: Gate is slow"
+  assert_contains "$brief" "- #90: ssh to itself (worker-suite.sh: ssh refused), found by #40"
+  assert_contains "$brief" "- #91: Gate is slow, found by #41"
   assert_eq 1 "$(grep -c '#90' "$RUN/workers/46.1/prompt.md")"
 }
 
