@@ -111,6 +111,7 @@ test_the_preconditions_report_leftovers_and_delete_on_origin_only_on_a_yes() {
 
 test_parallel_waves_and_dispatch_describe_the_batched_merge_gate() {
   # #719: since #703 the merge gate is a queue that batches verified tickets.
+  # whole-tree rule: the merge references describe the batched merge gate
   local f= text=
   for f in parallel-waves.md dispatch.md; do
     text=$(cat "$SKILL_DIR/references/$f")
