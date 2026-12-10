@@ -1382,3 +1382,15 @@ test_the_retro_counts_the_risk_gates_reviewed_after_the_fact_and_how_many_were_c
   "$RETRO" check "$RUN_DIR" >/dev/null
   assert_contains "$("$RETRO" render "$RUN_DIR")" "| Risk gates reviewed after the fact | 2, 1 changed: risk-1, risk-2 |"
 }
+
+# The run's time by stage and the first-attempt verifier pass share (#710).
+test_facts_carry_the_runs_time_by_stage_and_first_attempt_pass_share() {
+  sample_run
+  mkdir -p "$RUN_DIR/retro"
+  local f=; f=$(ARTISAN_NOW=100000 "$RETRO" facts "$RUN_DIR")
+  assert_eq true "$(jq '.stages.totals_minutes | type == "object"' <<<"$f")" "time by stage"
+  assert_eq true "$(jq '.stages.first_attempt | has("judged") and has("passed") and has("share")' <<<"$f")" "first attempt"
+  assert_eq number "$(jq -r '.stages.tool_failures | type' <<<"$f")" "tool failures"
+  assert_eq "$(ARTISAN_NOW=100000 "$PLUGIN_ROOT/scripts/stages.sh" json "$RUN_DIR" | jq -c .totals_minutes)" \
+    "$(jq -c .stages.totals_minutes <<<"$f")" "the same totals as the status view"
+}
