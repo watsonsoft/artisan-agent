@@ -506,10 +506,14 @@ Redirected at review gate #\($issue). In run \($run).
   record_answer redirected "redirect" redirect '
     ($num | tostring) as $r
     | .plan.scope = ((.plan.scope + [$r]) | unique)
-    | .plan.tickets[$r] = ((.plan.tickets[$from] // {}) | del(.branch, .slice, .ticket_path)
-        + {title: $title, rework_of: $from, gate: $gid})
-    | (if .tickets[$r] == null then .tickets[$r] = new_ticket($r) else . end)
     | ((.review_gates // []) | map(.id) | index($gid)) as $i
+    # The rework touches what its gate'"'"'s tickets touched: their expected
+    # files, so wave-width.sh does not hold it alone in its wave (#660).
+    | ([.review_gates[$i].tickets[]? as $g | .plan.tickets[$g].expected_files // [] | .[]] | unique) as $files
+    | .plan.tickets[$r] = ((.plan.tickets[$from] // {}) | del(.branch, .slice, .ticket_path)
+        + {title: $title, rework_of: $from, gate: $gid}
+        + (if $files == [] then {} else {expected_files: $files} end))
+    | (if .tickets[$r] == null then .tickets[$r] = new_ticket($r) else . end)
     | .review_gates[$i].reworks = ((.review_gates[$i].reworks // []) + [{card: null, ticket: $r}] | unique)
     | event({event: "rework", ticket: $r, from: $from, gate: $gid, card: null}; $now)' \
     --argjson num "$num" --arg from "$from" --arg title "$title" --arg gid "$(g .id)" \
