@@ -250,6 +250,18 @@ test_a_hand_off_with_every_queued_ticket_behind_a_review_gate_launches_nothing()
   assert_eq "handoff-held" "$(state_get '.events[-1].event')"
   assert_eq '["11","12"]' "$(jq -c '.events[-1].tickets' "$RUN_DIR/state.json")"
   assert_eq 1 "$(state_get '.orchestrators | length')"
+  # An urgent ticket skips its blockers, so the gate doesn't hold it.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["12"].urgent = true'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
+}
+
+test_the_overrun_gate_never_stops_a_hand_off_with_work_in_flight() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.overrun_gates = [{id: "overrun-1", status: "open", issue: 90}]
+    | .tickets["10"].status = "in_flight"'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff-held")] | length')"
 }
 
 test_a_gate_the_reconciler_found_through_a_tracker_edge_holds_too() {

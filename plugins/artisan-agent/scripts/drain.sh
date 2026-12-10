@@ -328,8 +328,8 @@ cmd_handoff() {
   held=$(get -c "$STATE_JQ_DEFS$HELD_JQ")
   if [ -n "$held" ]; then
     apply 'event({event: "handoff-held", id: $id, attempt: $a, wave: current_wave,
-                  reason: $h.reason, tickets: $h.tickets}; $now)' \
-      --arg id "$id" --argjson a "$attempt" --argjson h "$held"
+                  reason: $h[0].reason, tickets: $h[0].tickets}; $now)' \
+      --arg id "$id" --argjson a "$attempt" --slurpfile h /dev/stdin <<<"$held"
     echo "none held: $(jq -r .reason <<<"$held")"
     return 0
   fi
