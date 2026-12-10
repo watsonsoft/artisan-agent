@@ -1781,26 +1781,35 @@ merge_queue() {
       done
 }
 
-# undone_merges worktree branch: the tickets whose merge gate commits
-# ("Merge #<n> (...) into <integration branch>") the branch carries but the
-# integration branch no longer does, one "#<n>" each, comma-separated. Only the
-# gate makes those commits, on the integration branch, so one missing from it
-# was undone (a red or abandoned gate), and a branch carrying it took it from
-# the integration branch while it was there (#573).
+# undone_merges worktree branch ticket: the other tickets whose undone merges
+# the branch carries, one "#<n>" each, comma-separated (#573). Only the gate
+# makes "Merge #<n> (...) into <integration branch>" commits, on the
+# integration branch, so a branch carrying one the integration branch (the
+# worktree's HEAD) lacks took it from there while it was on it. It was undone
+# (a red or abandoned gate) when the tip it merged (its second parent) is not
+# on the integration branch either; a merge commit remade on the same tip (a
+# rebuilt merge batch, a retried gate) undid no work. The ticket's own merges
+# bring back only its own work.
 undone_merges() {
-  local ib=
+  local ib= p2= subject= n= out=""
   ib=$(integration_branch)
-  git -C "$1" log --merges --format=%s "HEAD..$2" 2>/dev/null \
-    | awk -v s=" into $ib" 'substr($0, length($0) - length(s) + 1) == s && $0 ~ /^Merge #[0-9]+ \(/ {
-        n = substr($0, 8); sub(/ .*/, "", n); if (!(n in seen)) { seen[n] = 1; out = out (out == "" ? "" : ", ") "#" n } }
-      END { print out }'
+  while read -r _ p2 subject; do
+    case "$subject" in "Merge #"*" ("*") into $ib") ;; *) continue ;; esac
+    n=${subject#Merge #}
+    n=${n%% *}
+    case "$n" in "$3" | *[!0-9]* | "") continue ;; esac
+    case ", $out, " in *", #$n, "*) continue ;; esac
+    ! git -C "$1" merge-base --is-ancestor "$p2" HEAD 2>/dev/null || continue
+    out="${out:+$out, }#$n"
+  done < <(git -C "$1" log --merges --format='%P %s' "HEAD..$2" 2>/dev/null)
+  printf '%s\n' "$out"
 }
 
 # refuse_undone ticket worktree branch: 0 when the branch carries no undone
 # merge. Otherwise the ticket is blocked, with an exception decision, and 1.
 refuse_undone() {
   local undone=
-  undone=$(undone_merges "$2" "$3")
+  undone=$(undone_merges "$2" "$3" "$1")
   [ -n "$undone" ] || return 0
   block "$1" "its branch carries the undone merge of $undone (it merged the integration branch while that merge was on it); merging it would bring that work back. Rebuild the branch without it"
   return 1

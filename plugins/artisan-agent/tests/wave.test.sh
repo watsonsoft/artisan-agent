@@ -692,6 +692,36 @@ test_a_branch_carrying_an_undone_merge_is_refused_with_a_decision() {
   assert_eq 1 "$(state_get '.decisions[-1].ticket')"
 }
 
+# A merge commit dropped for one remade on the same branch tip (a merge batch
+# rebuilt after a red split, a retried gate) undid no work: a branch carrying
+# the dropped commit merges.
+test_a_branch_carrying_a_merge_commit_since_remade_merges() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local iwt= dropped=
+  iwt=$(state_get '.integration.worktree')
+  git_quiet -C "$iwt" checkout -q -b side2
+  echo bye >"$iwt/goodbye.txt"
+  git_quiet -C "$iwt" add -A
+  git_quiet -C "$iwt" commit -q -m "worker 2"
+  git_quiet -C "$iwt" checkout -q run/r1
+  git_quiet -C "$iwt" merge -q --no-ff -m "Merge #2 (Add goodbye) into run/r1" side2
+  dropped=$(git -C "$iwt" rev-parse HEAD)
+  git_quiet -C "$iwt" reset -q --hard HEAD^1
+  git_quiet -C "$iwt" merge -q --no-ff -m "Merge #2 (Add goodbye) into run/r1 again" side2
+  export WORKER_CARRY=$dropped
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+  "$SCRIPTS/verify.sh" judge "$RUN_DIR" 1 >/dev/null
+  local status=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || status=$?
+  assert_eq 0 "$status" "$(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq merged "$(state_get '.tickets["1"].status')"
+}
+
 test_a_worker_that_merged_a_siblings_change_passes_the_merge_gate() {
   setup_wave
   export WORKER_SIBLING=1 WORKER_MERGE=1
