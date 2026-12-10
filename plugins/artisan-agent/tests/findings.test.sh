@@ -227,6 +227,21 @@ test_a_finding_from_the_orchestrator_names_its_source_without_a_hash() {
   assert_contains "$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | jq -r .message)" "FINDING from #10: Ticket source."
 }
 
+# #749: a relay from the orchestrator has no other worker to negotiate with,
+# so its closing line names the orchestrator; a ticket source keeps the
+# "other worker" line.
+test_a_relay_from_the_orchestrator_does_not_mention_another_worker() {
+  setup
+  finding orchestrator-w1 '{"title":"Gate is slow","why":"Serial CI.","blocks":["11"]}'
+  local relay=
+  relay=$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | jq -r 'select(.action == "relay") | .message')
+  assert_contains "$relay" "do not reply to the orchestrator."
+  case "$relay" in *"other worker"*) fail "orchestrator relay mentions another worker: $relay" ;; esac
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" orchestrator-w1 1 11 relay
+  finding 10 '{"title":"Ticket source","why":"x","blocks":["11"]}'
+  assert_contains "$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | jq -r .message)" "do not reply or negotiate with the other worker."
+}
+
 # #615: a finding with the same cause as one already filed for triage in the
 # run (same "script" and "error", or a "same_as" naming its ticket) is added
 # to that ticket as another occurrence; a different cause still files.
