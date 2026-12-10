@@ -269,7 +269,8 @@ cmd_check() {
 # guard printed with 17 or 18, else empty), parked on plan usage or with the
 # projection crossing the budget; only Human checks are queued; or each
 # queued ticket is held. A queued ticket is held when it is the Artisan's
-# hands-on ticket, when a gate the reconciler found it waiting on
+# hands-on ticket (set up, the plan's pick, or labelled ready-for-human as
+# the reconciler last read it: tickets.<t>.ready_for_human, #736), when a gate the reconciler found it waiting on
 # (tickets.<t>.gate_waits) is still pending, when a blocker the state names
 # (plan.tickets.<t>.blocked_by or tickets.<t>.blocked_by) is blocked (failed
 # its attempts, or blocked by a decision) or merged under a pending gate or a
@@ -286,7 +287,7 @@ HELD_JQ='
   | ([slice_gates[] | . as $g | select($s | gate_pending($g)) | .id]) as $pending
   | def blk($t): [(($s.plan.tickets[$t].blocked_by // []) + ($s.tickets[$t].blocked_by // []))[] | tostring] | unique;
     def urgent($t): $s.tickets[$t].urgent // false;
-    def hands_on($t): $s | is_hands_on($t);
+    def hands_on($t): ($s | is_hands_on($t)) or ($s.tickets[$t].ready_for_human // false);
     def gate_ids($t):
       [($s.tickets[$t].gate_waits // [])[] | .id | select(. as $id | $pending | index($id) != null)]
       + [blk($t)[] | select($s.tickets[.].status? == "merged") | . as $b

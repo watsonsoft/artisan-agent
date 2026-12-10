@@ -155,6 +155,11 @@ reconcile() {
     | .tickets |= with_entries(
       if .value.status == "queued" and $tr[.key].state == "closed"
       then .value.status = "closed" else . end)
+    # A queued ticket labelled ready-for-human, for drain.sh handoff, which
+    # reads no tracker: it holds the ticket before human.sh setup reaches it (#736).
+    | .tickets |= with_entries(
+      if .value.status == "queued" and (($tr[.key].labels // []) | index("ready-for-human")) != null
+      then .value.ready_for_human = true else .value |= del(.ready_for_human) end)
     # A Human check is known by its body marker (references/human-checks.md).
     | reduce ($tr | to_entries[] | select(.value.human_check_for != null)) as $h (.;
         .tickets[$h.key].human_check = ((.tickets[$h.key].human_check // {state: "open"}) + {for: $h.value.human_check_for}))

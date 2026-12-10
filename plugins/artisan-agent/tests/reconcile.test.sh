@@ -61,6 +61,17 @@ test_reconciling_twice_changes_nothing() {
   assert_eq "$first" "$(cat "$RUN_DIR/state.json")" "state after a second reconcile"
 }
 
+test_a_queued_ticket_labelled_ready_for_human_is_recorded_so_handoff_holds_it() {
+  setup_run
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  assert_eq true "$(state_get '.tickets["15"].ready_for_human')"
+  assert_eq null "$(state_get '.tickets["11"].ready_for_human')"
+  # The label comes off: so does the record (#736).
+  stub_issue 15 open ready-for-agent
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  assert_eq null "$(state_get '.tickets["15"].ready_for_human')"
+}
+
 test_a_blocker_merged_into_the_integration_branch_unblocks_its_dependent() {
   setup_run
   "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
