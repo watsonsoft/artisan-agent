@@ -496,15 +496,36 @@ test_ws_checks_already_ledgered_for_the_commit_are_not_run_again() {
   assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
 }
 
-test_ws_a_failed_ledgered_check_makes_the_suite_red_without_a_rerun() {
+# Only a green entry is reused (#723): a red one runs again, so a flaky
+# failure can be rerun on the same tree without a new commit.
+test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
   git -C "$W" commit -q -am "two checks, one red"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  rm -f "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 7 "$RC" "$OUT"
-  assert_eq "ledger false" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+  assert_eq "home-wsl false false 1" "$(jq -r '"\(.where) \(.passed) \(.command) \(.ledger_reused | length)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
+}
+
+test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && ./suite.sh`: proven to fail on 2026-11-22, breaking: x\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "a flaky suite"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  touch "$TEST_TMPDIR/flaky"
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  rm "$TEST_TMPDIR/flaky"; rm -f "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
 }
 
 test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {

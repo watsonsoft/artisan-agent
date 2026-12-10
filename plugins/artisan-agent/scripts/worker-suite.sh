@@ -49,15 +49,16 @@
 #       The results ledger (#546, ADR 0006): a suite that ran on H adds
 #       ledger, its entry, written by checks.sh record (or ledger: null and
 #       ledger_why without a run folder). Each recorded check runs once at
-#       hand-in: when every check the recorded suite joins already has an
-#       entry offered for reuse for D's tree (checks.sh run --worker wrote
-#       it), nothing runs again and the record is
+#       hand-in: when every check the recorded suite joins already has a
+#       green entry offered for reuse for D's tree (checks.sh run --worker
+#       wrote it), nothing runs again and the record is
 #                    {where: "ledger", ran: true, commit, command, passed,
 #                     counts: {passed: null, failed: null}, summary, ledger: [entries]}
 #       When only some are, CMD becomes the missing checks joined as
 #       checks.sh suite joins them ("( a ) && ( b )"),
-#       and the record adds ledger_reused: the entries it did not run again
-#       (passed is false when one of them failed).
+#       and the record adds ledger_reused: the entries it did not run again.
+#       A red entry is never reused: its check runs again, so a flaky
+#       failure can be rerun on the same tree without a new commit (#723).
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -261,16 +262,18 @@ cmd_run() {
   [ "$passed" = true ] || return 7
 }
 
-# ledger_lookup commit: which recorded checks already have a ledger entry
-# offered for reuse for commit's tree. Sets REUSED (a JSON array of the
+# ledger_lookup commit: which recorded checks already have a green ledger
+# entry offered for reuse for commit's tree. Sets REUSED (a JSON array of the
 # newest entry for each) and MISSING (a JSON array of the commands without).
+# A check whose newest entry is red counts as missing, so it runs again: a
+# flaky failure can be rerun on the same tree (#723).
 REUSED='[]' MISSING='[]'
 ledger_lookup() {
   local tree="" c="" e=""
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
     e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
-      | jq -c 'sort_by(.written_at) | last // empty') || e=
+      | jq -c 'sort_by(.written_at) | last | select(.passed == true) // empty') || e=
     if [ -n "$e" ]; then REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
     else MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING"); fi
   done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
