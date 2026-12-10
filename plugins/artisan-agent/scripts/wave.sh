@@ -92,6 +92,9 @@
 #       pending dispatch on the extra slot" line, or "urgent: #<t> waits
 #       for the extra slot (held by #<u>)" while another urgent ticket holds
 #       the one slot above Max Agents.
+#       While next is launch or wait, each frontier ticket the wave picker
+#       holds back gets its "held #<t>: <why>" line (wave-width.sh pick), so
+#       a wave serialised by a ticket with no expected_files shows (#660).
 #       Status never writes the usage guard's state and never touches the
 #       tracker for it: the guard runs in the orchestrator's sweep and in
 #       launch, and a "usage guard: <verdict>, since <time>" line says
@@ -121,7 +124,7 @@
 #       ignore one as a blocker; refuse unless the ticket is in scope (4), queued, every blocker is
 #       merged into the integration branch or closed (5), a slot is free
 #       under Max Agents (9) and its expected files overlap no ticket in
-#       flight or in this wave (10, wave-width.sh check), and budget.sh
+#       flight or returned (10, wave-width.sh check), and budget.sh
 #       guard passes (12 halted, 17 the overrun gate, 18 parked on plan
 #       usage); then branch a
 #       worktree from the integration tip and launch the worker with
@@ -134,6 +137,12 @@
 #       A ticket the Artisan stopped and steered (lever.sh steer) is dispatched
 #       again like a retry, with their notes in its prompt.
 #   wave.sh merge <run-dir> <ticket>... [--wait SECONDS]
+#       the merge gate is a queue (#703): with merge batching on, the gate
+#       free and the run not parked, the tickets named are joined by every
+#       other verified ticket waiting (returned, passing verdict at its branch
+#       tip, not urgent, no resolve or ci_retry on record, not left out at
+#       this attempt), in ticket order; a first-named ticket that is any of
+#       those merges alone. Each merge-gate event names its tickets.
 #       several tickets, ready together, are a merge batch (#167; merge_batch
 #       in host.json, merge-gate.sh batch, default on): each is checked as
 #       below, they are merged --no-ff in order and the tip is gated once.
@@ -142,7 +151,11 @@
 #       whose merge turns a green tip red is found: it alone is undone and
 #       blocked, and the tickets after it are merged afresh without it and
 #       gated again. A ticket that conflicts while building is left out, to
-#       be merged alone (the conflict path below). Prints one line per
+#       be merged alone (the conflict path below). A ticket whose branch
+#       carries an undone merge (a "Merge #<n> (...) into <integration
+#       branch>" commit the integration branch no longer has, #573) is never
+#       merged: it is blocked with an exception decision, left out of a merge
+#       batch, and a ticket merging alone exits 6. Prints one line per
 #       ticket: "#<t> merged <commit>", "#<t> red" or "#<t> left out:
 #       conflict in <paths>; merge it alone (...)". 0 none red, 7 one red,
 #       19 parked on CI (the tickets not merged stay returned; merge them
@@ -258,6 +271,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
 # shellcheck source=lib/criteria-lib.sh
 . "$SCRIPT_DIR/lib/criteria-lib.sh"   # criteria_read/criteria_write: criteria where they live (#215)
+# shellcheck source=lib/paths-lib.sh
+. "$SCRIPT_DIR/lib/paths-lib.sh"   # paths_overlap: the retry brief's merged-since line (#708)
 # shellcheck source=lib/remote-suite-lib.sh
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
 state_require_jq
@@ -369,8 +384,14 @@ halt_if_wave_failed() {
 # The orchestrator never fails silently (#171). Once it has ended, its exit is
 # judged once: a clean end to its wave leaves every ticket the wave dispatched
 # with a final status (merged, blocked with a decision, parked, or requeued
-# with a reason); anything else queues an `orchestrator-exit` decision for the
-# Artisan (resume, retry the tickets, or halt) and logs the event.
+# with a reason); anything else is unclean. An unclean exit is restarted
+# without a decision (#707): it marks restart_pending, which makes the next
+# step launch, and logs an `orchestrator-restart` event, up to the config's
+# orchestrator_restarts per wave (default 2). A park on CI, usage, the base or
+# a review holds the restart until it lifts. Not for "unmerged" (a clean exit
+# whose tickets all have a verdict). Past the cap, and for "unmerged", it
+# queues an `orchestrator-exit` decision for the Artisan (resume, retry the
+# tickets, or halt) and logs the event.
 
 # exit_cause: classify-worker.sh's line for an ended orchestrator -> the cause
 # of an unclean exit, or nothing when the session itself ended cleanly.
@@ -395,10 +416,11 @@ exit_cause() { # classification
 # launch, #184); the "not judged yet" test is made again inside the locked
 # write, so whichever comes second changes nothing: one decision, one event.
 check_orchestrator_exit() { # id attempt wave classification
-  local code="" cause=""
+  local code="" cause="" cap=""
   orchestrator_unjudged "$1" "$2" || return 0
   code=$(jq -r '.exit_code // "none"' "${EXIT_RECORD:-$RUN_DIR/results/$1.$2.exit.json}" 2>/dev/null || echo none)
   cause=$(exit_cause "$4")
+  cap=$(orchestrator_config | jq '.orchestrator_restarts') || exit 1
   apply '
     (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | if $i == null or .orchestrators[$i].exit != null or .orchestrators[$i].handoff != null then . else
@@ -415,19 +437,31 @@ check_orchestrator_exit() { # id attempt wave classification
        elif ($u | length) > 0 then "unmerged"
        else "" end) as $c
     | (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
+    | ([.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length) as $restarts
     | if $c == "" then .orchestrators[$i].exit = {clean: true, at: $now}
       else
-        ((.decisions | length) + 1) as $d
-        | ($u | map(.ticket)) as $ts
+        ($u | map(.ticket)) as $ts
         | ("\($id) attempt \($a) ended \($cls) (exit code \($code))"
            + (if ($u | length) > 0 then "; " + ($u | map("#\(.ticket) \(.why)") | join(", ")) else "" end)) as $detail
+        | if $c != "unmerged" and $restarts < $cap then
+          # Restarted without a decision (#707): launch carries the same wave on
+          # once nothing parks the run (run_next says launch only then).
+          .orchestrators[$i].exit = {clean: false, cause: $c, restart: ($restarts + 1), at: $now}
+          | .restart_pending = {wave: $w, cause: $c, tickets: $ts, restart: ($restarts + 1), cap: $cap, at: $now}
+          | event({event: "orchestrator-restart", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts,
+                   detail: $detail, restart: ($restarts + 1), cap: $cap}; $now)
+        else
+        ((.decisions | length) + 1) as $d
+        | (if $restarts > 0 then " after \($restarts) automatic restart\(if $restarts == 1 then "" else "s" end)" else "" end) as $after
         | .orchestrators[$i].exit = {clean: false, cause: $c, decision: $d, at: $now}
         | .decisions += [{id: $d, kind: "orchestrator-exit", cause: $c, wave: $w, tickets: $ts,
-            detail: $detail, orchestrator: $id, attempt: $a, options: ["resume", "retry", "halt"],
-            question: "The orchestrator for wave \($w) exited without finishing its wave (\($c)): \($detail). Recommended: resume (the next orchestrator reconciles and carries the wave on, keeping the work already done); retry \(if ($ts | length) > 0 then ($ts | map("#" + .) | join(", ")) else "its tickets" end) with fresh workers only if that work looks wrong, as it throws it away; halt only if the cause looks shared and would fail the next orchestrator too. Resume, retry or halt?",
+            detail: $detail, orchestrator: $id, attempt: $a, restarts: $restarts, options: ["resume", "retry", "halt"],
+            question: "The orchestrator for wave \($w) exited without finishing its wave (\($c))\($after): \($detail). Recommended: resume (the next orchestrator reconciles and carries the wave on, keeping the work already done); retry \(if ($ts | length) > 0 then ($ts | map("#" + .) | join(", ")) else "its tickets" end) with fresh workers only if that work looks wrong, as it throws it away; halt only if the cause looks shared and would fail the next orchestrator too. Resume, retry or halt?",
             status: "waiting", at: $now}]
-        | event({event: "orchestrator-exit", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts, detail: $detail}; $now)
-      end end' --arg id "$1" --argjson a "$2" --argjson w "$3" --arg cls "$4" --arg code "$code" --arg cause "$cause"
+        | event({event: "orchestrator-exit", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts, detail: $detail, restarts: $restarts}; $now)
+        end
+      end end' --arg id "$1" --argjson a "$2" --argjson w "$3" --arg cls "$4" --arg code "$code" --arg cause "$cause" \
+    --argjson cap "$cap"
 }
 
 # orchestrator_unjudged id attempt: the orchestrator is recorded, its exit not
@@ -469,6 +503,13 @@ exit_decision_waiting() {
 exit_decision_lines() {
   get '.decisions[] | select(.kind == "orchestrator-exit" and .status == "waiting")
        | "orchestrator-exit: \(.cause) in wave \(.wave)\(if (.tickets | length) > 0 then " (" + (.tickets | map("#" + .) | join(", ")) + ")" else "" end): \(.detail); decision \(.id) waits (resume, retry or halt)"'
+}
+
+# "orchestrator-restart: <cause> in wave <w> (<tickets>): restart <n> of
+# <cap>; ...", while an automatic restart waits for launch (#707).
+restart_line() {
+  get '.restart_pending // empty
+       | "orchestrator-restart: \(.cause) in wave \(.wave)\(if (.tickets | length) > 0 then " (" + (.tickets | map("#" + .) | join(", ")) + ")" else "" end): restart \(.restart) of \(.cap); launch carries the wave on, no decision needed"'
 }
 
 # "end-gate-setup: PR <n>: `<command>` exited <status>: <stderr tail>; decision
@@ -868,6 +909,7 @@ EOF
   apply '
     (if $handoff == 1 then ((.orchestrators // []) | last | .chat_pid) // null else $me end) as $chat
     | .orchestrators = ((.orchestrators // []) + [{id: $id, wave: $w, attempt: $a, name: $name, launched_at: $now, chat_pid: $chat}])
+    | (if $handoff == 1 then . else .restart_pending = null end)
     | (if $handoff == 1 or $sid == "" then . else .chat_session = $sid end)
     | event({event: "orchestrator", id: $id, wave: $w, attempt: $a}; $now)' \
     --arg id "$id" --argjson w "$wave" --argjson a "$attempt" --arg name "$name" \
@@ -1071,12 +1113,18 @@ $reviews"
       ;;
   esac
   echo "next: $next"
+  [ "$next" != launch ] || restart_line
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
   [ "$next" = parked ] || [ "$(get '.base_park != null')" != true ] \
     || echo "parked base: $(base_red_line); merging waits, other work carries on; clear it with wave.sh unpark-base once the base is fixed"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
+  # Why each frontier ticket would wait for a later wave (#660): a ticket
+  # with no expected_files holds the rest back, and the chat should see it.
+  case "$next" in
+    launch* | wait*) "$SCRIPT_DIR/wave-width.sh" pick "$RUN_DIR" 2>&1 >/dev/null | grep '^held #' || true ;;
+  esac
   human_checks_line
   # The merge gate's waits for the GitHub API limit's reset (#460).
   get -r '[.events[]? | select(.event == "rate-limited")] | select(length > 0)
@@ -1308,10 +1356,10 @@ cmd_dispatch() {
   # comes as its lines, as `get` would print them, with an "x" after them so
   # no trailing newline of theirs is cut.
   local plugin_version= n_answers= answers= n_notes= notes= n_changes= changes= n_steering= steering=
-  local n_failures= attempts_allowed= last_failure=
+  local n_failures= attempts_allowed= last_failure= n_provisional= provisional= n_merged_since= merged_since=
   fields repo title path expected estimate minutes model turns deadline plugin_version \
     n_answers answers n_notes notes n_changes changes n_steering steering \
-    n_failures attempts_allowed last_failure -- '
+    n_failures attempts_allowed last_failure n_provisional provisional n_merged_since merged_since -- "$PATHS_JQ"'
     def lines(f): ([f | . + "\n"] | add // "") + "x";
     .plan.tickets[$t] as $p | .tickets[$t] as $k
     | [.repo, ($p.title // "untitled"), ($p.ticket_path // ""),
@@ -1328,7 +1376,24 @@ cmd_dispatch() {
            + (if .why then " (\(.why))" else "" end)),
        (($k.steering // []) | length), lines($k.steering[]? | "  - \(.note) (attempt \(.attempt))"),
        ($k.failures | length), ((.plan.attempts_per_ticket // 2) + ($k.extra_attempts // 0)),
-       ($k.failures | last | "\(.reason)")]' --arg t "$t"
+       ($k.failures | last | "\(.reason)"),
+       # The risk gates reviewed after the fact that this ticket is built on (#705).
+       ([(.review_gates // [])[] | select(.after_the_fact and .status == "folded" and ((.built_on // []) | index($t)))] as $on
+        | ([$on[].cards[]?] | length), lines($on[] | .id as $g | .cards[]?
+            | "  - #\(.ticket), risk gate \($g): \(.question // "-") → \(.choice // "-")"))]
+       # Tickets whose expected files overlap this one that merged since its
+       # last attempt was dispatched (#708): they held nothing while it was
+       # not in flight, so its branch may not have them yet.
+       + (. as $s | (.plan.tickets[$t].expected_files // null) as $mine
+          | (last(.events[]? | select(.event == "dispatch" and .ticket == $t) | .seq) // null) as $since
+          | [if $since == null then empty else .events[]
+             | select(.event == "merge" and .ticket != $t and .seq > $since) | .ticket end]
+          | unique
+          | [.[] as $o | paths_overlap($mine; $s.plan.tickets[$o].expected_files // null) as $hit
+             | select($hit != null)
+             | "  - #\($o) (" + (if $hit == "unknown" then "one of you declares no expected_files"
+                                 else "both expect \($hit)" end) + ")"]
+          | [length, lines(.[])])' --arg t "$t"
   estimate=$(clamp_estimate "$estimate")
   if [ -n "$path" ]; then ref="$path (ticket $t)"; else ref="#$t on $repo"; fi
 
@@ -1367,6 +1432,12 @@ EOF
     printf -- '- Machine: you are on %s; the suite host is %s, reached over ssh by worker-suite.sh.\n' "$me" "$suite_host" >>"$prompt"
   fi
   [ -z "$brief" ] || printf -- '- Brief: %s\n' "$brief" >>"$prompt"
+  # A risk gate reviewed after the fact (#705) didn't hold this ticket: it
+  # builds on the gate's cards as they stand, which the end gate reviews.
+  if [ "$n_provisional" -gt 0 ]; then
+    printf -- '- You build on choices the Artisan has not reviewed yet: a risk gate on a ticket you depend on goes to the end gate. Build on each as it stands; if the Artisan changes one there, a rework ticket follows:\n' >>"$prompt"
+    printf '%s' "${provisional%x}" >>"$prompt"
+  fi
   # The Artisan's answers to the questions an earlier worker filed (questions.sh).
   if [ "$n_answers" -gt 0 ]; then
     printf -- '- The Artisan has answered what blocked an earlier attempt; treat each answer as decided, and continue from the branch:\n' >>"$prompt"
@@ -1390,6 +1461,10 @@ EOF
   fi
   if [ "$auto_retry" = true ]; then
     printf -- '- This is the automatic retry (#464): the last attempt ended without a completion line. A WIP commit holds its work, if it left any uncommitted; build on it and finish the ticket.\n' >>"$prompt"
+  fi
+  if [ "$n_merged_since" -gt 0 ]; then
+    printf -- '- These tickets whose expected files overlap yours have merged into the integration branch since your last attempt. Your branch may not have them yet: merge the integration branch before you build on the files you share:\n' >>"$prompt"
+    printf '%s' "${merged_since%x}" >>"$prompt"
   fi
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
@@ -1652,14 +1727,92 @@ cmd_merge() {
     batch_run "$wait"
     return 0
   fi
+  local batching=
+  batching=$("$SCRIPT_DIR/merge-gate.sh" batch) || batching=
+  # The merge gate is a queue (#703): with batching on and the gate free, it
+  # takes every other verified ticket waiting beside the ones named, unless the
+  # first one named merges alone: left out of a merge batch for a conflict, a
+  # gate to retry (ci_retry), a conflict resolution on record, or urgent. A
+  # gate in progress or a park is the named ticket's to settle.
+  if [ "$batching" = on ] && ! left_out_now "${named[0]}" \
+      && [ "$(get --arg t "${named[0]}" '.merge_gate == null and .ci_park == null and .base_park == null
+            and (.tickets[$t] | .ci_retry == null and .resolve == null and (.urgent // false | not))')" = true ]; then
+    local queued=
+    queued=$(merge_queue "${named[@]}")
+    if [ -n "$queued" ]; then
+      # shellcheck disable=SC2206 # ticket ids, one word each
+      named+=($queued)
+      echo "wave.sh: the merge gate takes every verified ticket waiting: $(printf '#%s ' "${named[@]}" | sed 's/ $//' | sed 's/ /, /g')" >&2
+    fi
+  fi
   if [ "${#named[@]}" -gt 1 ]; then
-    if [ "$("$SCRIPT_DIR/merge-gate.sh" batch)" = on ]; then
+    list=$(jq -nc '$ARGS.positional' --args "${named[@]}")
+    if [ "$batching" = on ]; then
       batch_start "$wait" "$list"
       return 0
     fi
     echo "wave.sh: merge batching is off (merge-gate.sh show): #${named[0]} merges alone; merge $(jq -r '.[1:] | map("#" + .) | join(", ")' <<<"$list") after it" >&2
   fi
   merge_one "${named[0]}" "$wait"
+}
+
+# left_out_now ticket: 0 when the ticket's current attempt was left out of a
+# merge batch for a conflict (batch_close): it waits for a gate of its own.
+left_out_now() {
+  [ "$(get --arg t "$1" '.tickets[$t] | .left_out != null and .left_out.attempt == .attempts')" = true ]
+}
+
+# merge_queue ticket...: every other ticket waiting at the merge gate, one id
+# per line in ticket order: returned, with a passing verdict for its current
+# attempt at its branch tip, not urgent (its own end gate), with no conflict
+# resolution on record (resolve: its one try is the conflict path's), no gate
+# to retry (ci_retry: its own merge retries it) and not left out of a merge
+# batch for a conflict at this attempt.
+merge_queue() {
+  local t= branch= commit=
+  get -r --argjson l "$(jq -nc '$ARGS.positional' --args "$@")" '.tickets | to_entries[]
+      | select(.key as $k | $l | index($k) | not) | .value as $v
+      | select($v.status == "returned" and ($v.urgent // false | not) and $v.resolve == null and $v.ci_retry == null
+          and $v.evidence != null and $v.evidence.verdict == "pass" and $v.evidence.attempt == $v.attempts
+          and ($v.left_out == null or $v.left_out.attempt != $v.attempts))
+      | "\(.key) \($v.branch) \($v.evidence.commit)"' | sort -n \
+    | while read -r t branch commit; do
+        [ "$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch" 2>/dev/null)" != "$commit" ] || echo "$t"
+      done
+}
+
+# undone_merges worktree branch ticket: the other tickets whose undone merges
+# the branch carries, one "#<n>" each, comma-separated (#573). Only the gate
+# makes "Merge #<n> (...) into <integration branch>" commits, on the
+# integration branch, so a branch carrying one the integration branch (the
+# worktree's HEAD) lacks took it from there while it was on it. It was undone
+# (a red or abandoned gate) when the tip it merged (its second parent) is not
+# on the integration branch either; a merge commit remade on the same tip (a
+# rebuilt merge batch, a retried gate) undid no work. The ticket's own merges
+# bring back only its own work.
+undone_merges() {
+  local ib= p2= subject= n= out=""
+  ib=$(integration_branch)
+  while read -r _ p2 subject; do
+    case "$subject" in "Merge #"*" ("*") into $ib") ;; *) continue ;; esac
+    n=${subject#Merge #}
+    n=${n%% *}
+    case "$n" in "$3" | *[!0-9]* | "") continue ;; esac
+    case ", $out, " in *", #$n, "*) continue ;; esac
+    ! git -C "$1" merge-base --is-ancestor "$p2" HEAD 2>/dev/null || continue
+    out="${out:+$out, }#$n"
+  done < <(git -C "$1" log --merges --format='%P %s' "HEAD..$2" 2>/dev/null)
+  printf '%s\n' "$out"
+}
+
+# refuse_undone ticket worktree branch: 0 when the branch carries no undone
+# merge. Otherwise the ticket is blocked, with an exception decision, and 1.
+refuse_undone() {
+  local undone=
+  undone=$(undone_merges "$2" "$3" "$1")
+  [ -n "$undone" ] || return 0
+  block "$1" "its branch carries the undone merge of $undone (it merged the integration branch while that merge was on it); merging it would bring that work back. Rebuild the branch without it"
+  return 1
 }
 
 # merge_one ticket wait: a merge batch of one, the merge as it always was.
@@ -1713,6 +1866,8 @@ merge_one() {
       return 0
     fi
   fi
+  refuse_undone "$t" "$wt" "$branch" \
+    || state_die 6 "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')"
   if ! git -C "$wt" merge --no-ff --no-edit -m "Merge #$t ($title) into $ib" "$branch" >/dev/null 2>&1; then
     local paths= pjson=
     pjson=$(unmerged_json "$wt")
@@ -1778,7 +1933,7 @@ finish_merge() {
   apply '.merge_gate = ({ticket: $t, attempt: $n, gate: $k, mode: $mode, pre: $pre, sha: $sha,
         result: "results/merge-\($key).json", pid_file: "merges/\($key).gate.pid",
         log: "merges/\($key).gate.log", at: $now} + $ci)
-    | event({event: "merge-gate", ticket: $t, attempt: $n, gate: $k, mode: $mode, sha: $sha}; $now)' \
+    | event({event: "merge-gate", ticket: $t, tickets: [$t], attempt: $n, gate: $k, mode: $mode, sha: $sha}; $now)' \
     --arg t "$t" --argjson n "$n" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
     --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci"
   if ! launch_gate; then
@@ -2061,6 +2216,14 @@ batch_start() {
   done
   abandon_pending_resolution "$wt"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
+  # A ticket whose branch carries an undone merge is left out, blocked (#573).
+  for t in $(jq -r '.[]' <<<"$list"); do
+    refuse_undone "$t" "$wt" "$(get --arg t "$t" '.tickets[$t].branch')" && continue
+    echo "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')" >&2
+    list=$(jq -c --arg t "$t" 'map(select(. != $t))' <<<"$list")
+    attempts=$(jq -c --arg t "$t" 'del(.[$t])' <<<"$attempts")
+  done
+  [ "$list" != '[]' ] || state_die 6 "wave.sh: nothing merged: every ticket named carries an undone merge"
   pre=$(git -C "$wt" rev-parse HEAD)
   id=$(( $(get '[.events[] | select(.event == "merge-batch")] | length') + 1 ))
   # Recorded before anything is merged, to be built (rebuild) by batch_run:
@@ -2366,6 +2529,7 @@ batch_close() {
   apply '.merge_batch as $b
     | event({event: "merge-batch-ended", batch: $b.id, tickets: $b.tickets, merged: [$b.merged[].ticket],
              red: $b.red_tickets, left_out: [$b.left_out[].ticket], not_merged: $b.order, gates: $b.gates}; $now)
+    | reduce $b.left_out[].ticket as $t (.; .tickets[$t].left_out = {batch: $b.id, attempt: $b.attempts[$t]})
     | .merge_batch = null'
 }
 
@@ -2802,6 +2966,8 @@ cmd_report() {
       blocked_reason: ($k.blocked_reason // null), resolve: ($k.resolve // null)}],
     decisions_waiting: [.decisions[] | select(.status == "waiting")],
     halted: (.halted // null),
+    restarts: (((.orchestrators // []) | last | .wave) as $w
+               | [.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length),
     findings: (.findings | length),
     ci_wait: ci_wait,
     costs: .costs,

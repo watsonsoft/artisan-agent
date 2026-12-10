@@ -1365,3 +1365,20 @@ test_the_artisan_can_keep_a_design_lesson_at_another_level() {
   assert_contains "$(cat "$ARTISAN_HOME/DESIGN_STANDARDS.md")" "- A destructive action always asks first"
   [ ! -d "$TEST_TMPDIR/project-wt/retro-r1" ] || fail "landed at product instead"
 }
+
+# #705: risk gates reviewed after the fact, and how many the Artisan changed.
+test_the_retro_counts_the_risk_gates_reviewed_after_the_fact_and_how_many_were_changed() {
+  sample_run; gate_events; seed_lessons
+  jq '.review_gates = [
+        {id: "risk-1", kind: "risk", status: "approved", folded_into: "end", after_the_fact: true, built_on: ["2"], answered_with: "end"},
+        {id: "risk-2", kind: "risk", status: "approved", folded_into: "end", after_the_fact: true, built_on: ["3"], answered_with: "end"},
+        {id: "risk-3", kind: "risk", status: "approved", folded_into: "slice-1", answered_with: "slice-1"}]
+      | .decisions += [
+        {id: 90, kind: "review-gate", gate: "risk-1", folded_into: "end", status: "decided", changed: true},
+        {id: 91, kind: "review-gate", gate: "risk-2", folded_into: "end", status: "decided", changed: false}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/s.json" && mv "$RUN_DIR/s.json" "$RUN_DIR/state.json"
+  local f=; f=$("$RETRO" facts "$RUN_DIR")
+  assert_eq '2 1 ["risk-1","risk-2"]' "$(jq -c -r '.artisan_wait | "\(.after_the_fact) \(.after_the_fact_changed) \(.after_the_fact_gates | tojson)"' <<<"$f")"
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  assert_contains "$("$RETRO" render "$RUN_DIR")" "| Risk gates reviewed after the fact | 2, 1 changed: risk-1, risk-2 |"
+}

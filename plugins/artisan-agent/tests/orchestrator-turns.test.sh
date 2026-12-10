@@ -263,7 +263,8 @@ test_ot_a_five_ticket_wave_with_two_ci_gates_finishes_within_its_turn_budget() {
 
 test_ot_an_orchestrator_out_of_turns_is_an_orchestrator_exit_decision() {
   setup_five
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.orchestrator_turns = {base: 5, per_ticket: 1, per_ci_gate: 0}' >/dev/null
+  # Restarts off (#707), so the exit is a decision at once.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.orchestrator_turns = {base: 5, per_ticket: 1, per_ci_gate: 0} | .plan.config.orchestrator_restarts = 0' >/dev/null
   start_and_launch
   wait_for "$ORCH_EXIT" 120
   assert_eq 10 "$(orchestrator_max_turns)"

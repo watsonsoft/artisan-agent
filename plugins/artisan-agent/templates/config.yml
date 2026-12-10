@@ -58,6 +58,15 @@ attempts_per_ticket: 2
 # unchanged in one burst after 80 minutes of waiting.
 small_run_tickets: 3
 
+# Risk gates (#705): false (the default) reviews a risk gate with tickets
+# waiting on it after the fact. Those tickets are dispatched on its cards,
+# and the cards come to the end gate listing them; a changed card opens a
+# rework ticket. true makes a risk gate hold its dependents until the
+# Artisan answers it, as every risk gate did before #705. Source: run
+# p565-1207, a 2026-12 artisan-agent run in which the Artisan kept 16 of 17
+# risk gates unchanged and one held the run for 11.3 hours.
+blocking_risk_gates: false
+
 # The orchestrator's turn budget (#175): wave.sh launch gives each wave's
 # orchestrator --max-turns base + per_ticket x T + per_ci_gate x G, where T is
 # the tickets the wave can take (the scope's tickets not yet merged or blocked,
@@ -82,6 +91,18 @@ orchestrator_turns:
 # wave's estimate at the old flat $1 (a $2.00 cap), while a 130-turn wave gets
 # $3.25 (a $6.50 cap).
 orchestrator_usd_per_turn: 0.025
+
+# Automatic restarts of a wave's orchestrator (#707). An orchestrator that
+# exits non-zero, or exits cleanly with a ticket left without a verdict, is
+# relaunched for the same wave with no decision, up to this many times per
+# wave; the exit after that opens the orchestrator-exit decision (resume,
+# retry or halt). While the run is parked on usage, CI, the base or a review,
+# the restart waits for the park to lift. The count is per wave for the
+# whole run: once the Artisan answers "resume" past the cap, the next exit in
+# that wave asks again. 0 switches restarts off.
+# Source: run p565-1207, where the Artisan answered "resume" to all three
+# orchestrator exits and one waited 5.4 hours for that answer.
+orchestrator_restarts: 2
 
 # Deferred gates come back for review after this many days.
 deferral_review_days: 30

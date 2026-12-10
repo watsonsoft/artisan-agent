@@ -21,7 +21,7 @@ test_propose_places_a_slice_gate_per_slice_every_risk_gate_and_the_end_gate() {
     "$(jq -c .gates draft.json)"
   assert_contains "$(cat out.md)" "| Gate | Kind | Opens after | Why | Can be removed |"
   assert_contains "$(cat out.md)" "| slice-1 | slice | #1 (export seam), #2 (CSV header) merge | the slice export is reviewable end to end | yes |"
-  assert_contains "$(cat out.md)" "| risk-3 | risk | #1 (export seam) merges | new seam or module boundary | yes |"
+  assert_contains "$(cat out.md)" "| risk-3 | risk | #1 (export seam) merges; reviewed after the fact at the end gate | new seam or module boundary | yes |"
   assert_contains "$(cat out.md)" "| risk-4 | risk | #3 (billing tab) merges; folded into slice-2 | judgement-like acceptance criteria, change to vocabulary or an ADR | yes |"
   assert_contains "$(cat out.md)" "| end | end | every ticket in scope is done | the end gate, before the PRs to main | yes |"
   assert_contains "$(cat out.md)" "Exception gates are never placed here"
@@ -61,6 +61,7 @@ test_the_artisan_removes_slice_risk_and_end_gates() {
   "$GP" remove draft.json end >/dev/null
   "$GP" remove draft.json slice-2 >/dev/null
   assert_eq '[{"kind":"slice","slice":"export"},{"kind":"risk","after":"3","tests":["judgement-criteria","vocabulary-adr"]}]' "$(jq -c .gates draft.json)"
+  assert_eq true "$(jq .end_gate_removed draft.json)" "plan.sh build reads it to leave the end gate out"
 }
 
 test_an_exception_gate_can_never_be_removed() {
@@ -111,7 +112,7 @@ test_a_proposal_already_in_the_plan_is_kept_until_the_artisan_reproposes() {
 test_a_risk_gate_whose_ticket_has_no_dependent_in_scope_shows_folded_into_its_slice_gate() {
   draft feature
   "$GP" propose draft.json >out.md
-  assert_contains "$(cat out.md)" "| risk-3 | risk | #1 (export seam) merges | new seam or module boundary | yes |" "#2 depends on #1: it holds"
+  assert_contains "$(cat out.md)" "| risk-3 | risk | #1 (export seam) merges; reviewed after the fact at the end gate | new seam or module boundary | yes |" "#2 depends on #1: reviewed after the fact (#705)"
   assert_contains "$(cat out.md)" "| risk-4 | risk | #3 (billing tab) merges; folded into slice-2 |"
   assert_contains "$(cat out.md)" "A folded risk gate opens no issue of its own"
 }
@@ -253,4 +254,22 @@ test_an_unknown_area_gate_setting_is_refused() {
   draft feature
   printf 'areas:\n  x:\n    paths: [a/]\n    gates: [loud]\n' >bad.yml
   assert_status 2 "$GP" propose draft.json --config bad.yml
+}
+
+# #705: the plan step says which mode the run's risk gates use.
+test_the_plan_step_says_risk_gates_are_reviewed_after_the_fact_by_default() {
+  draft feature
+  "$GP" propose draft.json >out.md
+  assert_contains "$(cat out.md)" "Risk gates are reviewed after the fact (the default):"
+}
+
+test_blocking_risk_gates_in_the_config_shows_risk_gates_holding_their_dependents() {
+  draft feature
+  printf 'blocking_risk_gates: true\n' >cfg.yml
+  "$GP" propose draft.json --config cfg.yml >out.md
+  assert_contains "$(cat out.md)" "| risk-3 | risk | #1 (export seam) merges | new seam or module boundary | yes |"
+  assert_contains "$(cat out.md)" "Risk gates block (blocking_risk_gates: true):"
+  # render keeps the mode propose recorded in the draft.
+  "$GP" render draft.json >out.md
+  assert_contains "$(cat out.md)" "Risk gates block (blocking_risk_gates: true):"
 }

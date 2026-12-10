@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Wave width: which frontier tickets the orchestrator dispatches now. The
 # width is the smallest of Max Agents (less what is in flight), the ready
-# tickets, and the tickets whose expected file sets don't overlap. The rules:
+# tickets, and the tickets whose expected file sets overlap no ticket being
+# worked. The rules:
 # ${CLAUDE_PLUGIN_ROOT}/skills/implement-plan/references/parallel-waves.md.
 #
 # Usage:
@@ -14,9 +15,11 @@
 #       slot (references/run-levers.md, #205). Another waiting for that slot
 #       is held: "held #<t>: the urgent slot is taken by #<u>".
 #   wave-width.sh check <run-dir> <ticket>
-#       0 when the ticket may join the current wave; 10, with the reason on
-#       stderr, when its expected files overlap a ticket in flight or one
-#       already dispatched in this wave. wave.sh dispatch calls it.
+#       0 when the ticket may be dispatched now; 10, with the reason on
+#       stderr, when its expected files overlap a ticket being worked: in
+#       flight, or returned and not yet merged. A ticket that merged, is
+#       blocked or waits at a gate, or failed and waits to retry, holds
+#       nothing (#708). wave.sh dispatch calls it.
 #
 # A ticket's expected file set is plan.tickets.<t>.expected_files: paths from
 # the repo root, a path ending in "/" meaning everything under it. Two sets
@@ -39,20 +42,20 @@ state_require_jq
 
 usage() { state_usage "$0"; }
 
-# jq: the current wave (the last orchestrator's, 0 before any) and, for a
-# candidate ticket, the first ticket in the way: {ticket, why} or null.
+# jq: for a candidate ticket, the first ticket in the way: {ticket, why} or
+# null.
 WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
   def files($t): .plan.tickets[$t].expected_files // null;
-  def under($a; $b): path_under($a; $b);
-  def overlap($x; $y):
-    if $x == null or $y == null then "unknown"
-    else first($x[] as $a | $y[] as $b | select(under($a; $b) or under($b; $a))
-               | if under($a; $b) then $a else $b end) // null end;
-  # Tickets the candidate must not share a wave with: in flight, or
-  # dispatched in this wave (merged, blocked or waiting to retry).
-  def peers($t): current_wave as $w
+  # The tickets being worked, which hold the candidate back (#708): in flight,
+  # or returned (being verified or merged) and not parked on a red base.
+  # One merged, blocked (at a gate), parked, or failed and waiting to retry
+  # holds nothing, whatever its wave.
+  def peers($t):
+    ((.base_park // null) | if . == null then [] else (.tickets // [.ticket]) end) as $parked
     | [.tickets | to_entries[] | select(.key != $t)
-       | select(.value.status == "in_flight" or (.value.wave != null and .value.wave == $w))
+       | .key as $k
+       | select(.value.status == "in_flight"
+                or (.value.status == "returned" and (any($parked[]; . == $k) | not)))
        | .key];
   # Urgent tickets (lever.sh urgent) still to dispatch, and the one holding
   # the extra slot above Max Agents (null while it is free).
@@ -62,7 +65,7 @@ WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
     | select(.value.urgent == true and .value.status == "in_flight") | .key) // null;
   def in_the_way($t; $others):
     . as $s
-    | first($others[] as $o | overlap($s | files($t); $s | files($o)) as $hit
+    | first($others[] as $o | paths_overlap($s | files($t); $s | files($o)) as $hit
             | select($hit != null)
             | {ticket: $o,
                why: (if $hit == "unknown"
@@ -74,7 +77,7 @@ cmd_check() {
   local file="$1" t="$2" hit=
   hit=$(jq -r --arg t "$t" "$WIDTH_JQ"'
     in_the_way($t; peers($t)) | if . == null then "" else "overlaps #\(.ticket): \(.why)" end' "$file")
-  [ -z "$hit" ] || state_die 10 "wave-width.sh: #$t can't join this wave: it $hit"
+  [ -z "$hit" ] || state_die 10 "wave-width.sh: #$t can't be dispatched now: it $hit"
 }
 
 cmd_pick() {

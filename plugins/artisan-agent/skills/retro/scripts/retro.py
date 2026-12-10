@@ -270,9 +270,15 @@ def artisan_wait(s):
     """Minutes gates waited on the Artisan: gate-opened to the event that
     closed it. None when the run opened no gate that was decided. With the
     slice and risk gates a small clean run carried to the end gate instead of
-    waiting (#407: review_gates with carried), which never waited."""
+    waiting (#407: review_gates with carried), which never waited, and the
+    risk gates reviewed after the fact at the end gate (#705: after_the_fact),
+    with how many of those the Artisan changed there."""
     carried = [g.get("id") for g in s.get("review_gates") or [] if g.get("carried")]
-    out = {"carried": len(carried), "carried_gates": carried}
+    after = [g.get("id") for g in s.get("review_gates") or [] if g.get("after_the_fact")]
+    changed = {d.get("gate") for d in s.get("decisions") or []
+               if d.get("kind") == "review-gate" and d.get("changed") and d.get("gate") in after}
+    out = {"carried": len(carried), "carried_gates": carried,
+           "after_the_fact": len(after), "after_the_fact_changed": len(changed), "after_the_fact_gates": after}
     events = s.get("events") or []
     waits = []
     for i, o in enumerate(events):
@@ -700,7 +706,10 @@ def gate_costs_table(g, w):
     rows = [("Merge gates run", run), ("Waiting on merge gates", wait), ("Red gates by cause", red),
             ("Gates not run", not_run), ("Waiting on the Artisan", artisan),
             ("Gates carried to the end gate", "%d%s" % (w.get("carried") or 0, (
-                ": " + ", ".join(w["carried_gates"])) if w.get("carried_gates") else ""))]
+                ": " + ", ".join(w["carried_gates"])) if w.get("carried_gates") else "")),
+            ("Risk gates reviewed after the fact", "%d, %d changed%s" % (
+                w.get("after_the_fact") or 0, w.get("after_the_fact_changed") or 0,
+                (": " + ", ".join(w["after_the_fact_gates"])) if w.get("after_the_fact_gates") else ""))]
     return "| Merge gates | This run |\n|---|---|\n" + "\n".join("| %s | %s |" % r for r in rows)
 
 
