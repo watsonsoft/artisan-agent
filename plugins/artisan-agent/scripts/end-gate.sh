@@ -29,7 +29,8 @@
 #   end-gate.sh approve <run-dir> [--boundary slice|plan|ticket|run] [--by NAME]
 #                       [--why W] [--changed] [--keep-branches]
 #       the Artisan approves the end gate: refused (6) while a deferred gate
-#       is still open or an open decision raised at a gate (gate-action.sh
+#       other than an overrun gate is still open (a deferred overrun gate is
+#       resolved by the approval, gate-action.sh approve, #614) or an open decision raised at a gate (gate-action.sh
 #       triage) is not ruled on (it reads the rulings with questions.sh sync
 #       first), refused (22) while a Human check is open and not
 #       deferred, or (6) with no boundary recorded and none given (job 17 is
@@ -701,8 +702,14 @@ open_reworks() {
     | unique | map("#" + .) | join(", ")'
 }
 
+# The deferred gates that hold approval. A deferred overrun gate doesn't
+# (#614): its raise, cut or stop is already applied, so approve resolves it.
 open_deferred() {
-  get -r "$(state_deferred_gates_jq)"'| map("\(.title) #\(.issue)") | join("; ")'
+  get -r "$(state_deferred_gates_jq)"'| map(select(.kind != "overrun") | "\(.title) #\(.issue)") | join("; ")'
+}
+
+deferred_overruns() {
+  get -r '(.overrun_gates // [])[] | select(.status == "deferred") | .issue // empty'
 }
 
 # The cards the Artisan kept at the run's gates (#426), for the kept-cards
@@ -845,6 +852,11 @@ cmd_approve() {
     | event({event: "end-gate-approved", by: $by, boundary: $b.value, source: $src, changed: $changed}; $now)
     | answer_folded("end"; "approved"; $by; $changed; $now)' \
     --arg by "$by" --arg why "$why" --argjson changed "$changed" --argjson b "$b" --arg src "$src" --argjson remote "$remote"
+  local o=
+  for o in $(deferred_overruns); do
+    "$SCRIPT_DIR/gate-action.sh" approve "$RUN_DIR" "$o" --by "$by" >/dev/null \
+      || die "approved, but could not resolve overrun gate #$o: gate-action.sh approve $RUN_DIR $o"
+  done
   if [ -n "$issue" ]; then
     gh issue close "$issue" -R "$(get -r .repo)" --comment "Approved by $by. PRs to main: one per $(jq -r .value <<<"$b") ($src$([ "$src" = guardrail ] && printf ', %s level' "$(jq -r .level <<<"$b")")).$([ -n "$why" ] && printf ' Why: %s' "$why")" >/dev/null \
       || die "approved in the state file, but could not close #$issue"
