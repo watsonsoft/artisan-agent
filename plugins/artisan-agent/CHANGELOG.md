@@ -2,6 +2,21 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.17.0 (2026-12-09)
+
+CI reached through a provider seam, a skill that plans and builds a project's CI, checks that run once per tree, and machine settings that no longer assume the author's PC.
+
+- **CI through a provider seam (ADR 0007):** the merge gate and a worker's CI run reach CI only through the provider dispatcher (`ci-provider.sh`), with GitHub Actions as its first adapter (#539, #540). The run shape uses provider-neutral fields and `start` returns the run's handle (#582). A provider that lacks a feature gets a stated fallback (#541), and the adapter gains setup operations (#552, #656). The glossary keeps "capability" for machines and calls a provider's optional operations "provider features" (#590).
+- **`/artisan-agent:ci`:** a new skill shows a project's CI architecture sketch (#553) and its CI plan table (#554), builds CI on a new repo (#555) and recommends checks on a repo that has its own (#556). Unproven checks, waivers and scheduled checks are recorded (#550). A coverage ratchet and quarantine expiry are part of the plan (#551), and a dependency audit runs at the gate and on a schedule (#557).
+- **A check runs once per tree (ADR 0006):** `checks.sh` writes each result to a results ledger, keyed by tree, command and environment, only from a clean committed checkout; a worker's hand-in runs each recorded check once (#546). The verifier reuses the ledger and reruns one check chosen at random (#547). The merge gate never reuses a ledger entry, only a run the CI provider confirms for the same tree (#548). Each ticket's record carries seconds per stage (#549).
+- **Checks say what they need:** a recorded check names what it needs (`needs:`), and a machine declares its capabilities (#542). The local merge gate and `worker-suite.sh` leave out a check whose needs the machine lacks (#575), and a `needs:` check with no gate workflow no longer fails every attempt (#576).
+- **Machine settings without the author's defaults:** the suite host is a machine setting with no default (#543), and `worker-suite.sh` runs locally when the suite host is one of this machine's own names (#570). `merge_gate: auto` follows the project (#544). Team config defaults come from the Agent standards repo (#545).
+- **Merge gate:** the gate reads a failed job's log that holds terminal escapes, so it names the failing test (#572), and it no longer leaves a dispatched run going when its start times out (#591).
+- **Run cleanup:** the end gate closes a run and cleans up its worktrees and branches (#649), and a new run reports leftovers from earlier runs and recommends a cleanup (#652).
+- **This repo's CI:** a dispatch of `script-tests.yml` leaves macOS out by default, so a merge gate waits for Linux only; a pull request still runs macOS (#704).
+
+**Upgrading:** set each machine's suite host after installing, with `machine-setup.sh suite-host <name> --own-names <names>`. With none set, a worker's full suite goes to CI on its branch. Old config keys (`ci_gate.fallback_host`, `runs_locally`, `team_guardrails_repo`) keep working.
+
 ## 0.16.0 (2026-12-02)
 
 Merge gates that never merge without a CI verdict and name what failed, workers that see their siblings' changes and run the full suite on the home PC, and run bookkeeping that records what happened.
