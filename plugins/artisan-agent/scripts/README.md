@@ -415,7 +415,7 @@ The rest of the `verify.sh judge <run-dir> <ticket>` row, one clause per line:
 | Command | Does | Exit status |
 | :- | :- | :- |
 | `findings.sh pending <run-dir>` | one JSON line per (finding, ticket in its `blocks`) not yet handled; a finding with empty, missing or null `blocks` is one line with `target` `""` and action `triage` (#467): `relay` (target in flight; has `name` and `message` for `SendMessage`), `comment` (queued or blocked) or `triage` (finished or outside the run) | 0, 1 |
-| `findings.sh mark <run-dir> <from> <seq> <target> <action>` | comments on the source ticket (none for a source that is not a ticket, such as `orchestrator-w1`) and the target (or files a `needs-triage` ticket), then records it in `relays` and the event log; once | 0, 1, 3 |
+| `findings.sh mark <run-dir> <from> <seq> <target> <action>` | comments on the source ticket (none for a source that is not a ticket, such as `orchestrator-w1`) and the target (or files a `needs-triage` ticket; a finding with the same cause as one this run already filed, by `same_as` or the same `script` and `error`, comments on that ticket instead and its relay records `same_as`, #615), then records it in `relays` and the event log; once | 0, 1, 3 |
 | (the `needs-triage` ticket) | filed through `tracker.sh new-issue --kind finding --from <from>`: with `tracker.board` set it goes on the board, its fields from the finding's own `fields` or from `<from>` | |
 | `findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]` | a late fact from a worker's result notes (or, with `--source spot-check`, the verifier's disagreeing spot check), appended to its findings file once per title, then swept | 0, 1, 3 |
 
