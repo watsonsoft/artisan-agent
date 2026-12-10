@@ -200,7 +200,7 @@ while :; do
   turn : lever.sh pending, none
   turn : drain.sh check, dispatch
   # A running gate: merge again only once wait-any saw its result.
-  if [ -n "\$gate" ] && { [ "\$rc" -eq 124 ] || printf '%s\n' "\$woke" | grep -q '^new results/merge-'; }; then
+  if [ -n "\$gate" ] && { [ "\$rc" -eq 124 ] || grep -q '^new results/merge-' <<<"\$woke"; }; then
     rc=0; turn "\$S/wave.sh" merge "\$R" \$gate >/dev/null 2>&1 || rc=\$?
     case \$rc in
       0) for t in \$gate; do turn "\$S/wave.sh" close "\$R" "\$t" >/dev/null || exit 1; done; gate="" ;;
