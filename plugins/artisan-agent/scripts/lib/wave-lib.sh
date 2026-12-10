@@ -309,6 +309,18 @@ check_returned() {
         --arg r "attempt $ATTEMPT did not complete ($cls)" --arg k "$([ "${cls#not-completed}" = "$cls" ] || echo not-completed)"
       state_die 6 "$who: #$t $what: attempt $ATTEMPT is $cls; it is now $(get --arg t "$t" '.tickets[$t].status')" ;;
   esac
+  # The sweep can take a result before the worker exits, and the worker can
+  # still move its branch and rewrite the result (#745). Once it has exited,
+  # its final result file names the commit; a complete one replaces the
+  # sweep's copy.
+  if [ "$hands_done" != true ]; then
+    named=$(jq -r 'if (.status // "complete") == "complete" then .commit // "" else "" end' \
+      "$RUN_DIR/results/$t.$ATTEMPT.result.json" 2>/dev/null) || named=
+    if [ -n "$named" ] && [ "$named" != "$claimed" ]; then
+      apply '.tickets[$t].result.commit = $c' --arg t "$t" --arg c "$named"
+      claimed=$named
+    fi
+  fi
   TIP=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || die "no branch $branch"
   if [ -n "$claimed" ] && [ "$(git -C "$MAIN" rev-parse -q --verify "$claimed^{commit}" 2>/dev/null)" != "$TIP" ]; then
     block "$t" "the result describes $claimed but $branch is at $TIP"

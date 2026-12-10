@@ -1090,3 +1090,33 @@ test_v_the_verifier_brief_names_the_adrs_that_govern_the_ticket() {
   assert_contains "$prompt" "  - $PROJECT/docs/adr/0007-ci-provider-seam.md: CI goes through a provider seam (its subject: merge gate + CI)"
   case "$prompt" in *0001-unrelated*) fail "an ADR the ticket doesn't touch was named" ;; esac
 }
+
+# #745: the sweep can take a result before the worker exits; the worker then
+# moves its branch and rewrites the result. Verification reads the final one.
+move_worker_branch() {
+  local tip=
+  tip=$(git -C "$PROJECT" commit-tree -p agent/1 -m "merge the integration branch" "agent/1^{tree}")
+  git -C "$PROJECT" update-ref refs/heads/agent/1 "$tip"
+  printf '%s\n' "$tip"
+}
+
+test_v_a_result_rewritten_before_the_worker_exits_is_verified_on_its_final_commit() {
+  setup_wave
+  returned_ticket
+  local tip=
+  tip=$(move_worker_branch)
+  jq --arg c "$tip" '.commit = $c' "$RUN_DIR/results/1.1.result.json" >"$TEST_TMPDIR/r.json"
+  mv "$TEST_TMPDIR/r.json" "$RUN_DIR/results/1.1.result.json"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_eq returned "$(state_get '.tickets["1"].status')" "not blocked"
+  assert_eq "$tip" "$(state_get '.tickets["1"].verifications[0].commit')"
+  assert_eq "$tip" "$(state_get '.tickets["1"].result.commit')" "the state takes the final result's commit"
+}
+
+test_v_a_result_that_does_not_name_the_branch_tip_after_exit_is_still_refused() {
+  setup_wave
+  returned_ticket
+  move_worker_branch >/dev/null
+  assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+}
