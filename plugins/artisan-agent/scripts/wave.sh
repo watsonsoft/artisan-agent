@@ -1141,6 +1141,10 @@ $reviews"
   echo
   ticket_table
   stage_table
+  # Each open ticket's stage, minutes in it and what it waits on, after the
+  # run's time by stage (#710, stages.sh).
+  echo
+  "$SCRIPT_DIR/stages.sh" status "$RUN_DIR" 2>/dev/null || echo "stages: could not be read"
   if [ "${next}" = decide ] || [ "${next}" = halted ] || [ "${next}" = parked ] \
      || { [ "$next" = launch ] && [ "$(get '[.decisions[] | select(.status == "waiting")] | length')" -gt 0 ]; }; then
     echo
@@ -2965,7 +2969,12 @@ cmd_report() {
   open_run "${1:-}"
   halt_if_wave_failed
   push_state_snapshot
-  jq "$STATE_JQ_DEFS"'{
+  # The run's time by stage (#710): its summary line, and the view behind it.
+  local stages=
+  stages=$("$SCRIPT_DIR/stages.sh" json "$RUN_DIR" 2>/dev/null) || stages=null
+  stages=$(jq -c --arg line "$("$SCRIPT_DIR/stages.sh" summary "$RUN_DIR" 2>/dev/null || true)" \
+    'if . == null then null else {summary: $line, totals_minutes, first_attempt, tool_failures, tickets} end' <<<"$stages")
+  jq --argjson stages "$stages" "$STATE_JQ_DEFS"'{
     run_id, wave: ((.orchestrators // []) | last | .wave // null),
     integration: .integration,
     tickets: [.plan.scope[] as $t | .tickets[$t] as $k | {
@@ -2980,6 +2989,7 @@ cmd_report() {
                | [.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length),
     findings: (.findings | length),
     ci_wait: ci_wait,
+    stages: $stages,
     costs: .costs,
     events: (.events // [] | length)
   }' "$FILE"
