@@ -84,9 +84,10 @@
 #       L/<key>.json beside its log L/<key>.log, is keyed by tree, command and
 #       environment (this machine's OS plus the check's needs):
 #         {tree, commit, command, environment: {os, needs}, hermetic, passed,
-#          exit_code, result, seconds, log, written_at, writer}
+#          exit_code, result, seconds, log, written_at, seq, writer}
 #       (writer: the session that wrote it, "<ticket>.<attempt>" from its
-#       ARTISAN_RESULT_FILE, or null)
+#       ARTISAN_RESULT_FILE, or null; seq: one more than the highest seq in
+#       L, so entries written in the same second still order, #747)
 #       and a later run of the same key replaces it. Each result then names
 #       its entry in "ledger", and the output adds ledger: {dir, tree,
 #       commit}; from a dirty checkout no entry is written and ledger is
@@ -106,7 +107,8 @@
 #       checkout that is not clean, every check runs, as without --reuse.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
 #   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
-#       the ledger entries offered for reuse here, as a JSON array: those for
+#       the ledger entries offered for reuse here, as a JSON array, oldest
+#       first (by seq, then written_at for entries without one): those for
 #       tree T and command C, a hermetic one from any environment, a
 #       non-hermetic one only from this one (OS plus C's recorded needs; the
 #       host a suite ran on is not compared, and an entry from a host whose OS
@@ -348,6 +350,21 @@ ledger_open() {
   LEDGER_COMMIT=
 }
 
+# next_seq: one more than the highest seq in the ledger (0 when none has one).
+# written_at has whole seconds, so two entries for one check and tree can
+# share it; seq puts the later one last (#747).
+next_seq() {
+  local f=""
+  for f in "$LEDGER"/*.json; do
+    if [ -f "$f" ]; then jq '.seq // 0' "$f"; fi
+  done | jq -s 'max // 0 | . + 1'
+}
+
+# LEDGER_ORDER: how ledger entries sort, oldest first: by seq, so a writer's
+# clock can't reorder them. An entry from an older ledger has no seq: it sorts
+# before every entry that has one, and among its kind by written_at (#747).
+LEDGER_ORDER='[(.seq // 0), .written_at]'
+
 # ledger_write json command rc result seconds logfile [environment]: writes
 # the entry and prints its path.
 ledger_write() {
@@ -358,13 +375,14 @@ ledger_write() {
   hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'joined($c) | length > 0 and all(.[]; .hermetic != false)')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
   cp "$6" "$LEDGER/$key.log"
-  local writer="${ARTISAN_RESULT_FILE:-}"
+  local writer="${ARTISAN_RESULT_FILE:-}" seq=""
   writer=${writer##*/}
-  jq -n --arg writer "${writer%.result.json}" --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
+  seq=$(next_seq)
+  jq -n --argjson seq "$seq" --arg writer "${writer%.result.json}" --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
     --argjson hermetic "$hermetic" --argjson rc "$3" --arg r "$4" --argjson sec "$5" \
     --arg log "$LEDGER/$key.log" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{tree: $tree, commit: $commit, command: $c, environment: $env, hermetic: $hermetic,
-      passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at,
+      passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at, seq: $seq,
       writer: (if $writer == "" then null else $writer end)}' \
     >"$LEDGER/$key.json.tmp.$$"
   mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json"
@@ -381,7 +399,7 @@ offered() {
   done | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
     '[.[] | select(.entry | .tree == $t and .command == $c
        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]
-     | sort_by(.entry.written_at)'
+     | sort_by(.entry | '"$LEDGER_ORDER"')'
 }
 
 cmd_ledger() {
