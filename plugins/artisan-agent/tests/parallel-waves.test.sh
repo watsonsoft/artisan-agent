@@ -249,18 +249,49 @@ test_pick_is_the_smallest_of_max_agents_ready_and_non_overlapping() {
   assert_eq "3" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)"
 }
 
-test_tickets_with_overlapping_expected_files_never_share_a_wave() {
+# Only a ticket being worked holds the tickets its expected files overlap
+# (#708): one merged, blocked, failed and waiting to retry, or at a gate,
+# holds nothing, whatever wave it was dispatched in.
+test_only_a_ticket_in_flight_holds_its_overlaps() {
+  EXPECT_1='["src/"]' EXPECT_2='["src/a.txt"]' EXPECT_3='["src/b.txt"]' EXPECT_4='["src/c.txt"]' \
+    setup_waves 5 1 2 3 4
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  local pick='.frontier = ["2","3","4"]'
+  # #1 merged in this wave: nothing held.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" "$pick"' | .tickets["1"] |= (.status = "merged" | .wave = 0)'
+  assert_eq "2 3 4" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>"$TEST_TMPDIR/held" | tr '\n' ' ' | sed 's/ $//')"
+  assert_eq "" "$(cat "$TEST_TMPDIR/held")"
+  assert_status 0 "$SCRIPTS/wave-width.sh" check "$RUN_DIR" 2
+  # Blocked (an exception gate), or failed and queued to retry: nothing held.
+  local s=
+  for s in blocked queued; do
+    "$SCRIPTS/state.sh" update "$RUN_DIR" "$pick"' | .tickets["1"] |= (.status = $s | .wave = 0 | .attempts = 1)' --arg s "$s"
+    assert_eq "2 3 4" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "#1 $s"
+  done
+  # In flight: held, with the same line as before.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" "$pick"' | .tickets["1"].status = "in_flight"'
+  assert_eq "" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>"$TEST_TMPDIR/held" | tr '\n' ' ' | sed 's/ $//')"
+  assert_contains "$(cat "$TEST_TMPDIR/held")" "held #2: overlaps #1: both expect src/a.txt"
+  assert_status 10 "$SCRIPTS/wave-width.sh" check "$RUN_DIR" 2
+  assert_contains "$("$SCRIPTS/wave-width.sh" check "$RUN_DIR" 2 2>&1)" "#2 can't be dispatched now: it overlaps #1"
+  # Returned (being verified or merged) is still being worked: held.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" "$pick"' | .tickets["1"].status = "returned"'
+  assert_eq "" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+  # Returned but parked on a red base, waiting for the Artisan: nothing held.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.base_park = {ticket: "1", tickets: ["1"]}'
+  assert_eq "2 3 4" "$("$SCRIPTS/wave-width.sh" pick "$RUN_DIR" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "#1 parked"
+}
+
+test_tickets_with_overlapping_expected_files_are_never_in_flight_together() {
   EXPECT_1='["src/"]' EXPECT_2='["src/a.txt"]' EXPECT_3='["t3.txt"]' setup_waves 3 1 2 3
   printf 'FILE=src/one.txt\n' >"$WAVES/ticket-1"
   printf 'FILE=src/a.txt\n' >"$WAVES/ticket-2"
   run_wave 1
   assert_eq "1 null 1" "$(wave_of 1) $(wave_of 2) $(wave_of 3)"
   assert_eq "merged queued merged" "$(status_of 1) $(status_of 2) $(status_of 3)"
-  # Even with #1 merged, #2 may not join wave 1 late: dispatch refuses it.
-  local status=0
-  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 2 >/dev/null 2>"$TEST_TMPDIR/err" || status=$?
-  assert_eq 10 "$status"
-  assert_contains "$(cat "$TEST_TMPDIR/err")" "#2 can't join this wave: it overlaps #1: both expect src/a.txt"
+  assert_contains "$(cat "$WAVES/held.log")" "held #2: overlaps #1: both expect src/a.txt"
+  # With #1 merged, it holds #2 no longer, though both are in wave 1's reach (#708).
+  assert_status 0 "$SCRIPTS/wave-width.sh" check "$RUN_DIR" 2
   run_wave 2
   assert_eq "merged 2" "$(status_of 2) $(wave_of 2)"
 }
@@ -468,6 +499,36 @@ test_a_failed_first_attempt_is_retried_by_a_fresh_worker_given_the_failure_evide
   assert_contains "$prompt" "ticket 1 attempt 1"
   ! grep -q "Failure evidence" "$RUN_DIR/workers/1.1/prompt.md" || fail "the first attempt had failure evidence"
   assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+}
+
+# #2 waited on #1 while #1 was in flight, then went once #1 failed (#708).
+# When #1 retries, its brief says #2 merged since its last attempt; #3,
+# which merged too but shares no files with #1, isn't named.
+test_a_retry_brief_names_an_overlapping_ticket_merged_since_the_last_attempt() {
+  EXPECT_1='["src/"]' EXPECT_2='["src/a.txt"]' setup_waves 3 1 2 3
+  printf 'FILE=src/one.txt\nFAIL=1\n' >"$WAVES/ticket-1"
+  printf 'FILE=src/a.txt\n' >"$WAVES/ticket-2"
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+  assert_eq queued "$(status_of 1)"
+  local t=
+  for t in 2 3; do
+    "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$t" >/dev/null
+    wait_for "$RUN_DIR/results/$t.1.exit.json"
+    "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+    verify_ticket "$t"
+    "$SCRIPTS/wave.sh" merge "$RUN_DIR" "$t" >/dev/null
+  done
+  assert_eq "queued merged merged" "$(status_of 1) $(status_of 2) $(status_of 3)"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  local prompt=
+  prompt=$(cat "$RUN_DIR/prompts/1.2.md")
+  assert_contains "$prompt" "tickets whose expected files overlap yours have merged into the integration branch since your last attempt"
+  assert_contains "$prompt" "  - #2 (both expect src/a.txt)"
+  case "$prompt" in *"  - #3 ("*) fail "#3 shares no files with #1 but is named" ;; esac
+  ! grep -q "since your last attempt" "$RUN_DIR/prompts/2.1.md" || fail "a first attempt was told what merged since"
 }
 
 test_a_second_failure_blocks_the_ticket() {
