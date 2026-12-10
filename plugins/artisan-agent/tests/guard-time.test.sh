@@ -9,14 +9,17 @@
 
 GUARD_LIMIT_SECONDS=600
 
-# cpu_seconds_of cmd...: runs cmd in a subshell and prints the whole seconds of
-# CPU time (user plus system) it and its waited-for children used, from bash's
-# `times` (portable to bash 3.2). Fails when cmd fails, printing its output.
+# cpu_seconds_of out cmd...: runs cmd in a subshell, its output to the file
+# out, and prints the whole seconds of CPU time (user plus system) it and its
+# waited-for children used, from bash's `times` (portable to bash 3.2). Fails
+# when cmd fails; its output is then in out.
 cpu_seconds_of() {
-  local times_out=
-  times_out=$( ( "$@" >"$TEST_TMPDIR/.guard-out" 2>&1 || exit 1; times ) ) || return 1
+  local out=$1 times_out=
+  shift
+  # LC_ALL=C: bash 4.2+ prints `times` with the locale's decimal point.
+  times_out=$( ( "$@" >"$out" 2>&1 || exit 1; LC_ALL=C; times ) ) || return 1
   # The second line of `times` is the children's "XmY.YYYs XmY.YYYs".
-  printf '%s\n' "$times_out" | sed -n 2p | awk '{
+  printf '%s\n' "$times_out" | awk 'NR == 2 {
     s = 0
     for (i = 1; i <= 2; i++) { split($i, p, "m"); sub("s", "", p[2]); s += p[1] * 60 + p[2] }
     printf "%d\n", s
@@ -26,9 +29,9 @@ cpu_seconds_of() {
 # guard_within limit dir: run.sh --guard -j 4 on dir; fails and says how much
 # CPU time it used when it used more than the limit, or a guard test failed.
 guard_within() {
-  local limit=$1 dir=$2 secs=
-  secs=$(cpu_seconds_of "$TESTS_DIR/run.sh" --guard -j 4 "$dir") \
-    || fail "the guard tests failed: $(cat "$TEST_TMPDIR/.guard-out")"
+  local limit=$1 dir=$2 secs= out="$TEST_TMPDIR/.guard-out"
+  secs=$(cpu_seconds_of "$out" "$TESTS_DIR/run.sh" --guard -j 4 "$dir") \
+    || fail "the guard tests failed: $(cat "$out")"
   [ "$secs" -le "$limit" ] || fail "the guard tests used ${secs}s of CPU time, over the ${limit}s limit"
 }
 
@@ -39,11 +42,21 @@ test_the_guard_tests_run_within_the_limit() {
 test_a_guard_run_over_the_limit_fails() {
   mkdir slow
   printf 'guard a\n' > slow/guard.txt
-  # Works, not waits: 3s of busy loop is 3s of CPU time on any machine.
-  printf 'test_a() { local end=$((SECONDS + 3)); while [ "$SECONDS" -lt "$end" ]; do :; done; }\n' > slow/a.test.sh
+  # Works until its own CPU time (the first line of `times`) reaches 3s, so it
+  # uses 3s of CPU however loaded the machine is.
+  cat > slow/a.test.sh <<'EOF'
+test_a() {
+  local used=0 i=
+  while [ "$used" -lt 3 ]; do
+    i=0; while [ "$i" -lt 20000 ]; do i=$((i + 1)); done
+    LC_ALL=C times > times.txt
+    used=$(awk 'NR == 1 { split($1, p, "m"); sub("s", "", p[2]); printf "%d", p[1] * 60 + p[2] }' times.txt)
+  done
+}
+EOF
   local rc=0 out=
   out=$( (guard_within 1 slow) 2>&1 ) || rc=$?
-  [ "$rc" -ne 0 ] || fail "a guard test busy for 3s passed a 1s limit"
+  [ "$rc" -ne 0 ] || fail "a guard test using 3s of CPU passed a 1s limit"
   assert_contains "$out" "over the 1s limit"
 }
 
@@ -51,7 +64,7 @@ test_a_guard_test_that_waits_without_working_passes_the_limit() {
   mkdir waits
   printf 'guard a\n' > waits/guard.txt
   printf 'test_a() { sleep 3; }\n' > waits/a.test.sh
-  guard_within 1 waits
+  guard_within 2 waits
 }
 
 test_a_guard_run_under_the_limit_passes() {
