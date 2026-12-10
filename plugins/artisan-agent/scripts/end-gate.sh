@@ -545,6 +545,11 @@ packet() {
   echo
   open_decisions_section
   echo
+  # Every finding and question the run logged, and what became of it (#603).
+  echo "## Findings and questions"
+  echo
+  "$SCRIPT_DIR/findings.sh" table "$RUN_DIR"
+  echo
   human_checks_section
   echo "## Cards carried from gates closed on GitHub"
   echo

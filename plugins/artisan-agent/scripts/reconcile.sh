@@ -158,6 +158,13 @@ reconcile() {
     # A Human check is known by its body marker (references/human-checks.md).
     | reduce ($tr | to_entries[] | select(.value.human_check_for != null)) as $h (.;
         .tickets[$h.key].human_check = ((.tickets[$h.key].human_check // {state: "open"}) + {for: $h.value.human_check_for}))
+    # A queued ticket labelled ready-for-human, for drain.sh handoff, which
+    # reads no tracker: it holds the ticket before human.sh setup reaches it (#736).
+    # Never a Human check, which is labelled so too but is no hands-on ticket.
+    | .tickets |= with_entries(
+      if .value.status == "queued" and .value.human_check == null
+         and (($tr[.key].labels // []) | index("ready-for-human")) != null
+      then .value.ready_for_human = true else .value |= del(.ready_for_human) end)
     # Every blocker of a ticket: the native tracker ones and those set in the
     # run state (tickets.<t>.blocked_by, #470), each once with where it came from.
     | def blockers($s; $t):

@@ -842,3 +842,47 @@ test_a_capture_command_that_fails_at_setup_is_not_recorded_and_setup_says_why() 
   answers '{"capture_command":"true"}'
   assert_contains "$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")" "captured nothing"
 }
+
+# #739: a project with ADRs and no subjects entries gets a drafted entry per
+# ADR from scan; apply writes only the entries in the answers (the approved ones).
+seed_adrs_in_project() {
+  mkdir -p "$P/docs/adr"
+  printf '# One run at a time\n\nUse `run-lock.sh`.\n' >"$P/docs/adr/0001-one-run.md"
+  printf '# Bash 3.2 scripts\n\nbody\n' >"$P/docs/adr/0002-bash.md"
+  git -C "$P" add -A && git -C "$P" commit -q -m adrs && git -C "$P" push -q origin main
+}
+
+test_scan_drafts_a_subjects_entry_per_adr_and_apply_writes_only_the_approved_ones() {
+  seed
+  seed_adrs_in_project
+  local out=; out=$("$PS" scan "$P")
+  assert_contains "$out" "$(printf 'adr-subject\t0001\tOne run at a time\t{"terms":["One run at a time","run-lock.sh"],"paths":[]}')"
+  assert_contains "$out" "$(printf 'adr-subject\t0002\tBash 3.2 scripts\t')"
+  # no answer: nothing written
+  out=$(run_setup)
+  branch_file docs/adr/subjects.json >/dev/null 2>&1 && fail "subjects.json written without approval"
+  # the Artisan approved 0001 (edited) and not 0002
+  merge_setup_pr
+  answers '{"adr_subjects": {"0001": {"terms": ["run lock", "run-lock.sh"], "paths": []}}}'
+  out=$(run_setup)
+  assert_contains "$out" "changed: docs/adr/subjects.json has 0001"
+  assert_eq '["run lock","run-lock.sh"]' "$(branch_file docs/adr/subjects.json | jq -c '."0001".terms')"
+  assert_eq null "$(branch_file docs/adr/subjects.json | jq -c '."0002"')"
+}
+
+test_a_project_with_no_adr_dir_gets_no_subjects_step() {
+  seed
+  assert_not_contains "$("$PS" scan "$P")" "adr-subject"
+  answers '{"adr_subjects": {"0001": {"terms": ["x"], "paths": []}}}'
+  local out=; out=$(run_setup 2>&1)
+  assert_not_contains "$out" "subjects.json"
+  branch_file docs/adr/subjects.json >/dev/null 2>&1 && fail "subjects.json written with no docs/adr"
+  return 0
+}
+
+test_scan_names_a_subjects_file_it_cannot_read() {
+  seed
+  seed_adrs_in_project
+  echo '[1]' >"$P/docs/adr/subjects.json"
+  assert_contains "$("$PS" scan "$P")" "$(printf 'adr-subjects\tunreadable')"
+}

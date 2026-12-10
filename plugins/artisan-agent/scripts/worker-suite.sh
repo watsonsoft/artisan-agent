@@ -60,7 +60,10 @@
 #       A red entry is never reused: its check runs again, so a flaky
 #       failure can be rerun on the same tree without a new commit (#723).
 #       A red entry for a check H leaves out stands: it joins ledger_reused
-#       and the record is red.
+#       and the record is red. A green run of several checks joined is also
+#       ledgered under each check's own command (#740), so the next run on
+#       the tree finds each one green; a red one can't say which check
+#       failed, so it is ledgered only under the joined command.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -253,6 +256,7 @@ cmd_run() {
   entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
     --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
     || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
+  [ "$rc" -ne 0 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(( $(date +%s) - started ))"
   jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
     --argjson secs "$(( $(date +%s) - started ))" \
@@ -266,7 +270,8 @@ cmd_run() {
 
 # ledger_lookup commit: which recorded checks already have a green ledger
 # entry offered for reuse for commit's tree. Sets REUSED (a JSON array of the
-# newest entry for each) and MISSING (a JSON array of the commands without).
+# newest entry for each: checks.sh ledger lists them oldest first, by
+# seq and then written_at, #747) and MISSING (a JSON array of the commands without).
 # A check whose newest entry is red counts as missing, so it runs again: a
 # flaky failure can be rerun on the same tree (#723). RED keeps those red
 # entries, for a check the host then leaves out (keep_red_left_out).
@@ -276,7 +281,7 @@ ledger_lookup() {
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
     e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
-      | jq -c 'sort_by(.written_at) | last // empty') || e=
+      | jq -c 'last // empty') || e=
     if [ -n "$e" ] && jq -e '.passed == true' <<<"$e" >/dev/null; then
       REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
     else
@@ -284,6 +289,23 @@ ledger_lookup() {
       [ -z "$e" ] || RED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$RED")
     fi
   done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
+}
+
+# ledger_each_joined commit exit-code log host seconds: after a green run of
+# several recorded checks joined, ledgers the run under each check's own
+# command too, since ledger_lookup looks a check up by that (#740). The checks
+# run are MISSING less those the host left out (LEFT). A red joined run can't
+# say which check failed, so the caller calls this only when it is green.
+ledger_each_joined() {
+  local c=""
+  [ "$default_suite" = 1 ] && [ -n "${ARTISAN_RUN_DIR:-}" ] || return 0
+  [ "$(jq length <<<"$MISSING")" -gt 1 ] || return 0
+  while IFS= read -r c; do
+    [ "$c" != "$cmd" ] || continue
+    "$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$1" --command "$c" \
+      --exit-code "$2" --log "$3" --host "$4" --seconds "$5" >/dev/null \
+      || echo "worker-suite.sh: could not ledger $c on its own" >&2
+  done < <(jq -r --argjson l "$LEFT" '.[] | select(. as $c | all($l[]; .command != $c))' <<<"$MISSING")
 }
 
 # keep_red_left_out: a red entry (RED) for a check the host leaves out (LEFT)

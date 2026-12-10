@@ -233,14 +233,45 @@ test_the_decision_chat_never_reads_a_run_state_file() {
 
 test_an_orchestrators_unclean_exit_notifies_at_once_naming_its_cause() {
   setup_chats
-  echo '{"kind":"orchestrator-exit","cause":"error_max_turns","wave":2,"tickets":["217"],"question":"q"}' >"$TEST_TMPDIR/d.json"
+  echo '{"kind":"orchestrator-exit","cause":"error_max_turns","wave":2,"tickets":["217"],"question":"q","options":["resume","retry","halt"]}' >"$TEST_TMPDIR/d.json"
   "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d.json" >/dev/null
   local out=""
   # At the terminal, not idle: still notified (#171).
   out=$(sweep)
   assert_contains "$out" "- Run r1: the orchestrator for wave 2 exited without finishing it (error_max_turns: #217)."
-  assert_contains "$out" "notify: Artisan Agent: 1 decision(s) waiting in run r1; run r1: the orchestrator for wave 2 exited without finishing it (error_max_turns: #217)"
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 1: the orchestrator for wave 2 exited without finishing it (error_max_turns: #217). Answer: resume, retry or halt"
   case "$(sweep --idle)" in *"notify:"*) fail "notified twice for the same exit" ;; esac
+}
+
+test_each_waiting_run_decision_notifies_once_idle_or_not_naming_its_answer() {
+  setup_chats
+  echo '{"kind":"budget","question":"The run has spent $24 of its $25 budget. Raise it?\nmore detail","options":["raise","cut","stop"]}' >"$TEST_TMPDIR/d1.json"
+  echo '{"kind":"usage","question":"Dispatch is parked: the 5-hour window is at its reserve (91% used). Resume after the reset (14:00), raise the ceiling, or stop?","options":["resume","raise","stop"]}' >"$TEST_TMPDIR/d2.json"
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d1.json" >/dev/null
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d2.json" >/dev/null
+  local out=""
+  # At the terminal, not idle: a run parked on the Artisan notifies at once (#701).
+  out=$(sweep)
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 1: The run has spent \$24 of its \$25 budget. Raise it? Answer: raise, cut or stop"
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 2: Dispatch is parked: the 5-hour window is at its reserve (91% used). Resume after the reset (14:00), raise the ceiling, or stop? Answer: resume, raise or stop"
+  [ "$(grep -c '^notify:' <<<"$out")" -eq 2 ] || fail "expected one notify: line per decision: $out"
+  # A repeat sweep, idle or not, is quiet: once per park, not once per poll.
+  case "$(sweep)" in *"notify:"*) fail "notified again on a repeat sweep" ;; esac
+  case "$(sweep --idle)" in *"notify:"*) fail "notified again on an idle repeat sweep" ;; esac
+  # A new park notifies for itself alone.
+  echo '{"kind":"exception","ticket":"217","question":"#217 is out of attempts."}' >"$TEST_TMPDIR/d3.json"
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d3.json" >/dev/null
+  out=$(sweep)
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 3: #217 is out of attempts. Answer: see wave.sh status"
+  [ "$(grep -c '^notify:' <<<"$out")" -eq 1 ] || fail "notified for an old decision again: $out"
+  # A decision with an empty question, or a tab in it, never silences the others.
+  printf '%s\n' '{"kind":"end-gate","question":""}' >"$TEST_TMPDIR/d4.json"
+  printf '%s\n' '{"kind":"exception","question":"a\tb","options":["retry"]}' >"$TEST_TMPDIR/d5.json"
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d4.json" >/dev/null
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d5.json" >/dev/null
+  out=$(sweep)
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 4: end-gate. Answer: see wave.sh status"
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 5: a b. Answer: retry"
 }
 
 triage_ticket() { # number title body [label...]
@@ -259,6 +290,19 @@ test_a_new_needs_triage_ticket_is_in_the_decision_sweep_once() {
   assert_contains "$out" "- #50 Add a thing (filed by a person)"
   assert_contains "$out" "ACTION triage #50"
   case "$(sweep --chat decision)" in *"Incoming for triage"*) fail "announced #50 twice" ;; esac
+}
+
+test_a_finding_from_the_orchestrator_names_the_orchestrator_as_its_filer() {
+  setup_chats
+  triage_ticket 52 "Finding from orchestrator-w1: the merge gate timed out" "Found by orchestrator-w1. It blocks no ticket, so it was not relayed.
+
+Needs triage before it can join any run."
+  triage_ticket 53 "Finding from #9: a stale lock" "Found by the worker on #9 while building."
+  local out=""
+  out=$(sweep --chat decision)
+  assert_contains "$out" "- #52 Finding from orchestrator-w1: the merge gate timed out (filed by orchestrator-w1 (a finding))"
+  assert_contains "$out" "- #53 Finding from #9: a stale lock (filed by the worker of #9 (a finding))"
+  case "$out" in *"timed out (filed by a person)"*) fail "the orchestrator's finding shows as filed by a person" ;; esac
 }
 
 test_open_decisions_and_worker_questions_come_before_other_incoming_tickets() {
@@ -369,6 +413,8 @@ test_the_new_and_the_old_chat_names_sweep_the_same() {
   setup_chats
   "$SCRIPTS/state.sh" decision "$RUN_DIR" <(echo '{"id":1,"kind":"exception","question":"q","status":"waiting"}') >/dev/null
   local out=""
+  # The first sweep notifies for the decision (#701); later ones are alike.
+  assert_contains "$(sweep --chat run)" "notify: Artisan Agent: run r1 needs decision 1"
   out=$(sweep --chat run)
   assert_contains "$out" "# Sweep (Run chat)"
   assert_contains "$out" "Run r1 has 1 decision(s) waiting"

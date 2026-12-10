@@ -66,6 +66,9 @@ if [ -n "${WORKER_SIBLING:-}" ]; then
 fi
 # WORKER_SEES names a file for what the state says of #1 as the worker starts.
 [ -z "${WORKER_SEES:-}" ] || jq -c '.tickets["1"] | {wave, worktree}' "$ARTISAN_RUN_DIR/state.json" >"$WORKER_SEES"
+# WORKER_FINDING=1 logs a finding as it starts, as a worker does (#603).
+[ -z "${WORKER_FINDING:-}" ] \
+  || echo '{"title": "the parser drops tabs", "why": "tabs vanish from the output", "blocks": ["2"]}' >>"$ARTISAN_FINDINGS_FILE"
 sleep "${WORKER_SLEEP:-0}"
 echo "${WORKER_TEXT:-hi}" >"${WORKER_FILE:-hello.txt}"
 git add -A && git commit -q --allow-empty -m "worker"
@@ -1334,6 +1337,64 @@ test_wait_reports_unreadable_and_parked_gates_once() {
   assert_contains "$out" "unreadable merge gate: #1: no failing test named (run 7, https://ci/7); blocked"
   assert_contains "$out" "parked merge gate (base): #1: the base is red: test_base"
   assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
+# #603: findings and questions the sweep logs while the orchestrator runs wake
+# the waiter, all of them on one wake and each only once; the orchestrator
+# carries on.
+test_wait_relays_findings_logged_mid_wave_batched_and_once_each() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=2
+  start_and_launch
+  wait_for_dispatch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
+  jq '.findings += [{from: "1", seq: 1, wave: 1, title: "the parser drops tabs", why: "w", blocks: ["2"]},
+      {from: "1", seq: 2, wave: 1, kind: "question", ticket: "88", asked_by: "1", criterion: "3",
+       title: "Question #88: which copy?", why: "q", blocks: []}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local out=""
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)
+  assert_contains "$out" "finding from #1: the parser drops tabs (why: w)"
+  assert_contains "$out" "question from #1: Question #88: which copy? (why: q)"
+  assert_contains "$out" "orchestrator: still running (wave 1"
+  [ ! -f "$ORCH_EXIT" ] || fail "the orchestrator stopped at the findings"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
+# #603: a finding logged before the first waiter started is still relayed once.
+test_the_first_wait_relays_findings_logged_before_it() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  start_and_launch
+  wait_for_dispatch
+  jq '.findings += [{from: "1", seq: 1, wave: 1, title: "an early fact", why: "w", blocks: []}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  assert_contains "$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)" "finding from #1: an early fact"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
+# #603: a worker's finding wakes the wait while the worker still builds; it
+# changes no ticket's status and opens no gate or decision, and the wave
+# carries on to merge the ticket.
+test_a_finding_wakes_the_wait_and_the_wave_still_merges() {
+  setup_wave
+  export WORKER_FINDING=1 WORKER_SLEEP=15 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  local asked='{statuses: (.tickets | map_values(.status)),
+    decisions: [.decisions[]? | select(.status == "waiting")],
+    gates: [.review_gates, .exception_gates, .overrun_gates, .end_gate, .halted, .merge_gate, .ci_park]}'
+  local out="" before=""
+  start_and_launch
+  wait_for_dispatch
+  before=$(state_get "$asked")
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60)
+  assert_contains "$out" "finding from #1: the parser drops tabs (why: tabs vanish from the output)"
+  assert_contains "$out" "orchestrator: still running (wave 1"
+  assert_eq "$before" "$(state_get "$asked")" "the finding changed no status and opened no gate or decision"
+  assert_eq in_flight "$(state_get '.tickets["1"].status')"
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 90)
+  assert_not_contains "$out" "finding from"
+  assert_contains "$out" "orchestrator: completed - (wave 1, attempt 1)"
+  assert_eq merged "$(state_get '.tickets["1"].status')" "the wave carried on and merged #1"
 }
 
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.

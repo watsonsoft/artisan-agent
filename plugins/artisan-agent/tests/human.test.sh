@@ -127,6 +127,17 @@ test_h_the_run_parks_and_names_the_ticket_when_only_work_behind_it_remains() {
   assert_eq 1 "$(state_get '[.events[] | select(.event == "parked")] | length')"
 }
 
+test_h_a_ready_for_human_ticket_not_yet_set_up_parks_the_run_on_it() {
+  # Labelled ready-for-human and recorded by the reconciler, but human.sh
+  # setup has not reached it: no human record, not the plan's pick (#744).
+  human_run
+  assert_eq true "$(state_get '.tickets["1"].ready_for_human')"
+  assert_eq null "$(state_get '.tickets["1"].human')"
+  assert_eq "parked: waiting on the Artisan's hands-on ticket #1 (Add hello); 1 ticket(s) wait behind it: #2" \
+    "$("$SCRIPTS/human.sh" parked "$RUN_DIR")"
+  assert_eq parked "$(jq -r .next "$RUN_DIR/status.json")"
+}
+
 test_h_done_is_refused_without_a_commit_and_with_uncommitted_work() {
   human_run
   "$SCRIPTS/human.sh" sync "$RUN_DIR" >/dev/null

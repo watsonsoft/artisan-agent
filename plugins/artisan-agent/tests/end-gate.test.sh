@@ -629,6 +629,26 @@ test_the_end_gate_packet_offers_flagging_a_bug_by_ticket() {
   assert_contains "$("$E" packet "$RUN_DIR")" "**a bug in #<ticket>**"
 }
 
+# #603: the packet lists the findings and questions the run logged, so none
+# reaches the end gate unseen.
+test_the_end_gate_packet_lists_the_runs_findings_and_questions() {
+  setup_end
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .findings = [{from: "1", seq: 1, wave: 1, title: "parse() drops blanks", why: "w", blocks: []},
+      {from: "2", seq: 1, wave: 2, kind: "question", ticket: "88", title: "Open decision #88: the copy", blocks: []}]
+    | .relays = [{from: "1", seq: 1, target: "", action: "triage", issue: "https://github.com/local/sample/issues/90", at: 1}]'
+  local body=
+  body=$("$E" packet "$RUN_DIR")
+  assert_contains "$body" "## Findings and questions"
+  assert_contains "$body" "| #1 | finding | parse() drops blanks | filed for triage as #90 |"
+  assert_contains "$body" "| #2 | question | Open decision #88: the copy | filed as #88 for the Decision chat |"
+}
+
+test_the_end_gate_packet_says_when_the_run_logged_no_findings() {
+  setup_end
+  assert_contains "$("$E" packet "$RUN_DIR")" "No findings or questions were logged in this run."
+}
+
 # #203: the end gate that doubles as the slice gate carries every merged
 # ticket's cards; past 128 KiB (Linux) jq refused them as an argument.
 test_an_end_gate_doubling_as_the_slice_gate_shows_cards_over_128_kib() {
