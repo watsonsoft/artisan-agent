@@ -23,7 +23,9 @@
 #       the gates as a Markdown table, numbered as the run will number them
 #       (slice-<n>, risk-<n>, end).
 #   gate-plan.sh remove <draft.json> <gate-id>
-#       removes a slice, risk or end gate. An exception gate is refused (6):
+#       removes a slice, risk or end gate. Removing the end gate also writes
+#       `end_gate_removed: true`: without it plan.sh build places the end gate
+#       (#614). An exception gate is refused (6):
 #       exception gates are never placed in the plan and can't be removed.
 #       A risk gate whose ticket no ticket in scope depends on (`blocked_by`)
 #       shows "folded into <gate>": it opens no issue of its own, its section
@@ -186,7 +188,7 @@ cmd_propose() {
        | {kind: "risk", after: $t, tests: $e}] as $risks
     | ({kind: "end"} + (if $route == "feature" then {} else {doubles_as_slice: true} end)
        + (if $route == "bug" then {bug: true} else {} end)) as $end
-    | $d | .gates = $slices + $risks + [$end]
+    | $d | .gates = $slices + $risks + [$end] | del(.end_gate_removed)
     | .blocking_risk_gates = $blocking' --argjson areas "$areas" --argjson blocking "$(jq '.blocking_risk_gates // false' <<<"$cfg")"
   cmd_render "$1"
 }
@@ -210,7 +212,10 @@ cmd_remove() {
   refuse_exception "$2"
   local i=
   i=$(gate_index "$1" "$2")
-  write "$1" '.gates |= (to_entries | map(select(.key != $i)) | map(.value))' --argjson i "$i"
+  # A removed end gate is recorded, so plan.sh build tells it from a draft
+  # whose gates were never placed or were written as [] (#614).
+  write "$1" '(if .gates[$i].kind == "end" then .end_gate_removed = true else . end)
+    | .gates |= (to_entries | map(select(.key != $i)) | map(.value))' --argjson i "$i"
   cmd_render "$1"
 }
 

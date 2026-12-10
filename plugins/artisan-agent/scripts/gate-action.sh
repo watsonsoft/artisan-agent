@@ -15,7 +15,8 @@
 #       a review gate: keep all and close it (gate.sh approve). Refused (6)
 #       on an exception gate, which is bypassed or deferred, never approved.
 #       A deferred overrun gate (budget.sh overrun deferred it, #131) is
-#       resolved the same way, at the end gate only (end-gate.sh open first):
+#       resolved the same way, at the end gate only (end-gate.sh open first;
+#       end-gate.sh approve resolves each still deferred, #614):
 #       the gate closes as resolved, its issue closes, event gate-resolved;
 #       the end gate then stops waiting on it. Refused (6) while it is open
 #       or before the end gate. The same for bypass.
@@ -430,8 +431,11 @@ overrun_resolve() {
   parse_opts "$@"
   [ "$(g .status)" = deferred ] \
     || refuse "overrun gate #$issue is open: answer it with budget.sh overrun (raise, cut or stop) first"
-  [ "$(get '.end_gate.status // ""')" = open ] \
-    || refuse "overrun gate #$issue is answered at the end gate, once it is open (end-gate.sh open)"
+  # Approved too: end-gate.sh approve resolves the deferred overrun gates
+  # once it has recorded the approval, even of a removed end gate (#614).
+  case "$(get '.end_gate.status // ""')" in open|approved) ;;
+    *) refuse "overrun gate #$issue is answered at the end gate, once it is open (end-gate.sh open)" ;;
+  esac
   REDIRECT=
   hold
   comment "$issue" "Resolved by $BY at the end gate ($how): the overrun was answered when it was deferred and is reviewed with the run.${WHY:+ Why: $WHY}"

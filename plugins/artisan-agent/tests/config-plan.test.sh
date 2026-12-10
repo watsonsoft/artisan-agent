@@ -1029,3 +1029,18 @@ test_the_approval_shows_a_plans_own_verifier_minutes_as_the_deadline_source() {
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") | jq '.verifier = {minutes: 20}' >"$TEST_TMPDIR/plan.json"
   assert_contains "$(plan render "$TEST_TMPDIR/plan.json")" "Each verifier gets 40 minutes (source: the plan's own \`verifier.minutes\` of 20, doubled"
 }
+
+# #614: "end gate only" stored as gates: [] still places the end gate; only
+# gate-plan.sh remove end (end_gate_removed: true) builds a plan without one.
+test_a_draft_with_no_gates_builds_a_plan_with_the_end_gate_placed() {
+  make_project
+  tiny_draft "$TEST_TMPDIR/draft.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[{"kind":"end"}]' "$(jq -c .gates "$TEST_TMPDIR/plan.json")"
+  jq 'del(.gates) | .route = "bug"' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d2.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d2.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[{"kind":"end","doubles_as_slice":true,"bug":true}]' "$(jq -c .gates "$TEST_TMPDIR/plan.json")"
+  jq '.end_gate_removed = true' "$TEST_TMPDIR/draft.json" >"$TEST_TMPDIR/d3.json"
+  (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d3.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq '[]' "$(jq -c .gates "$TEST_TMPDIR/plan.json")"
+}
