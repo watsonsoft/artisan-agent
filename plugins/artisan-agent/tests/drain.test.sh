@@ -216,6 +216,85 @@ test_an_idle_orchestrator_with_nothing_left_has_nothing_to_hand_off() {
   assert_eq 0 "$(state_get '[.events[]? | select(.event == "handoff")] | length')"
 }
 
+# Every queued ticket held by a gate: a fresh orchestrator could dispatch
+# nothing, so none is launched and the state file says why (#581).
+held_setup() {
+  setup_run
+  export ARTISAN_WRITER_PID=$ORCH_PID
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$ORCH_PID"
+}
+
+test_a_hand_off_with_every_queued_ticket_behind_the_overrun_gate_launches_nothing() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.overrun_gates = [{id: "overrun-1", status: "open", issue: 90}]'
+  local out=
+  out=$("$DRAIN" handoff "$RUN_DIR")
+  assert_eq "none held: the overrun gate overrun-1 (#90) holds every dispatch; queued: #10, #11, #12" "$out"
+  assert_eq "handoff-held" "$(state_get '[.events[].event] | join(" ")')"
+  assert_eq "the overrun gate overrun-1 (#90) holds every dispatch; queued: #10, #11, #12" \
+    "$(state_get '.events[-1].reason')"
+  assert_eq null "$(state_get '.orchestrators[0].handoff')"
+  assert_eq 1 "$(state_get '.orchestrators | length')"
+}
+
+test_a_hand_off_with_every_queued_ticket_behind_a_review_gate_launches_nothing() {
+  held_setup
+  # 10 merged into a slice gate not yet answered; 11 waits on 10, 12 on 11.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.gates = [{kind: "slice", after: "10"}]
+    | .tickets["11"].blocked_by = [10] | .tickets["12"].blocked_by = [11]'
+  "$SCRIPTS/state.sh" merge "$RUN_DIR" 10 deadbeef
+  local out=
+  out=$("$DRAIN" handoff "$RUN_DIR")
+  assert_eq "none held: every queued ticket waits on a review gate: #11 (slice-1), #12 (behind #11)" "$out"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff")] | length')"
+  assert_eq "handoff-held" "$(state_get '.events[-1].event')"
+  assert_eq '["11","12"]' "$(jq -c '.events[-1].tickets' "$RUN_DIR/state.json")"
+  assert_eq 1 "$(state_get '.orchestrators | length')"
+  # An urgent ticket skips its blockers, so the gate doesn't hold it.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["12"].urgent = true'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
+}
+
+test_the_overrun_gate_never_stops_a_hand_off_with_work_in_flight() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.overrun_gates = [{id: "overrun-1", status: "open", issue: 90}]
+    | .tickets["10"].status = "in_flight"'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff-held")] | length')"
+}
+
+test_a_gate_the_reconciler_found_through_a_tracker_edge_holds_too() {
+  held_setup
+  # Tracker edges aren't in the state file: the reconciler's gate_waits are.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.gates = [{kind: "slice", after: "10"}]
+    | .tickets["11"].gate_waits = [{id: "slice-1", kind: "slice", slice: "#10"}]
+    | .tickets["12"].status = "closed"'
+  "$SCRIPTS/state.sh" merge "$RUN_DIR" 10 deadbeef
+  assert_eq "none held: every queued ticket waits on a review gate: #11 (slice-1)" "$("$DRAIN" handoff "$RUN_DIR")"
+  # Once answered, the recorded wait is stale and holds nothing.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.review_gates = [{id: "slice-1", status: "approved"}]'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
+}
+
+test_a_hand_off_with_a_dispatchable_ticket_still_hands_off() {
+  held_setup
+  # 11 waits on the gate, 12 is free: hand off as before. A halted run makes
+  # the launch fail, which shows the hand-off was tried.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.gates = [{kind: "slice", after: "10"}]
+    | .tickets["11"].blocked_by = [10]
+    | .halted = {wave: 1, tickets: [], reason: "test", at: 1}'
+  "$SCRIPTS/state.sh" merge "$RUN_DIR" 10 deadbeef
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "merge handoff handoff-failed" "$(state_get '[.events[].event] | join(" ")')"
+  # Answered, the gate holds nothing: 11 is dispatchable too.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["12"].status = "merged"
+    | .review_gates = [{id: "slice-1", status: "approved"}]'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff-held")] | length')"
+}
+
 # ---------------------------------------------------------------- risk gates
 
 # A state file from before the context-band gate was an issue holds
