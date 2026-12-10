@@ -179,6 +179,8 @@ test_an_approved_addition_without_expected_files_is_refused_and_records_nothing(
   assert_status 6 "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --approve
   err=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --approve 2>&1 >/dev/null || true)
   assert_contains "$err" "--expected-files"
+  # A list with no path in it is none.
+  assert_status 6 "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files , --approve
   assert_eq "$before" "$(state_sum)" "nothing recorded"
   [ ! -e "$RUN_DIR/levers/add-3.json" ] || fail "no lever request is left"
   # The preview needs none, and its approve line asks for them.
