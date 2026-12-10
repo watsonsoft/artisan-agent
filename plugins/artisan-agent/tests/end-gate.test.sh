@@ -1140,3 +1140,34 @@ test_finishing_marks_the_runs_snapshot_on_origin_ended() {
   "$E" finish "$RUN_DIR" >/dev/null 2>&1
   assert_eq ended "$(git -C "$TEST_TMPDIR/origin.git" show runs/r1:.artisan-agent/runs/r1/state.json | jq -r '.end_gate.status')"
 }
+
+# #614: the PR boundary changes after approval, until the first PR is cut.
+test_the_pr_boundary_changes_after_approval_until_a_pr_is_cut() {
+  setup_end
+  product_boundary slice
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_status 6 "$E" boundary "$RUN_DIR" --set run   # not approved yet: approve --boundary
+  "$E" approve "$RUN_DIR" >/dev/null
+  assert_eq 2 "$("$E" prs "$RUN_DIR" --json | jq length)"
+  "$E" boundary "$RUN_DIR" --set run --by Andrew --why "one review" >/dev/null
+  assert_eq '{"value":"run","source":"approved","by":"Andrew"}' "$("$E" boundary "$RUN_DIR")"
+  assert_eq 1 "$("$E" prs "$RUN_DIR" --json | jq length)"
+  assert_eq "run true" "$(state_get '[.decisions[] | select(.kind == "pr-boundary")] | last | "\(.choice) \(.changed)"')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "pr-boundary-changed")] | length')"
+  cut_all
+  assert_status 6 "$E" boundary "$RUN_DIR" --set slice
+}
+
+test_prs_warns_when_a_slice_boundary_gives_one_pr_per_ticket() {
+  setup_end
+  product_boundary slice
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  local err=
+  err=$("$E" prs "$RUN_DIR" 2>&1 >/dev/null)
+  assert_eq "" "$err" "slice export holds two tickets"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.tickets |= with_entries(.value |= del(.slice))'
+  err=$("$E" prs "$RUN_DIR" 2>&1 >/dev/null)
+  assert_contains "$err" "one PR per ticket"
+  assert_contains "$err" "end-gate.sh boundary"
+}
