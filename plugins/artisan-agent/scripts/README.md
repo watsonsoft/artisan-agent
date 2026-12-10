@@ -209,6 +209,8 @@ With an `agent_standards_repo`, a key left out or left empty takes the value in 
 
 `plan.sh build --set key=value` and, once the run has started, `state.sh override <run-dir> <key> <value>` change a number in the plan's `config` and record `{value, project}` in its `overrides`. Neither writes `config.yml`; a lasting change is job 23, made by PR. The key must be a setting above (dotted), or `estimate_multipliers.<model>` or `minimum_estimates.<model>`, and the value must have the setting's type. `max_agents` and `attempts_per_ticket` are kept in step at the top of the plan, where `state.sh` and the sweep read them.
 
+Once the run has started, a ticket's `expected_files` and the plan's `gates` change through `state.sh set-plan <run-dir> [--by NAME] <ticket> expected_files [path...]` and `state.sh set-plan <run-dir> [--by NAME] gates <gates-json>` (#700), never by editing `state.json`: it replaces the field under the run lock and logs one `plan-set` event with the old and new value, who asked and the writer pid. It refuses another field or a gate whose kind is not slice, risk or end (2), a ticket not in the plan (4) and a lock another writer holds (3).
+
 ## Estimates
 
 In estimated dollars, per ticket, then summed; the budget is the total plus the overrun allowance.

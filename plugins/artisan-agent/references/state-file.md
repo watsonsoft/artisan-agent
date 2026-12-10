@@ -63,6 +63,7 @@ Each event is one `state.sh` call (the file is rewritten once per event):
 | decision answered | `decide <run-dir> <id> <choice> [--by] [--job] [--why] [--level] [--reach] [--area] [--confidence] [--redirect] [--note]` | a waiting decision decided as a decision record; 6 when it is not waiting (`references/gate-actions.md`) |
 | orchestrator spend | `cost <run-dir> <usd>` | adds to `costs` |
 | number overridden for this run | `override <run-dir> <key> <value>` | changes `plan.config` and records `plan.overrides`; `.artisan-agent/config.yml` is never written |
+| a running plan's ticket `expected_files` or the plan's `gates` changed (#700) | `set-plan <run-dir> [--by NAME] <ticket> expected_files [path...]`, `set-plan <run-dir> [--by NAME] gates <gates-json>` | the field replaced and one `plan-set` event logged; 2 an unknown field or a gate that is not slice, risk or end, 4 a ticket not in the plan, 3 the lock held by another writer |
 | anything else | `update <run-dir> <jq-filter> [jq args...]` | a locked, one-step jq rewrite |
 
 ## Fields
@@ -286,6 +287,7 @@ One entry per line: add an event or a row of the event list on a line of its own
 
 Every event that changes a ticket is appended to `events` in the same one-step rewrite as the change, so the log and the fields can't disagree:
 
+- `plan-set` (`field`: `expected_files` or `gates`, `ticket` for `expected_files`, `old`, `new`, `by`: who asked, default `Artisan`, `writer`: the pid that held the lock; `state.sh set-plan`, #700)
 - `dispatch` (`ticket`, `attempt`, `pid`; `unrecorded: true` when the sweep recorded a launch whose dispatch was stopped before it recorded it, #190)
 - `result` (`ticket`, `attempt`, `status`)
 - `verify` and `verified` (above)
