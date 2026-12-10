@@ -1101,7 +1101,7 @@ cmd_status() {
         esac
       done
       case "$why" in
-        ci) parked=$(get -r '.ci_park | "parked ci: \(if .tickets then "merge batch \(.batch) (\(.tickets | map("#" + .) | join(", ")))" else "#\(.ticket)" end)'"'"'s merge gate got no verdict from CI: \(.why)\(if .url then " (\(.url))" else "" end); clear it with wave.sh unpark-ci to retry the gate"') ;;
+        ci) parked=$(get -r "$STATE_JQ_DEFS"'ci_park_line') ;;
         usage) parked=$("$SCRIPT_DIR/budget.sh" parked "$RUN_DIR" 2>/dev/null || true)
           # Parked on usage and behind open reviews too: both reasons show.
           if [ "$reconciled" -eq 1 ] && reviews=$("$SCRIPT_DIR/gate-action.sh" parked "$RUN_DIR" --record 2>/dev/null); then
@@ -1134,7 +1134,7 @@ $reviews"
     | (if length > 3 then ["\(length - 3) earlier unreadable merge gates"] else [] end) + (.[-3:] | map(gate_line)) | .[]'
   [ "$next" != stranded ] || echo "$stranded"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
-  [ "$next" != halted ] || get '"halted: \(.halted.reason) (\(.halted.tickets | map("#" + .) | join(", "))); nothing more launches until the Artisan decides"'
+  [ "$next" != halted ] || get "$STATE_JQ_DEFS"'halted_line'
   "$SCRIPT_DIR/budget.sh" last "$RUN_DIR" 2>/dev/null || true
   echo
   ticket_table
