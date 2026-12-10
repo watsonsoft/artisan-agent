@@ -1336,6 +1336,28 @@ test_wait_reports_unreadable_and_parked_gates_once() {
   assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
 }
 
+# #603: findings and questions the sweep logs while the orchestrator runs wake
+# the waiter, all of them on one wake and each only once; the orchestrator
+# carries on.
+test_wait_relays_findings_logged_mid_wave_batched_and_once_each() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=2
+  start_and_launch
+  wait_for_dispatch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
+  jq '.findings += [{from: "1", seq: 1, wave: 1, title: "the parser drops tabs", why: "w", blocks: ["2"]},
+      {from: "1", seq: 2, wave: 1, kind: "question", ticket: "88", asked_by: "1", criterion: "3",
+       title: "Question #88: which copy?", why: "q", blocks: []}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local out=""
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)
+  assert_contains "$out" "finding from #1: the parser drops tabs"
+  assert_contains "$out" "question from #1: Question #88: which copy?"
+  assert_contains "$out" "orchestrator: still running (wave 1"
+  [ ! -f "$ORCH_EXIT" ] || fail "the orchestrator stopped at the findings"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.
 test_launch_names_the_wait_and_status_says_when_no_waiter_runs() {
   setup_wave

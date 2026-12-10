@@ -575,12 +575,27 @@ wait_step() { # id attempt
   fi
 }
 
+# report_findings SEEN_FILE: one line per finding or question logged past the
+# count SEEN_FILE holds, then the new count (#603), so each is relayed once.
+report_findings() {
+  local n=0 seen=0
+  seen=$(cat "$1")
+  n=$(get '(.findings // []) | length')
+  [ "$n" -gt "$seen" ] || return 0
+  get -r --argjson s "$seen" '(.findings // [])[$s:][]
+    | "\(if .kind == "question" then "question" else "finding" end) from "
+      + (.from | tostring | if test("^[0-9]+$") then "#" + . else . end)
+      + ": \(.title // .raw // "untitled")"'
+  printf '%s\n' "$n" >"$1"
+}
+
 # wave.sh wait: block until the last orchestrator has ended, for the chat to
 # run as a background task so the exit wakes it.
 cmd_wait() {
   open_run "${1:-}"
   shift
   local timeout=6600 last="" cls="" waited=0 interval="${ARTISAN_WAIT_INTERVAL:-5}" seen_seq=0 red="" gate_seen=""
+  local found_seen="" settle="${ARTISAN_FINDINGS_SETTLE:-30}"
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout) [ $# -ge 2 ] && state_is_uint "$2" || usage; timeout=$2; shift 2 ;;
@@ -595,6 +610,10 @@ cmd_wait() {
   gate_seen="$RUN_DIR/gate-events.seen"
   [ -f "$gate_seen" ] || get '(.events // []) | map(.seq) | max // 0' >"$gate_seen"
   seen_seq=$(cat "$gate_seen")
+  # Findings and questions logged since the last report wake it too (#603),
+  # each once: the count already reported is kept beside the gates'.
+  found_seen="$RUN_DIR/findings.seen"
+  [ -f "$found_seen" ] || get '(.findings // []) | length' >"$found_seen"
   # Record this waiter (#237), so status and the digest can tell the chat
   # when nothing is waiting; removed on exit while it is still this one's.
   WAITER_FILE=$(state_waiter_path "$RUN_DIR")
@@ -612,10 +631,22 @@ cmd_wait() {
       echo "orchestrator: still running (wave $3, attempt $2); run wave.sh status, wait again to keep watching"
       return 0
     fi
+    # A finding mid-wave (#603): wait $settle seconds for the ones that come
+    # with it, then report them all on one wake. The orchestrator carries on.
+    if [ "$(get '(.findings // []) | length')" -gt "$(cat "$found_seen")" ]; then
+      sleep "$settle"
+      report_findings "$found_seen"
+      cls=$(orchestrator_state "$1" "$2")
+      case "$cls" in
+        running*) echo "orchestrator: still running (wave $3, attempt $2); run wave.sh status, wait again to keep watching" ;;
+        *) echo "orchestrator: $cls (wave $3, attempt $2); run wave.sh status" ;;
+      esac
+      return 0
+    fi
     cls=$(orchestrator_state "$1" "$2")
     case "$cls" in
       running*) ;;
-      *) echo "orchestrator: $cls (wave $3, attempt $2); run wave.sh status"; return 0 ;;
+      *) report_findings "$found_seen"; echo "orchestrator: $cls (wave $3, attempt $2); run wave.sh status"; return 0 ;;
     esac
     [ "$waited" -lt "$timeout" ] \
       || state_die 3 "wave.sh: the orchestrator for wave $3 is still running after ${waited}s; wait again"
