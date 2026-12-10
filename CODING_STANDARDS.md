@@ -28,7 +28,7 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - Never pass JSON that grows with the run to `jq` as `--arg`/`--argjson`; use `--slurpfile`, `--rawfile` or stdin (`jq-args`).
 - Issues are created only through `tracker.sh`, and an issue body never goes to `gh` as an argument: use `--body-file` (`tracker`). One exception: a scheduled check files its ticket from the project's CI, which has no plugin (`ci-provider-github-actions`).
 - A new test that scans the whole tree, or that checks a rule against a few named files, goes in `tests/guard.txt`, as `guard` or `exclude` with a reason. A test of the second kind says so on a `# whole-tree rule: <what>` comment (`guard-list`).
-- The guard tests run in under 240s (`run.sh --guard -j 4`); a slower one is sped up or excluded with its reason (`guard-time`).
+- The guard tests use at most 600s of CPU time, user plus system (`run.sh --guard -j 4`); a slower one is sped up or excluded with its reason (`guard-time`).
 - Every `claude -p` launch passes `headless_args` (`headless-args`).
 - A script finds its sibling scripts from its own location, never through the main checkout (`script-lookup`).
 - Code runs on macOS bash 3.2, which CI tests: no `mapfile`, associative arrays, `${x,,}` or `&>>`.
