@@ -27,7 +27,7 @@ scanning_tests() {
 test_the_list_names_the_whole_tree_rule_tests() {
   local n=
   for n in version state state-compat bare-local jq-args doc-layout guard-list tracker ci-workflow main-checkout; do
-    listed guard | grep -qxF "$n" || fail "$n is not in tests/guard.txt as a guard test"
+    in_list "$n" "$(listed guard)" || fail "$n is not in tests/guard.txt as a guard test"
   done
 }
 
@@ -50,11 +50,26 @@ test_every_line_is_a_guard_or_an_exclusion() {
   assert_eq "" "$bad" "lines in tests/guard.txt that are not 'guard <file>' or 'exclude <file> <why>'"
 }
 
+# in_list name list: whether name is a whole line of list. Not the pipe form
+# (printf | grep -q): grep -q exits at its match, a printf still writing then
+# dies of SIGPIPE, and under pipefail a listed name reads as missing. Under load
+# that is how ci-starter-pins came out unlisted (#722). A here-string has no
+# writer to kill.
+in_list() {
+  grep -qxF "$1" <<<"$2"
+}
+
+test_in_list_finds_a_name_early_in_a_list_longer_than_a_pipe_buffer() {
+  local long=
+  long=$(printf 'first\n'; awk 'BEGIN { for (i = 0; i < 20000; i++) print "filler-" i }')
+  in_list first "$long" || fail "in_list missed 'first' at the top of a long list"
+}
+
 test_every_whole_tree_scanner_is_a_guard_or_deliberately_excluded() {
   local n= missing= all=
   all=$(printf '%s\n%s\n' "$(listed guard)" "$(listed exclude)")
   for n in $(scanning_tests); do
-    printf '%s\n' "$all" | grep -qxF "$n" || missing="$missing $n"
+    in_list "$n" "$all" || missing="$missing $n"
   done
   assert_eq "" "$missing" "whole-tree scanning tests in neither list of tests/guard.txt (add 'guard <file>' or 'exclude <file> <why>')"
 }
