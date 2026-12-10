@@ -17,6 +17,17 @@
 #                                                        `guardrails.sh resolve`)
 #   adr-check.sh affected <check.json> --adr N           tickets whose ADRs include N: the ones to
 #                                                        re-check after N is edited
+#   adr-check.sh govern [--adr-dir D] [--files F]...     read a ticket's text on stdin; print the ADRs
+#                                                        that govern it as JSON [{number, file, title,
+#                                                        why}]: each it cites, and each whose subject
+#                                                        in D/subjects.json its text or an expected
+#                                                        file F touches (#613). Read from the ADRs on
+#                                                        disk, so one newer than the ticket counts.
+#
+# subjects.json: {"<NNNN>": {"terms": [T...], "paths": [glob...]}}. A term is a
+# string, matched as whole words in any case, or a list of strings that must
+# all appear. A path is a glob from the repo root, matched against each F. An
+# ADR with no entry governs only the tickets that cite it.
 #
 # check.json: {"plan_adrs": [{"adr","compliance","note"}],
 #              "tickets":   [{"ticket","title","adrs":[{"adr","tension","note"}]}],
@@ -32,8 +43,10 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 1 ] || usage
 cmd=$1; shift
 adr_dir="" file="" gfile="" adr_n=""
+files=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --files) [ $# -ge 2 ] || usage; files+=("$2"); shift 2 ;;
     --adr-dir) [ $# -ge 2 ] || usage; adr_dir=$2; shift 2 ;;
     --guardrails) [ $# -ge 2 ] || usage; gfile=$2; shift 2 ;;
     --adr) [ $# -ge 2 ] || usage; adr_n=$2; shift 2 ;;
@@ -85,6 +98,46 @@ case "$cmd" in
   affected)
     need_check; [ -n "$adr_n" ] || usage
     jq -r --arg a "$(pad "$adr_n")" '(.tickets // [])[] | select([.adrs[]?.adr] | index($a)) | .ticket' "$file"
+    ;;
+  govern)
+    text=$(cat)
+    cited=$(printf '%s\n' "$text" | "$0" refs --adr-dir "$adr_dir")
+    subjects="$adr_dir/subjects.json"
+    [ -f "$subjects" ] || subjects=""
+    [ -z "$subjects" ] || jq -e 'type == "object"' "$subjects" >/dev/null 2>&1 || die "$subjects is not a subjects file"
+    out=""
+    while IFS="$(printf '\t')" read -r n f t; do
+      [ -n "$n" ] || continue
+      why=""
+      if printf '%s\n' "$cited" | grep -qx "$n"; then
+        why="the ticket cites it"
+      elif [ -n "$subjects" ]; then
+        # A term: one string, or a list whose every string must appear.
+        while IFS= read -r term; do
+          [ -n "$term" ] || continue
+          all=1
+          while IFS= read -r word; do
+            printf '%s\n' "$text" | grep -qiwF -- "$word" || { all=0; break; }
+          done < <(jq -r 'if type == "array" then .[] else . end' <<<"$term")
+          if [ "$all" = 1 ]; then
+            why="its subject: $(jq -r 'if type == "array" then join(" + ") else . end' <<<"$term")"
+            break
+          fi
+        done < <(jq -c --arg n "$n" '.[$n].terms // [] | .[]' "$subjects")
+        if [ -z "$why" ] && [ ${#files[@]} -gt 0 ]; then
+          while IFS= read -r glob; do
+            [ -n "$glob" ] || continue
+            for x in "${files[@]}"; do
+              # shellcheck disable=SC2053 # the glob is a pattern
+              if [[ $x == $glob ]]; then why="its subject: $x"; break 2; fi
+            done
+          done < <(jq -r --arg n "$n" '.[$n].paths // [] | .[]' "$subjects")
+        fi
+      fi
+      [ -z "$why" ] || out="$out$(jq -nc --arg n "$n" --arg f "$f" --arg t "$t" --arg w "$why" \
+        '{number: $n, file: $f, title: $t, why: $w}')"$'\n'
+    done < <(adrs_json | jq -r '.[] | [.number, .file, .title] | @tsv')
+    printf '%s' "$out" | jq -sc '.'
     ;;
   render)
     need_check; validate
