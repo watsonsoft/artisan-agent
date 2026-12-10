@@ -280,11 +280,10 @@ test_a_gate_the_reconciler_found_through_a_tracker_edge_holds_too() {
 
 test_a_hand_off_with_a_dispatchable_ticket_still_hands_off() {
   held_setup
-  # 11 waits on the gate, 12 is free: hand off as before. A halted run makes
-  # the launch fail, which shows the hand-off was tried.
+  # 11 waits on the gate, 12 is free: hand off as before. The test run has
+  # no integration worktree, so the launch fails, which shows it was tried.
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.gates = [{kind: "slice", after: "10"}]
-    | .tickets["11"].blocked_by = [10]
-    | .halted = {wave: 1, tickets: [], reason: "test", at: 1}'
+    | .tickets["11"].blocked_by = [10]'
   "$SCRIPTS/state.sh" merge "$RUN_DIR" 10 deadbeef
   assert_status 1 "$DRAIN" handoff "$RUN_DIR"
   assert_eq "merge handoff handoff-failed" "$(state_get '[.events[].event] | join(" ")')"
@@ -293,6 +292,78 @@ test_a_hand_off_with_a_dispatchable_ticket_still_hands_off() {
     | .review_gates = [{id: "slice-1", status: "approved"}]'
   assert_status 1 "$DRAIN" handoff "$RUN_DIR"
   assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff-held")] | length')"
+}
+
+# Nothing dispatchable for a reason other than an open gate: still none
+# launched, and the state file says why (#721). held_case runs the hand-off
+# and checks it launched nothing and recorded the reason it printed.
+held_case() { # expected-reason
+  local out=
+  out=$("$DRAIN" handoff "$RUN_DIR")
+  assert_eq "none held: $1" "$out"
+  assert_eq "handoff-held" "$(state_get '.events[-1].event')"
+  assert_eq "$1" "$(state_get '.events[-1].reason')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff")] | length')"
+  assert_eq 1 "$(state_get '.orchestrators | length')"
+}
+
+test_a_hand_off_in_a_halted_run_launches_nothing() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.halted = {wave: 1, tickets: ["10"], reason: "wave 1 failed", at: 1}'
+  held_case "the run is halted: wave 1 failed (#10); nothing more launches until the Artisan decides"
+}
+
+test_a_hand_off_parked_on_ci_launches_nothing() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.ci_park = {ticket: "9", why: "no conclusion in 9 minutes", url: null}'
+  held_case "parked ci: #9's merge gate got no verdict from CI: no conclusion in 9 minutes; clear it with wave.sh unpark-ci to retry the gate"
+}
+
+test_a_hand_off_parked_on_plan_usage_launches_nothing() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.usage_park = {window: "five_hour", why: "92% used", resets_at: null, resume: null}'
+  held_case "parked five_hour: 92% used; waiting for the Artisan (budget.sh park)"
+}
+
+test_a_hand_off_with_the_projection_over_budget_and_no_gate_yet_launches_nothing() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.budget_usd = 1
+    | .plan.tickets = {"10": {estimate_usd: 1}, "11": {estimate_usd: 1}, "12": {estimate_usd: 1}}'
+  held_case 'the projected total $3 crosses the budget $1: the next dispatch opens the overrun gate (budget.sh guard); queued: #10, #11, #12'
+  # Within the budget, the projection holds nothing.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.budget_usd = 5'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
+}
+
+test_a_hand_off_with_only_human_checks_queued_launches_nothing() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["10"].status = "merged" | .tickets["11"].status = "merged"
+    | .tickets["12"].human_check = {for: "10"}'
+  held_case "only Human checks are queued: #12; they are the Artisan's"
+}
+
+test_a_hand_off_with_only_the_hands_on_ticket_and_its_dependents_launches_nothing() {
+  held_setup
+  # 11 is the Artisan's hands-on ticket, 12 waits on it; 10 is done.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["10"].status = "merged"
+    | .plan.hands_on = {ticket: "11"} | .tickets["12"].blocked_by = [11]'
+  held_case "no queued ticket can dispatch: #11 (the Artisan's hands-on ticket), #12 (behind #11)"
+  # Urgent or not, the hands-on ticket is never dispatched.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["11"].urgent = true'
+  held_case "no queued ticket can dispatch: #11 (the Artisan's hands-on ticket), #12 (behind #11)"
+}
+
+test_a_hand_off_with_only_tickets_behind_a_blocked_one_launches_nothing() {
+  held_setup
+  # 10 failed its attempts (blocked); 11 waits on it, 12 on 11.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["10"].status = "blocked"
+    | .tickets["11"].blocked_by = [10] | .tickets["12"].blocked_by = [11]'
+  held_case "no queued ticket can dispatch: #11 (behind blocked #10), #12 (behind #11)"
+  # An urgent ticket skips its blockers: it can go, so hand off.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["11"].urgent = true'
+  assert_status 1 "$DRAIN" handoff "$RUN_DIR"
+  assert_eq "handoff-failed" "$(state_get '.events[-1].event')"
 }
 
 # ---------------------------------------------------------------- risk gates
@@ -640,8 +711,8 @@ test_a_hand_off_whose_launch_fails_is_taken_back() {
   setup_run
   export ARTISAN_WRITER_PID=$ORCH_PID
   "$SCRIPTS/state.sh" lock "$RUN_DIR" "$ORCH_PID"
-  # A halted run refuses every launch, so the next orchestrator can't start.
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.halted = {wave: 1, tickets: [], reason: "test", at: 1}'
+  # The test run has no integration worktree, so the next orchestrator can't
+  # start. (A halted run no longer gets this far: handoff holds it, #721.)
   assert_status 1 "$DRAIN" handoff "$RUN_DIR"
   assert_eq null "$(state_get '.orchestrators[0].handoff')"
   assert_eq "handoff handoff-failed" "$(state_get '[.events[].event] | join(" ")')"

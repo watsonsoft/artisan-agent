@@ -307,7 +307,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `orchestrator-restart` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restart`, `cap`: an orchestrator exited without finishing its wave and was restarted without a decision, #707; `wave.sh report` counts the wave's as `restarts`)
 - and `handoff` (`id`, `attempt`, `wave`, `reason`, `percent`)
 - `handoff-failed` (`id`, `attempt`: the next orchestrator didn't launch, the hand-off record was taken back)
-- `handoff-held` (`id`, `attempt`, `wave`, `reason`, `tickets`: no orchestrator was launched because every queued ticket is held by the overrun gate or a review gate, #581)
+- `handoff-held` (`id`, `attempt`, `wave`, `reason`, `tickets`: no orchestrator was launched because no queued ticket could be dispatched: the run halted or parked, the overrun gate open or the projection over budget, only Human checks queued, or every queued ticket held by a review gate, the hands-on ticket or a blocked ticket, #581, #721)
 - `risk-gate` (`ticket`, `percent`)
 - and `risk-gate-cleared` (`ticket`, `by`) for the context drain
 - and for worker questions `asked` (`ticket`, `question`)
