@@ -538,6 +538,11 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   touch "$TEST_TMPDIR/flaky"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  # written_at has one-second resolution: date the red entries a second back,
+  # so the green ones below can't share their second and tie with them
+  for f in "$ARTISAN_RUN_DIR"/ledger/*.json; do
+    jq '.written_at = "2026-01-01T00:00:00Z"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  done
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
@@ -560,6 +565,12 @@ test_ws_a_red_joined_rerun_adds_no_entry_under_a_checks_own_command() {
   assert_eq 7 "$RC" "$OUT"
   assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command 'echo a' | jq length)"
   assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command false | jq length)"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "home-wsl 0" "$(jq -r '"\(.where) \(.ledger_reused | length)"' <<<"$OUT")" "both checks run again, none reused"
+  assert_contains "$(jq -r .command <<<"$OUT")" "echo a"
+  assert_contains "$(jq -r .command <<<"$OUT")" "false"
+  [ -s "$FAKE_SSH_LOG" ] || fail "nothing sent to the host on the next run"
 }
 
 test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
