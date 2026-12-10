@@ -246,14 +246,14 @@ test_an_orchestrators_unclean_exit_notifies_at_once_naming_its_cause() {
 test_each_waiting_run_decision_notifies_once_idle_or_not_naming_its_answer() {
   setup_chats
   echo '{"kind":"budget","question":"The run has spent $24 of its $25 budget. Raise it?\nmore detail","options":["raise","cut","stop"]}' >"$TEST_TMPDIR/d1.json"
-  echo '{"kind":"usage","question":"The usage reserve is reached until 14:00.","options":["wait","halt"]}' >"$TEST_TMPDIR/d2.json"
+  echo '{"kind":"usage","question":"Dispatch is parked: the 5-hour window is at its reserve (91% used). Resume after the reset (14:00), raise the ceiling, or stop?","options":["resume","raise","stop"]}' >"$TEST_TMPDIR/d2.json"
   "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d1.json" >/dev/null
   "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d2.json" >/dev/null
   local out=""
   # At the terminal, not idle: a run parked on the Artisan notifies at once (#701).
   out=$(sweep)
   assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 1: The run has spent \$24 of its \$25 budget. Raise it? Answer: raise, cut or stop"
-  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 2: The usage reserve is reached until 14:00. Answer: wait or halt"
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 2: Dispatch is parked: the 5-hour window is at its reserve (91% used). Resume after the reset (14:00), raise the ceiling, or stop? Answer: resume, raise or stop"
   [ "$(grep -c '^notify:' <<<"$out")" -eq 2 ] || fail "expected one notify: line per decision: $out"
   # A repeat sweep, idle or not, is quiet: once per park, not once per poll.
   case "$(sweep)" in *"notify:"*) fail "notified again on a repeat sweep" ;; esac
@@ -264,6 +264,14 @@ test_each_waiting_run_decision_notifies_once_idle_or_not_naming_its_answer() {
   out=$(sweep)
   assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 3: #217 is out of attempts. Answer: see wave.sh status"
   [ "$(grep -c '^notify:' <<<"$out")" -eq 1 ] || fail "notified for an old decision again: $out"
+  # A decision with an empty question, or a tab in it, never silences the others.
+  printf '%s\n' '{"kind":"end-gate","question":""}' >"$TEST_TMPDIR/d4.json"
+  printf '%s\n' '{"kind":"exception","question":"a\tb","options":["retry"]}' >"$TEST_TMPDIR/d5.json"
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d4.json" >/dev/null
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/d5.json" >/dev/null
+  out=$(sweep)
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 4: end-gate. Answer: see wave.sh status"
+  assert_contains "$out" "notify: Artisan Agent: run r1 needs decision 5: a b. Answer: retry"
 }
 
 triage_ticket() { # number title body [label...]

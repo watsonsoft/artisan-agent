@@ -74,8 +74,9 @@ test_the_orchestrators_exit_wakes_the_chat_which_notifies_at_once() {
 test_every_next_decide_sweeps_and_pushes_each_decisions_notify_line() {
   local skill=
   skill=$(cat "$SKILL_DIR/SKILL.md")
-  assert_contains "$skill" "At every \`next: decide\`, idle or not, first run \`\${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh sweep\` and send each \`notify:\` line it prints as a push notification"
+  assert_contains "$skill" "At every \`next: decide\`, idle or not, first run \`\${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh sweep\` and send each \`notify:\` line it prints as a push notification (#701)"
   assert_contains "$skill" "none for a decision an earlier sweep already notified"
+  assert_contains "$skill" "A usage park queues a \`usage\` decision: sweep and push its \`notify:\` line as at \`decide\`."
   assert_contains "$skill" "\`Waiting on you:\` line naming the most pressing decision and its answer"
 }
 

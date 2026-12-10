@@ -517,23 +517,25 @@ sweep_decisions() { # Run chat only: decisions waiting in a live run's state fil
 # decision notifies at once, idle or not, in its own line naming the decision
 # and the answer it needs, and only once (the chat's record keeps its key).
 sweep_run_decisions() { # state-file run-id
-  local id="" kind="" text="" answer="" lines=""
+  local id="" kind="" text="" answer="" lines="" tab=
+  tab=$(printf '\t')
   lines=$(jq -r '(.decisions // [])[] | select(.status == "waiting")
     | "\(.id)\t\(.kind // "none")\t"
       + (if .kind == "orchestrator-exit" then
            "the orchestrator for wave \(.wave) exited without finishing it (\(.cause)"
            + (if ((.tickets // []) | length) > 0 then ": " + (.tickets | map("#" + tostring) | join(", ")) else "" end) + ")."
-         else ((.question // .kind // "a decision") | tostring | split("\n")[0]
+         else ([.question, .kind, "a decision"] | map(select(. != null) | tostring | split("\n")[0] // "" | gsub("\t"; " "))
+               | map(select(. != "")) | first
                | if test("[.?!]$") then . else . + "." end) end)
       + "\t"
       + (((.options // []) | map(tostring)) as $o
          | if ($o | length) == 0 then "see wave.sh status"
            elif ($o | length) == 1 then $o[0]
            else ($o[:-1] | join(", ")) + " or " + $o[-1] end)' "$1" 2>/dev/null) || return 0
-  while IFS="$(printf '\t')" read -r id kind text answer; do
+  while IFS="$tab" read -r id kind text answer; do
     [ -n "$id" ] || continue
     [ "$kind" != orchestrator-exit ] || echo "- Run $2: $text"
-    DECISION_NOTIFY="$DECISION_NOTIFY""decision-$2-$id	run $2 needs decision $id: $text Answer: $answer
+    DECISION_NOTIFY="$DECISION_NOTIFY""decision-$2-$id${tab}run $2 needs decision $id: $text Answer: $answer
 "
   done <<<"$lines"
 }
