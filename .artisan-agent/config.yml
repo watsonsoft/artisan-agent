@@ -91,15 +91,12 @@ merge_gate: ci
 # Whether runs live on an always-on host.
 host_configured: false
 
-# A worker's branch run (#194) passes these inputs to the gate workflow.
-# macos: false leaves the three macOS jobs out (#197): a GitHub Free account
-# runs at most 5 macOS jobs at once and each run takes 3, so workers starting
-# together would queue. The merge gate never passes them, so every merge is
-# still gated on Linux and Apple bash 3.2.
+# The gate workflow. A dispatch of it leaves the three macOS jobs out by
+# default (#704): a GitHub Free account runs at most 5 macOS jobs at once and
+# each run takes 3, so a merge gate that waited for them queued. The merge
+# gate and a worker's branch run (#194) pass no inputs and run Linux only; a
+# pull request, the end-gate PR included, always runs macOS.
 ci_gate:
-  worker_inputs:
-    macos: false
-
   workflow: script-tests.yml
 # The release skip (#168): a merge over a green run whose only changes are
 # these paths (the version files, the plugin's changelog, docs outside
