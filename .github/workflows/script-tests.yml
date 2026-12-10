@@ -16,17 +16,18 @@ name: Script tests
 # that each entry's issue is still open. Flaky and quarantined tests go to the run's
 # step summary.
 #
-# A dispatch's macos input (default true) set to false leaves the macOS job out, so
-# the run is Linux only: its overall conclusion is the Linux job's and the quarantine
-# check's. It is for a worker's branch run (ci_gate.worker_inputs in
-# .artisan-agent/config.yml): a GitHub Free account runs at most 5 macOS jobs at once
-# across all its repos, and each run takes 3. A pull request has no inputs and a dispatch that doesn't pass it gets the
-# default, so both run macOS; the merge gate never passes it, so every merge is still
-# gated on Linux and Apple bash 3.2.
+# A dispatch's macos input (default false, #704) leaves the macOS job out unless it is
+# set to true, so a dispatched run is Linux only: its overall conclusion is the Linux
+# job's and the quarantine check's. A GitHub Free account runs at most 5 macOS jobs at
+# once across all its repos, and each run takes 3, so a merge gate that waited for them
+# took 12 to 80 minutes against 3 for Linux. The merge gate and a worker's branch run
+# pass no inputs, so both get the default and run Linux only. A pull request has no
+# inputs and always runs macOS, so the run's end-gate PR and every other PR are still
+# tested on Apple bash 3.2 before anything reaches main.
 #
 # A dispatch's run name carries the macos input (#212), because GitHub doesn't show a
 # run's inputs: the merge gate reuses a worker's green branch run only when its name
-# shows the default, macos=true, the way the gate's own dispatch runs. A pull request
+# shows the default, macos=false, the way the gate's own dispatch runs. A pull request
 # keeps its title as the run name.
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('Script tests (macos={0})', inputs.macos) || github.event.pull_request.title }}
 
@@ -42,9 +43,9 @@ on:
         options: [auto, home-wsl, github, ubicloud]
         default: auto
       macos:
-        description: Run the macOS job (false leaves it out; a worker's branch run)
+        description: Run the macOS job (off by default on a dispatch, such as a merge gate or a worker's branch run; a pull request always runs it)
         type: boolean
-        default: true
+        default: false
 
 # A newer run for the same PR or branch cancels its older run.
 concurrency:

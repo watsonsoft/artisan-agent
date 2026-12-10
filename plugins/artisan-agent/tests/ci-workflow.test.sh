@@ -101,19 +101,21 @@ test_the_linux_job_writes_its_step_summary_from_outside_the_tester_user() {
   printf '%s\n' "$job" | grep -q '>> *"\$GITHUB_STEP_SUMMARY"' || fail "the summary step must append to the real step summary"
 }
 
-# --- a Linux-only worker run (#197) ---
+# --- a Linux-only dispatch: the merge gate and a worker's run (#197, #704) ---
 
 # The workflow_dispatch block: from its key to the end of the on: block.
 dispatch_block() {
   awk '/^  workflow_dispatch:/ {on=1; print; next} on && /^[^ #]/ {on=0} on {print}' "$WORKFLOW"
 }
 
-test_dispatch_has_a_boolean_macos_input_defaulting_to_true() {
+test_dispatch_has_a_boolean_macos_input_defaulting_to_false() {
   local input=""
   input=$(dispatch_block | awk '/^      macos:/ {on=1; next} on && /^      [^ ]/ {on=0} on {print}')
   [ -n "$input" ] || fail "workflow_dispatch has no macos input"
   printf '%s\n' "$input" | grep -q 'type: boolean' || fail "the macos input must be a boolean"
-  printf '%s\n' "$input" | grep -q 'default: true' || fail "the macos input must default to true"
+  # The merge gate dispatches with no inputs (#704): the default decides what
+  # every merge waits for, and macOS runners are the scarce ones.
+  printf '%s\n' "$input" | grep -q 'default: false' || fail "the macos input must default to false"
 }
 
 test_macos_job_runs_unless_a_dispatch_turns_it_off() {
@@ -148,10 +150,21 @@ test_workflow_comment_says_what_the_macos_input_is_for() {
   head -n 30 "$WORKFLOW" | grep -q '^#.*macos input' || fail "the comment at the top must describe the macos input"
 }
 
-test_this_repo_runs_worker_branch_runs_on_linux_only() {
+# A pull request has no inputs, so the default never reaches it: the macOS
+# job's condition lets every event but a dispatch through.
+test_a_pull_request_still_runs_the_macos_job() {
+  local cond=""
+  cond=$(macos_job | grep '^    if:' || true)
+  assert_contains "$cond" "github.event_name != 'workflow_dispatch' ||" "the macOS job runs on any event that is not a dispatch"
+  grep -q '^  pull_request:' "$WORKFLOW" || fail "the workflow must run on pull requests"
+}
+
+# A worker's dispatch matches the default (#704), so this repo passes no
+# worker input: a run that names one differently could never be reused.
+test_this_repo_passes_no_worker_input_for_macos() {
   local got=""
-  got=$(cd "$PLUGIN_ROOT/../.." && "$PLUGIN_ROOT/scripts/config.sh" show --file .artisan-agent/config.yml | jq -c '.ci_gate.worker_inputs')
-  assert_eq '{"macos":false}' "$got" "ci_gate.worker_inputs in this repo's config"
+  got=$(cd "$PLUGIN_ROOT/../.." && "$PLUGIN_ROOT/scripts/config.sh" show --file .artisan-agent/config.yml | jq -c '.ci_gate.worker_inputs // {} | has("macos")')
+  assert_eq false "$got" "ci_gate.worker_inputs sets macos in this repo's config"
 }
 
 # --- the PC can go offline after the pick (#399) ---
