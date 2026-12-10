@@ -27,6 +27,25 @@ test_propose_places_a_slice_gate_per_slice_every_risk_gate_and_the_end_gate() {
   assert_contains "$(cat out.md)" "Exception gates are never placed here"
 }
 
+test_propose_on_a_number_scope_prints_no_error_and_the_same_gates() { # #732
+  draft feature
+  "$GP" propose draft.json >strings.md
+  draft feature
+  jq '.scope = [1, 2, 3]' draft.json >d && mv d draft.json
+  "$GP" propose draft.json >numbers.md 2>err.txt
+  assert_eq "" "$(cat err.txt)"
+  assert_eq "$(cat strings.md)" "$(cat numbers.md)"
+}
+
+test_the_plan_step_proposes_gates_before_it_builds_and_rebuilds_after_a_gate_change() { # #732
+  local skill="$PLUGIN_ROOT/skills/implement-plan/SKILL.md" propose build
+  propose=$(grep -n 'gate-plan.sh propose <draft.json>' "$skill" | head -1 | cut -d: -f1)
+  build=$(grep -n 'plan.sh build --draft' "$skill" | head -1 | cut -d: -f1)
+  [ -n "$propose" ] && [ -n "$build" ] || fail "SKILL.md names neither propose nor build"
+  [ "$propose" -le "$build" ] || fail "SKILL.md builds the plan (line $build) before it proposes gates (line $propose)"
+  assert_contains "$(cat "$skill")" "changes only the draft, so rebuild the plan after it"
+}
+
 test_a_ticket_with_no_slice_is_its_own_slice() {
   draft feature
   jq '.tickets["3"] |= del(.slice)' draft.json >d && mv d draft.json

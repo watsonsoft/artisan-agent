@@ -113,8 +113,7 @@ cmd_render() {
     | ($folds | with_entries(select(.value != null and (.key as $i | $waited | index($i) == null)))) as $plain
     | "| Gate | Kind | Opens after | Why | Can be removed |", "|---|---|---|---|---|",
       (.gates // [] | to_entries[] | .key as $k | .value as $g
-       | ($g.tickets // (if $g.after then [$g.after] else null end)
-          // [$d.scope[] | select($d.tickets[.].slice? == $g.slice)]) as $ts
+       | ($g | gate_ts($d)) as $ts
        | "| \($ids[$k]) | \($g.kind) | "
          + (if $g.kind == "end" then "every ticket in scope is done"
             else ($ts | map(tref($d)) | join(", ")) + (if ($ts | length) == 1 then " merges" else " merge" end) end)
