@@ -91,7 +91,9 @@ pad() { printf '%04d' "$((10#$1))"; }
 # ADR directory) as paths. Nothing is written.
 unmapped_json() {
   local subjects="$adr_dir/subjects.json" have='{}' f= n= t= root= tok= terms= paths= out=""
-  [ ! -f "$subjects" ] || have=$(jq -c 'if type == "object" then . else {} end' "$subjects" 2>/dev/null) || have='{}'
+  if [ -f "$subjects" ]; then
+    have=$(jq -ce 'select(type == "object")' "$subjects" 2>/dev/null) || die "$subjects is not a subjects file"
+  fi
   root=$(cd "$adr_dir/../.." 2>/dev/null && pwd) || root=""
   for f in "$adr_dir"/[0-9][0-9][0-9][0-9]-*.md; do
     [ -f "$f" ] || continue
@@ -238,8 +240,8 @@ case "$cmd" in
         ((.gaps // [])[] | "| \(.decision | cell) | \((.tickets // []) | map("#" + .) | join(", ")) | \(.suggestion // "" | cell) |") end' "$file"
     echo
     # #739: an ADR with no subjects entry governs only the tickets that cite it.
-    # A project with no ADR directory has no such section.
-    if [ -d "$adr_dir" ]; then
+    # A project with no ADRs has no such section.
+    if [ "$(adrs_json)" != "[]" ]; then
       echo "### ADRs without a subjects entry"
       echo
       unmapped_json | jq -r '

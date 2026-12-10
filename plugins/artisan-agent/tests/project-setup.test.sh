@@ -879,3 +879,10 @@ test_a_project_with_no_adr_dir_gets_no_subjects_step() {
   branch_file docs/adr/subjects.json >/dev/null 2>&1 && fail "subjects.json written with no docs/adr"
   return 0
 }
+
+test_scan_names_a_subjects_file_it_cannot_read() {
+  seed
+  seed_adrs_in_project
+  echo '[1]' >"$P/docs/adr/subjects.json"
+  assert_contains "$("$PS" scan "$P")" "$(printf 'adr-subjects\tunreadable')"
+}

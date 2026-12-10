@@ -204,10 +204,13 @@ cmd_scan() {
 # adr_subjects_scan main: a drafted docs/adr/subjects.json entry for each ADR
 # that has none (#739), "adr-subject<TAB>NNNN<TAB>title<TAB>draft JSON", for the
 # Artisan to approve or edit. Nothing without docs/adr; nothing is written here.
+# A subjects file that isn't one: "adr-subjects<TAB>unreadable<TAB>why".
 adr_subjects_scan() {
   [ -d "$1/docs/adr" ] || return 0
-  "$ROOT/scripts/adr-check.sh" unmapped --adr-dir "$1/docs/adr" \
-    | jq -r '.[] | ["adr-subject", .number, .title, (.draft | tojson)] | @tsv'
+  local json=
+  json=$("$ROOT/scripts/adr-check.sh" unmapped --adr-dir "$1/docs/adr" 2>/dev/null) \
+    || { printf 'adr-subjects\tunreadable\tdocs/adr/subjects.json is not a subjects file; fix it by hand\n'; return 0; }
+  jq -r '.[] | ["adr-subject", .number, .title, (.draft | tojson)] | @tsv' <<<"$json"
 }
 
 # capture_scan main: the capture command (#323). A recorded one,

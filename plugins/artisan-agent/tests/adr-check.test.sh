@@ -242,3 +242,15 @@ test_subjects_add_creates_the_file_with_its_about_line() {
   "$AC" subjects-add "$TEST_TMPDIR/approved.json" --adr-dir "$RADRS" >/dev/null
   assert_eq '_about 0002' "$(jq -r 'keys_unsorted | join(" ")' "$RADRS/subjects.json")"
 }
+
+test_an_adr_dir_with_no_adrs_has_no_subjects_section() {
+  mkdir -p "$TEST_TMPDIR/empty/docs/adr"
+  echo '{"plan_adrs": [], "tickets": [], "gaps": []}' >"$TEST_TMPDIR/c.json"
+  assert_not_contains "$("$AC" render "$TEST_TMPDIR/c.json" --adr-dir "$TEST_TMPDIR/empty/docs/adr")" "subjects entry"
+}
+
+test_unmapped_refuses_a_subjects_file_that_is_not_an_object() {
+  seed_repo_adrs
+  echo '[1]' >"$RADRS/subjects.json"
+  assert_status 1 "$AC" unmapped --adr-dir "$RADRS"
+}
