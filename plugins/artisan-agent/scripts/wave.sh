@@ -151,7 +151,11 @@
 #       whose merge turns a green tip red is found: it alone is undone and
 #       blocked, and the tickets after it are merged afresh without it and
 #       gated again. A ticket that conflicts while building is left out, to
-#       be merged alone (the conflict path below). Prints one line per
+#       be merged alone (the conflict path below). A ticket whose branch
+#       carries an undone merge (a "Merge #<n> (...) into <integration
+#       branch>" commit the integration branch no longer has, #573) is never
+#       merged: it is blocked with an exception decision, left out of a merge
+#       batch, and a ticket merging alone exits 6. Prints one line per
 #       ticket: "#<t> merged <commit>", "#<t> red" or "#<t> left out:
 #       conflict in <paths>; merge it alone (...)". 0 none red, 7 one red,
 #       19 parked on CI (the tickets not merged stay returned; merge them
