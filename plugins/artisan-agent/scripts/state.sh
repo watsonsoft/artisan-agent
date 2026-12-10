@@ -37,6 +37,12 @@
 #   state.sh override <run-dir> <key> <value>
 #                                             change one config number for this run
 #                                             only (never .artisan-agent/config.yml)
+#   state.sh set-plan <run-dir> [--by NAME] <ticket> expected_files [path...]
+#   state.sh set-plan <run-dir> [--by NAME] gates <gates-json>
+#                                             change a running plan's field under
+#                                             the lock, logging a plan-set event
+#                                             (old, new, by, writer); 2 an unknown
+#                                             field, 4 a ticket not in the plan (#700)
 #   state.sh in-scope <run-dir> <ticket>      exit 0 if the ticket is in the
 #                                             approved scope, 4 if not
 #
@@ -258,6 +264,61 @@ decide_write() { # run_dir id record. Caller holds the lock.
     --argjson id "$2" --argjson d "$3" --argjson now "$(state_now)"
 }
 
+# cmd_set_plan run_dir [--by NAME] (<ticket> expected_files [path...] | gates <gates-json>)
+# (#700): the one way the Run chat changes a running plan's ticket fields, so
+# nobody edits state.json by hand. Validates, writes under the run lock and logs
+# one plan-set event with the old and new value, who asked (--by, default
+# Artisan) and the writer pid that held the lock.
+cmd_set_plan() {
+  local run_dir="$1" by=Artisan t="" field= value=
+  shift
+  if [ "${1:-}" = --by ]; then
+    [ -n "${2:-}" ] || usage
+    by=$2
+    shift 2
+  fi
+  [ $# -ge 1 ] || usage
+  case "$1" in
+    gates)
+      [ $# -eq 2 ] || usage
+      field=gates
+      value=$(jq -c 'if type == "array" and all(.[]; type == "object" and (.kind == "slice" or .kind == "risk" or .kind == "end"))
+                     then . else error("bad") end' <<<"$2" 2>/dev/null) \
+        || state_die 2 "state.sh: gates is a JSON array of gate objects, each with kind slice, risk or end (references/state-file.md, plan.gates): $2"
+      ;;
+    *)
+      t=$1
+      [ $# -ge 2 ] || usage
+      field=$2
+      shift 2
+      case "$field" in
+        expected_files) value=$(jq -cn '$ARGS.positional' --args "$@") ;;
+        *) state_die 2 "state.sh: set-plan changes a ticket's expected_files or the plan's gates, not $field" ;;
+      esac
+      ;;
+  esac
+  [ -z "$t" ] || state_is_uint "$t" || state_die 2 "state.sh: set-plan: $t is not a field (gates) or a ticket number"
+  case "$t:$field" in
+    :expected_files | ?*:gates) state_die 2 "state.sh: set-plan: gates belong to the plan, expected_files to a ticket" ;;
+  esac
+  state_require_run_dir "$run_dir"
+  [ -z "$t" ] || require_in_scope "$run_dir" "$t"
+  state_with_lock "$run_dir" set_plan_write "$run_dir" "$t" "$field" "$value" "$by"
+}
+
+set_plan_write() { # run_dir ticket-or-empty field value-json by. Caller holds the lock.
+  state_apply "$1" "$STATE_JQ_DEFS"'
+    (if $t == "" then [$f] else ["tickets", $t, $f] end) as $path
+    | (.plan | getpath($path)) as $old
+    | if $old == $new then .
+      else .plan |= setpath($path; $new)
+        | event({event: "plan-set", field: $f}
+                + (if $t == "" then {} else {ticket: $t} end)
+                + {old: $old, new: $new, by: $by, writer: $writer}; $now) end' \
+    --arg t "$2" --arg f "$3" --argjson new "$4" --arg by "$5" \
+    --argjson writer "$(state_writer_pid)" --argjson now "$(state_now)"
+}
+
 write_stdin() {
   local run_dir="$1" tmp=
   tmp=$(state_tmp "$run_dir")
@@ -384,6 +445,10 @@ case "$cmd" in
     state_with_lock "$1" state_apply "$1" "$CONFIG_JQ_DEFS"'
       .plan |= run_override($key; $value | parse_value)' \
       --arg key "$2" --arg value "$3"
+    ;;
+  set-plan)
+    [ $# -ge 2 ] || usage
+    cmd_set_plan "$@"
     ;;
   in-scope)
     [ $# -eq 2 ] || usage
