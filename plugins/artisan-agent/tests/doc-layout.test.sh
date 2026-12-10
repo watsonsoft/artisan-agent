@@ -72,3 +72,21 @@ test_each_section_says_one_entry_per_line() {
   assert_contains "$(event_log_section)" "One entry per line"
   assert_contains "$(sed -n '1,6p' "$SCRIPTS_README")" "One entry per line"
 }
+
+test_no_skill_or_reference_runs_worker_suite_in_the_foreground() {
+  # The full suite outlasts the 600 s foreground Bash limit on the suite host
+  # (#746): a worker runs worker-suite.sh as a background task and waits.
+  local f= hits=
+  for f in "$PLUGIN_ROOT"/skills/*/SKILL.md "$PLUGIN_ROOT"/references/*.md "$PLUGIN_ROOT"/skills/*/references/*.md; do
+    if tr '\n' ' ' < "$f" | grep -Eq 'worker-suite\.sh run[^.]*(in the foreground|[^0-9]600000)'; then
+      hits="$hits ${f#"$PLUGIN_ROOT"/}"
+    fi
+  done
+  assert_eq "" "$hits" "skills or references that run worker-suite.sh in the foreground"
+}
+
+test_the_foreground_scan_flags_a_foreground_worker_suite_line() {
+  printf 'Run `worker-suite.sh run --timeout-minutes 9` in the foreground (Bash timeout 600000 ms).\n' > fg.md
+  tr '\n' ' ' < fg.md | grep -Eq 'worker-suite\.sh run[^.]*(in the foreground|[^0-9]600000)' \
+    || fail "the scan misses a foreground worker-suite.sh line"
+}

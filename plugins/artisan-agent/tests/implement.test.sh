@@ -153,15 +153,10 @@ test_the_skill_runs_the_full_suite_on_the_pc_and_never_ends_a_turn_to_wait() {
 test_the_skill_runs_worker_suite_as_a_background_task_and_waits_for_it() {
   # The full suite outlasts the 600 s foreground Bash limit on the suite host
   # (882 s on home-wsl, #746), so the worker runs it in the background.
-  local body= f=
+  local body=
   body=$(tr '\n' ' ' < "$SKILL")
   assert_contains "$body" 'worker-suite.sh run --timeout-minutes 9` as a background task'
   assert_contains "$body" "completion notice"
-  for f in "$SKILL" "$PLUGIN_ROOT"/references/*.md "$PLUGIN_ROOT"/skills/*/references/*.md; do
-    if tr '\n' ' ' < "$f" | grep -Eq 'worker-suite\.sh run[^.]*in the foreground'; then
-      fail "$f still runs worker-suite.sh in the foreground"
-    fi
-  done
 }
 
 test_the_checker_rejects_a_file_that_is_not_json() {
