@@ -111,6 +111,8 @@ test_both_plan_approval_paths_and_the_reference_carry_the_check_and_the_loop() {
   assert_contains "$r" "doc-change.sh start"
   assert_contains "$r" "before dispatch"
   assert_contains "$r" "Small change"
+  assert_contains "$r" "adr-check.sh subjects-add"
+  assert_contains "$(cat "$PLUGIN_ROOT/skills/setup/PROJECT.md")" "adr_subjects"
 }
 
 # #613: the ADRs that govern a ticket, from the ADRs on disk at dispatch (so
