@@ -1358,6 +1358,18 @@ test_wait_relays_findings_logged_mid_wave_batched_and_once_each() {
   assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
 }
 
+# #603: a finding logged before the first waiter started is still relayed once.
+test_the_first_wait_relays_findings_logged_before_it() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  start_and_launch
+  wait_for_dispatch
+  jq '.findings += [{from: "1", seq: 1, wave: 1, title: "an early fact", why: "w", blocks: []}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  assert_contains "$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)" "finding from #1: an early fact"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.
 test_launch_names_the_wait_and_status_says_when_no_waiter_runs() {
   setup_wave

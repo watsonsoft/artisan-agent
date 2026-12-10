@@ -113,11 +113,13 @@ You learn what happened from files alone. Whenever you are woken (the Artisan wr
 ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh status <run folder>
 ```
 
+**Findings first.** When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line before anything else, whatever `next:` says: who found it and its title, a question naming its ticket for the Decision chat. Relaying pauses nothing.
+
 The first line is the orchestrator's state from its exit record (`running`, `completed`, or `failed`/`not-completed` with a reason), the second is what to do next, then a ticket table. Once the orchestrator has ended, `status` takes the lock back for you and runs the reconciler (git, the sweep, the tracker) before printing. Notices are a convenience that may wake you sooner; nothing depends on them, and messaging can be off entirely.
 
 | `next:` | Do |
 |---|---|
-| `wait` | The wave is still running. When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line (who found it and its title; a question names its ticket for the Decision chat), and pause nothing. Say the wave is still running in one line, with the table if asked, start the wait again as in step 5, and end your turn. |
+| `wait` | The wave is still running. Say so in one line, with the table if asked, start the wait again as in step 5 when it returned for a finding or a gate, and end your turn. |
 | `wait (no waiter running: …)` | The wave is still running and no `wave.sh wait` waits on it, so its end would wake no one (after a compaction, a resume or a plugin update mid-run). Start the wait as in step 5, as a background task, say so in one line, and end your turn. |
 | `launch` | Show the wave digest (below), then launch the next wave (step 5) without asking: the Artisan approved the plan. An `orchestrator-restart:` line under `next:` means the orchestrator exited without finishing its wave and is restarted automatically (below): say so in one line and launch the same way, with no decision and no notification. |
 | `halted` | A whole wave failed and the run stopped (`references/parallel-waves.md`). Report it with the decisions waiting, each with your recommendation, and wait for the Artisan; `wave.sh launch --resume` only on their say-so. Then end your turn with the `Waiting on you:` line (`${CLAUDE_PLUGIN_ROOT}/references/two-chats.md`, "Waiting on you"). |

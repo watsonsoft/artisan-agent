@@ -292,8 +292,10 @@ sweep() {
     # argument: they grow with the worker's findings (#264).
     step "$STATE_JQ_DEFS"'
       ($raw | rtrimstr("\n") | split("\n")) as $lines
-      # The wave it was logged in (#603), for the findings table of the wave digest.
-      | ((.orchestrators // []) | last | .wave? // null) as $w
+      # Its wave (#603), for the findings table of the wave digest: the wave
+      # its ticket was dispatched in, else the one running as it is logged.
+      | (if ((.tickets[$t].wave? // 0) | type) == "number" and (.tickets[$t].wave? // 0) > 0 then .tickets[$t].wave
+         else ((.orchestrators // []) | last | .wave? // null) end) as $w
       | .findings += ($lines | to_entries | map(
         {from: $t, seq: ($seen + .key + 1)}
         + ((.value | try fromjson catch null) as $j

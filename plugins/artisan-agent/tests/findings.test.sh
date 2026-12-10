@@ -341,3 +341,13 @@ test_table_says_so_when_a_wave_logged_none() {
   assert_eq "No findings or questions were logged in wave 3." "$("$SCRIPTS/findings.sh" table "$RUN_DIR" --wave 3)"
   assert_eq "No findings or questions were logged in this run." "$("$SCRIPTS/findings.sh" table "$RUN_DIR")"
 }
+
+# #603: a finding swept after the next wave launched still belongs to the
+# wave its ticket was dispatched in.
+test_a_finding_swept_late_is_stamped_with_its_tickets_wave() {
+  setup
+  jq '.tickets["10"].wave = 1' "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  set_wave 2
+  finding 10 '{"title":"late","why":"w","blocks":[]}'
+  assert_eq 1 "$(state_get '.findings[0].wave')"
+}
