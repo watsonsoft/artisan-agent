@@ -275,6 +275,7 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/paths-lib.sh"   # paths_overlap: the retry brief's merged-since line (#708)
 # shellcheck source=lib/remote-suite-lib.sh
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
+# shellcheck source=lib/adr-lib.sh
 . "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the worker brief names (#613)
 state_require_jq
 

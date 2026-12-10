@@ -1571,3 +1571,16 @@ test_the_worker_brief_names_no_adrs_when_none_govern_the_ticket() {
   case "$(cat "$RUN_DIR/prompts/1.1.md")" in *"ADRs that govern"*) fail "named ADRs with none on disk" ;; esac
   wait_for "$RUN_DIR/results/1.1.exit.json" 30
 }
+
+# The pipeline's own comments (the run's "in run" note names the Decision
+# chat) are not the ticket's subject: only a person's text is matched.
+test_the_worker_brief_ignores_the_pipelines_own_comments_on_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  printf '%s\n' "In run r1. Nothing will touch the queue while it is in the run." "" "<!-- artisan-agent:run r1 -->" \
+    >"$FAKE_GH_DIR/comments-1.md"
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  case "$(cat "$RUN_DIR/prompts/1.1.md")" in *0001-unrelated*) fail "a pipeline comment matched an ADR" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}

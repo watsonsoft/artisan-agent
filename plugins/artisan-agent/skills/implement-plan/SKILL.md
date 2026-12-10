@@ -67,7 +67,7 @@ Each ticket gets its own worker spec, designed from the ticket body, not a templ
 
 **Expected size.** Input tokens, output tokens and minutes, judged from the body: how much it reads, how much it writes, how many layers it touches. With no history these make the estimate, so size each ticket on its own; there are no per-tier defaults. A tiny ticket's estimate is raised to its model's minimum (`minimum_estimates`, shown in the approval as "minimum for <model>"; see Estimates in `${CLAUDE_PLUGIN_ROOT}/scripts/README.md`).
 
-**Brief.** Under a paragraph: the seams to test at if the ticket names them, and any `GLOSSARY.md` vocabulary or ADRs it must respect. The ticket is the spec; don't copy it into the brief.
+**Brief.** Under a paragraph: the seams to test at if the ticket names them, and any `GLOSSARY.md` vocabulary or ADRs it must respect. `wave.sh dispatch` and `verify.sh start` add the ADRs that govern the ticket themselves (`adr-check.sh govern`, read from `docs/adr` at that moment, so an ADR written after the plan counts), so name an ADR here only when the ticket touches it in a way its text and expected files don't show. The ticket is the spec; don't copy it into the brief.
 
 **Expected files.** The paths the ticket will touch (`expected_files` in the draft); they set how wide each wave can be (`references/parallel-waves.md`).
 

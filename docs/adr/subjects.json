@@ -21,7 +21,7 @@
     "paths": ["plugins/artisan-agent/scripts/run-lock.sh", "plugins/artisan-agent/scripts/plan-done.sh"]
   },
   "0006": {
-    "terms": ["results ledger", "ledger", "spot check", "recorded checks", "checks.sh"],
+    "terms": ["results ledger", "spot check", "recorded checks", "checks.sh"],
     "paths": ["plugins/artisan-agent/scripts/checks.sh", "plugins/artisan-agent/scripts/lib/checks.py"]
   },
   "0007": {

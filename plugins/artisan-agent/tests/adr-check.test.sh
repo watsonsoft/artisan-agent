@@ -119,6 +119,7 @@ test_both_plan_approval_paths_and_the_reference_carry_the_check_and_the_loop() {
 REPO_ADRS="$PLUGIN_ROOT/../../docs/adr"
 
 test_a_merge_gate_ci_ticket_is_governed_by_adr_0007() {
+  # whole-tree rule: docs/adr/subjects.json gives ADR 0007 the merge gate's CI calls
   local out=
   out=$(printf '%s\n' "The merge gate reads the CI run's conclusion twice; read it once." \
     | "$AC" govern --adr-dir "$REPO_ADRS")
@@ -163,6 +164,7 @@ test_govern_without_a_subjects_file_names_only_cited_adrs() {
 # Every ADR in this repo says what it governs, so a ticket touching it gets it
 # named whether or not the ticket cites it.
 test_every_adr_in_the_repo_has_a_subject() {
+  # whole-tree rule: every ADR in docs/adr has an entry in docs/adr/subjects.json
   local missing=
   missing=$("$AC" list --adr-dir "$REPO_ADRS" \
     | jq -r --slurpfile s "$REPO_ADRS/subjects.json" '.[] | select(($s[0][.number].terms // []) | length == 0) | .file')

@@ -23,6 +23,7 @@ guard state-compat
 guard doc-layout
 guard ci-workflow
 guard capability-terms
+guard adr-check
 guard implement-plan
 guard ci-sketch
 guard ci-starter-pins

@@ -1,12 +1,14 @@
 # The ADRs that govern a ticket, for the worker's and the verifier's briefs
-# (#613). Sourced by wave.sh and verify.sh; needs SCRIPT_DIR.
+# (#613). Sourced by wave.sh and verify.sh; needs SCRIPT_DIR. Portable to bash 3.2.
 #
 # governing_adrs <main> <ticket> <repo> <ticket_path> <title> <expected> <expected_files_json>
 #   prints one brief line per ADR in <main>/docs/adr that governs the ticket,
 #   as "  - <adr file>: <title> (<why>)", and nothing when none does. The
 #   ADRs are read from disk at the call, so one written after the ticket was
 #   published counts. The ticket's text is its body and comments (or its
-#   ticket file), title and expected output; when the tracker can't be read,
+#   ticket file), title and expected output; a comment the pipeline posted
+#   (it carries an "<!-- artisan-agent:" marker) is left out, so the run's own
+#   notes never match an ADR; when the tracker can't be read,
 #   the title and expected output alone are matched. Never fails.
 
 governing_adrs() {
@@ -19,7 +21,7 @@ governing_adrs() {
     text=$(cat "$path" 2>/dev/null) || text=""
   else
     text=$(gh issue view "$t" -R "$repo" --json body,comments 2>/dev/null \
-      | jq -r '.body // "", (.comments // [])[].body // ""' 2>/dev/null) || text=""
+      | jq -r '.body // "", ((.comments // [])[].body // "" | select(test("<!-- artisan-agent:") | not))' 2>/dev/null) || text=""
   fi
   while IFS= read -r f; do
     [ -n "$f" ] && args+=(--files "$f")
