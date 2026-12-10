@@ -189,3 +189,22 @@ test_with_a_board_a_finding_for_triage_goes_on_it_with_its_source_tickets_area()
   assert_eq '{"Area":"UI"}' "$(on_board 13 owner/repo)" "the source ticket's Area"
   assert_eq '{"Area":"Test & Tooling"}' "$(on_board 14 owner/repo)" "the Area the worker named"
 }
+
+# #592: a finding from a source that is not a ticket (the orchestrator, here
+# orchestrator-w1) is filed once for triage and recorded, with no comment on
+# the source, so no later orchestrator files it again.
+test_a_finding_from_the_orchestrator_is_filed_once_without_a_source_comment() {
+  setup
+  finding orchestrator-w1 '{"title":"Merge gate is slow","why":"Serial CI.","blocks":[]}'
+  assert_eq triage "$("$SCRIPTS/findings.sh" pending "$RUN_DIR" | jq -r .action)"
+  local rc=0
+  "$SCRIPTS/findings.sh" mark "$RUN_DIR" orchestrator-w1 1 "" triage || rc=$?
+  assert_eq 0 "$rc"
+  assert_contains "$(cat "$FAKE_GH_DIR/issue-13.json")" needs-triage
+  assert_eq "Finding from orchestrator-w1: Merge gate is slow" "$(jq -r .title "$FAKE_GH_DIR/issue-13.json")"
+  [ ! -e "$FAKE_GH_DIR/issue-14.json" ] || fail "filed more than one ticket"
+  [ ! -e "$FAKE_GH_DIR/comments-orchestrator-w1.md" ] || fail "commented on a source that is not a ticket"
+  assert_eq triage "$(state_get '.relays[0].action')"
+  assert_contains "$(state_get '.relays[0].issue')" "/issues/13"
+  assert_eq "" "$("$SCRIPTS/findings.sh" pending "$RUN_DIR")"
+}
