@@ -292,6 +292,19 @@ test_a_new_needs_triage_ticket_is_in_the_decision_sweep_once() {
   case "$(sweep --chat decision)" in *"Incoming for triage"*) fail "announced #50 twice" ;; esac
 }
 
+test_a_finding_from_the_orchestrator_names_the_orchestrator_as_its_filer() {
+  setup_chats
+  triage_ticket 52 "Finding from orchestrator-w1: the merge gate timed out" "Found by orchestrator-w1. It blocks no ticket, so it was not relayed.
+
+Needs triage before it can join any run."
+  triage_ticket 53 "Finding from #9: a stale lock" "Found by the worker on #9 while building."
+  local out=""
+  out=$(sweep --chat decision)
+  assert_contains "$out" "- #52 Finding from orchestrator-w1: the merge gate timed out (filed by orchestrator-w1 (a finding))"
+  assert_contains "$out" "- #53 Finding from #9: a stale lock (filed by the worker of #9 (a finding))"
+  case "$out" in *"timed out (filed by a person)"*) fail "the orchestrator's finding shows as filed by a person" ;; esac
+}
+
 test_open_decisions_and_worker_questions_come_before_other_incoming_tickets() {
   setup_chats
   triage_ticket 50 "Add a thing" "body"
