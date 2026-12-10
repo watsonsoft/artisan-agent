@@ -72,7 +72,7 @@ JQ_DEFS="$GATE_FOLD_JQ"'
   def ids: [.gates // [] | to_entries[] | (if .value.kind == "end" then "end" else "\(.value.kind)-\(.key + 1)" end)];
   def tref($d): "#\(.)" + (($d.tickets[.].title // null) | if . then " (\(.))" else "" end);
   def gate_ts($d): . as $g | ($g.tickets // (if $g.after then [$g.after] else null end)
-    // [$d.scope[] | tostring | select($d.tickets[.].slice? == $g.slice)]) | map(tostring);
+    // [$d.scope // [] | .[] | tostring | select($d.tickets[.].slice? == $g.slice)]) | map(tostring);
   # The fold rule (lib/gate-lib.sh) at the plan step: a risk gate whose ticket
   # no ticket in scope depends on (blocked_by; a Human check is no dependent).
   def folds($d): . as $d | ids as $ids
