@@ -107,7 +107,8 @@
 #       checkout that is not clean, every check runs, as without --reuse.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
 #   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
-#       the ledger entries offered for reuse here, as a JSON array: those for
+#       the ledger entries offered for reuse here, as a JSON array, oldest
+#       first (by seq, then written_at for entries without one): those for
 #       tree T and command C, a hermetic one from any environment, a
 #       non-hermetic one only from this one (OS plus C's recorded needs; the
 #       host a suite ran on is not compared, and an entry from a host whose OS
@@ -359,9 +360,10 @@ next_seq() {
   done | jq -s 'max // 0 | . + 1'
 }
 
-# LEDGER_ORDER: how ledger entries sort, oldest first. An older entry without
-# seq sorts by written_at alone (#747).
-LEDGER_ORDER='[.written_at, (.seq // 0)]'
+# LEDGER_ORDER: how ledger entries sort, oldest first: by seq, so a writer's
+# clock can't reorder them. An entry from an older ledger has no seq: it sorts
+# before every entry that has one, and among its kind by written_at (#747).
+LEDGER_ORDER='[(.seq // 0), .written_at]'
 
 # ledger_write json command rc result seconds logfile [environment]: writes
 # the entry and prints its path.

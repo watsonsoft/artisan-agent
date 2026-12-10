@@ -388,6 +388,20 @@ test_c_lookup_puts_a_green_entry_written_after_a_red_one_in_the_same_second_last
   assert_eq '[false,true]' "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'test ! -e ../flaky && echo ok' | jq -c 'map(.passed)')" "the green entry is the newest"
 }
 
+# A later entry (higher seq) dated earlier, as when a writer's clock is
+# behind, still sorts last: seq orders entries that carry it (#747).
+test_c_lookup_orders_entries_with_seq_by_seq_over_written_at() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local f= tree=
+  f=$(grep -l '"echo unit ok"' led/*.json)
+  jq '.written_at = "2026-01-01T00:00:09Z" | .passed = false | .seq = 1' "$f" >led/a.json
+  jq '.written_at = "2026-01-01T00:00:01Z" | .passed = true | .environment.os = "macos" | .seq = 2' "$f" >led/b.json
+  rm "$f"
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  assert_eq '[false,true]' "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok' | jq -c 'map(.passed)')"
+}
+
 # An older ledger's entries carry whole-second written_at and no seq: they
 # still read, newest written_at last (#747).
 test_c_lookup_reads_an_older_ledger_without_seq_newest_last() {

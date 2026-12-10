@@ -271,7 +271,7 @@ cmd_run() {
 # ledger_lookup commit: which recorded checks already have a green ledger
 # entry offered for reuse for commit's tree. Sets REUSED (a JSON array of the
 # newest entry for each: checks.sh ledger lists them oldest first, by
-# written_at and then seq, #747) and MISSING (a JSON array of the commands without).
+# seq and then written_at, #747) and MISSING (a JSON array of the commands without).
 # A check whose newest entry is red counts as missing, so it runs again: a
 # flaky failure can be rerun on the same tree (#723). RED keeps those red
 # entries, for a check the host then leaves out (keep_red_left_out).
