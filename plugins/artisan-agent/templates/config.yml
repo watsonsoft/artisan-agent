@@ -58,6 +58,15 @@ attempts_per_ticket: 2
 # unchanged in one burst after 80 minutes of waiting.
 small_run_tickets: 3
 
+# Risk gates (#705): false (the default) reviews a risk gate with tickets
+# waiting on it after the fact. Those tickets are dispatched on its cards,
+# and the cards come to the end gate listing them; a changed card opens a
+# rework ticket. true makes a risk gate hold its dependents until the
+# Artisan answers it, as every risk gate did before #705. Source: run
+# p565-1207, a 2026-12 artisan-agent run in which the Artisan kept 16 of 17
+# risk gates unchanged and one held the run for 11.3 hours.
+blocking_risk_gates: false
+
 # The orchestrator's turn budget (#175): wave.sh launch gives each wave's
 # orchestrator --max-turns base + per_ticket x T + per_ci_gate x G, where T is
 # the tickets the wave can take (the scope's tickets not yet merged or blocked,

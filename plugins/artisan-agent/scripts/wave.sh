@@ -1322,10 +1322,10 @@ cmd_dispatch() {
   # comes as its lines, as `get` would print them, with an "x" after them so
   # no trailing newline of theirs is cut.
   local plugin_version= n_answers= answers= n_notes= notes= n_changes= changes= n_steering= steering=
-  local n_failures= attempts_allowed= last_failure=
+  local n_failures= attempts_allowed= last_failure= n_provisional= provisional=
   fields repo title path expected estimate minutes model turns deadline plugin_version \
     n_answers answers n_notes notes n_changes changes n_steering steering \
-    n_failures attempts_allowed last_failure -- '
+    n_failures attempts_allowed last_failure n_provisional provisional -- '
     def lines(f): ([f | . + "\n"] | add // "") + "x";
     .plan.tickets[$t] as $p | .tickets[$t] as $k
     | [.repo, ($p.title // "untitled"), ($p.ticket_path // ""),
@@ -1342,7 +1342,11 @@ cmd_dispatch() {
            + (if .why then " (\(.why))" else "" end)),
        (($k.steering // []) | length), lines($k.steering[]? | "  - \(.note) (attempt \(.attempt))"),
        ($k.failures | length), ((.plan.attempts_per_ticket // 2) + ($k.extra_attempts // 0)),
-       ($k.failures | last | "\(.reason)")]' --arg t "$t"
+       ($k.failures | last | "\(.reason)"),
+       # The risk gates reviewed after the fact that this ticket is built on (#705).
+       ([(.review_gates // [])[] | select(.after_the_fact and .status == "folded" and ((.built_on // []) | index($t)))] as $on
+        | ([$on[].cards[]?] | length), lines($on[] | .id as $g | .cards[]?
+            | "  - #\(.ticket), risk gate \($g): \(.question // "-") → \(.choice // "-")"))]' --arg t "$t"
   estimate=$(clamp_estimate "$estimate")
   if [ -n "$path" ]; then ref="$path (ticket $t)"; else ref="#$t on $repo"; fi
 
@@ -1381,6 +1385,12 @@ EOF
     printf -- '- Machine: you are on %s; the suite host is %s, reached over ssh by worker-suite.sh.\n' "$me" "$suite_host" >>"$prompt"
   fi
   [ -z "$brief" ] || printf -- '- Brief: %s\n' "$brief" >>"$prompt"
+  # A risk gate reviewed after the fact (#705) didn't hold this ticket: it
+  # builds on the gate's cards as they stand, which the end gate reviews.
+  if [ "$n_provisional" -gt 0 ]; then
+    printf -- '- You build on choices the Artisan has not reviewed yet: a risk gate on a ticket you depend on goes to the end gate. Build on each as it stands; if the Artisan changes one there, a rework ticket follows:\n' >>"$prompt"
+    printf '%s' "${provisional%x}" >>"$prompt"
+  fi
   # The Artisan's answers to the questions an earlier worker filed (questions.sh).
   if [ "$n_answers" -gt 0 ]; then
     printf -- '- The Artisan has answered what blocked an earlier attempt; treat each answer as decided, and continue from the branch:\n' >>"$prompt"
