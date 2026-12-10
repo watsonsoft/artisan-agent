@@ -127,6 +127,7 @@ test_parallel_waves_and_dispatch_describe_the_batched_merge_gate() {
 test_orchestrator_step_4_states_the_merge_queue_order() {
   # #734: wave.sh merge_queue takes the named tickets first, then the other
   # verified tickets waiting in ticket order, merged as one batch and gated once.
+  # whole-tree rule: orchestrator.md states the merge queue's batch order
   local text=
   text=$(cat "$SKILL_DIR/references/orchestrator.md")
   assert_not_contains "$text" "one merge at a time"
