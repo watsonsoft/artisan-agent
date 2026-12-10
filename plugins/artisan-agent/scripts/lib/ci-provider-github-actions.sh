@@ -43,7 +43,7 @@ op_start() {
     || { echo "could not list the dispatched runs of $CI_WF on $ref, so nothing was dispatched" >&2; return 1; }
   if ! err=$(gh workflow run "$CI_WF" -R "$CI_REPO" --ref "$ref" ${f[@]+"${f[@]}"} 2>&1 >/dev/null); then
     printf '%s\n' "$err" >&2
-    if printf '%s' "$err" | grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests'; then return 75; fi
+    if grep -Eiq 'rate limit|secondary rate|HTTP 429|too many requests' <<<"$err"; then return 75; fi
     return 1
   fi
   end=$(($(date +%s) + ${ARTISAN_CI_START_FIND_SECONDS:-90}))
@@ -295,7 +295,7 @@ op_step_summary() {
   view=$(gh run view "$1" -R "$CI_REPO" --json jobs 2>/dev/null | ga_run) || { echo '{}'; return 0; }
   inf=$(op_infra_failure <<<"$view") || { echo '{}'; return 0; }
   log=$(op_log "$1" 2>/dev/null) || log=""
-  if printf '%s' "$log" | grep -Eiq "$GA_FLAKY_ERR"; then
+  if grep -Eiq "$GA_FLAKY_ERR" <<<"$log"; then
     jq -c '.flaky = true | {failed_steps, flaky}' <<<"$inf"
   else
     jq -c '{failed_steps, flaky}' <<<"$inf"
@@ -320,7 +320,7 @@ op_detect() {
     [ ! -f "$f" ] || { echo github-actions; return 0; }
   done
   url=$(git -C "$dir" remote get-url origin 2>/dev/null) || return 1
-  printf '%s\n' "$url" | grep -Eiq '^([a-z+]+://([^/@]*@)?|[^/@]+@)?(ssh\.)?github\.com[:/]' || return 1
+  grep -Eiq '^([a-z+]+://([^/@]*@)?|[^/@]+@)?(ssh\.)?github\.com[:/]' <<<"$url" || return 1
   echo github-actions
 }
 
@@ -411,7 +411,7 @@ YAML
         run: |
           title="Scheduled check red: $2"
           open=\$(gh api --paginate "repos/\$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq '.[].title')
-          if printf '%s\\n' "\$open" | grep -qxF "\$title"; then exit 0; fi
+          if grep -qxF "\$title" <<<"\$open"; then exit 0; fi
           printf 'The scheduled check went red: %s\\n' "\$RUN_URL" >"\$RUNNER_TEMP/ticket.md"
           url=\$(gh api "repos/\$GITHUB_REPOSITORY/issues" -f "title=\$title" -F "body=@\$RUNNER_TEMP/ticket.md" -f 'labels[]=needs-triage' --jq .html_url)
 YAML
@@ -474,7 +474,7 @@ both="$wf
 $cfg"
 config="$repo/.artisan-agent/config.yml"
 
-has() { printf '%s\n' "$1" | grep -Eq -- "$2"; }
+has() { grep -Eq -- "$2" <<<"$1"; }
 
 have_wf=1
 [ -n "$wf" ] || have_wf=0
@@ -561,7 +561,7 @@ else
   checks=$(awk '/^## Checks/ {on=1; next} /^## / {on=0} on && /^- `/ {sub(/^- `/, ""); sub(/`.*/, ""); print}' "$repo/CODING_STANDARDS.md" 2>/dev/null)
   if [ -n "$checks" ]; then
     while IFS= read -r c; do
-      [ -n "$c" ] && printf '%s\n' "$wf" | grep -qF -- "$c" && gate=1
+      [ -n "$c" ] && grep -qF -- "$c" <<<"$wf" && gate=1
     done <<EOF2
 $checks
 EOF2

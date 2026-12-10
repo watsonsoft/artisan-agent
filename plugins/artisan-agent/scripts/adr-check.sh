@@ -133,7 +133,7 @@ case "$cmd" in
   refs)
     known=$(adrs_json | jq -r '.[].number')
     { grep -oiE 'ADR[ -]?[0-9]{1,4}|docs/adr/[0-9]{4}' || true; } | grep -oE '[0-9]+$' | while read -r n; do pad "$n"; echo; done | sort -u \
-      | while read -r n; do printf '%s\n' "$known" | grep -qx "$n" && echo "$n"; done || true
+      | while read -r n; do grep -qx "$n" <<<"$known" && echo "$n"; done || true
     ;;
   affected)
     need_check; [ -n "$adr_n" ] || usage
@@ -149,7 +149,7 @@ case "$cmd" in
     while IFS="$(printf '\t')" read -r n f t; do
       [ -n "$n" ] || continue
       why=""
-      if printf '%s\n' "$cited" | grep -qx "$n"; then
+      if grep -qx "$n" <<<"$cited"; then
         why="the ticket cites it"
       elif [ -n "$subjects" ]; then
         # A term: one string, or a list whose every string must appear.
@@ -157,7 +157,7 @@ case "$cmd" in
           [ -n "$term" ] || continue
           all=1
           while IFS= read -r word; do
-            printf '%s\n' "$text" | grep -qiwF -- "$word" || { all=0; break; }
+            grep -qiwF -- "$word" <<<"$text" || { all=0; break; }
           done < <(jq -r 'if type == "array" then .[] else . end' <<<"$term")
           if [ "$all" = 1 ]; then
             why="its subject: $(jq -r 'if type == "array" then join(" + ") else . end' <<<"$term")"

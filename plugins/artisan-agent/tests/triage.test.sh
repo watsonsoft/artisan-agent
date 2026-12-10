@@ -93,7 +93,7 @@ test_backlog_review_prompt_resolves_plugin_without_plugin_root() {
   local prompt=; prompt=$(sed -n '/^````text/,/^````$/p' "$md")
   assert_contains "$prompt" 'claude plugin list --json'
   if printf '%s\n' "$prompt" | grep -v 'ROOT=' | grep -q 'CLAUDE_PLUGIN_ROOT'; then fail "prompt uses \${CLAUDE_PLUGIN_ROOT} outside the resolver"; fi
-  if printf '%s\n' "$prompt" | grep -q 'find /'; then fail "prompt mentions find /"; fi
+  if grep -q 'find /' <<<"$prompt"; then fail "prompt mentions find /"; fi
   # Run the resolver with the variable unset and a stub claude.
   line=$(printf '%s\n' "$prompt" | grep '^ *ROOT=' | sed 's/^ *//')
   mkdir -p "$TEST_TMPDIR/bin" "$TEST_TMPDIR/installed"

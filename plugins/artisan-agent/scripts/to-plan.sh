@@ -113,7 +113,7 @@ parse() {
   done
 }
 need_repo() {
-  printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || die "--repo must be owner/name, got \"$REPO\""
+  grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<<"$REPO" || die "--repo must be owner/name, got \"$REPO\""
 }
 need_graph() { [ -n "$GRAPH" ] && [ -f "$GRAPH" ] || die "--graph FILE is required (and must exist)"; }
 # The project's own phrases (config human_check_phrases) for to-plan.py.
@@ -148,7 +148,7 @@ case "$cmd" in
     numbers=$(printf '%s\n' "${POS[@]}" | sed 's/^#//')
     out='{"tickets":{}}'
     if [ -n "$SPEC" ]; then
-      printf '%s' "$SPEC" | grep -Eq '^[0-9]+$' || die "--spec must be an issue number, got \"$SPEC\""
+      grep -Eq '^[0-9]+$' <<<"$SPEC" || die "--spec must be an issue number, got \"$SPEC\""
       spec_steps=$(gh issue view "$SPEC" -R "$REPO" --json body -q '.body // ""' | py spec-steps) || die "cannot read the spec #$SPEC"
       # null: no Experience section, nothing to cover (#332).
       if [ "$spec_steps" != null ]; then out=$(printf '%s\n%s\n' "$out" "$spec_steps" | jq -c -n 'input as $acc | input as $s | $acc | .experience_steps = $s'); fi
@@ -156,7 +156,7 @@ case "$cmd" in
     if [ "${#RULINGS[@]}" -gt 0 ]; then
       rl='[]'
       for r in "${RULINGS[@]}"; do
-        printf '%s' "$r" | grep -Eq '^[0-9]+$' || die "--rulings must be an issue number, got \"$r\""
+        grep -Eq '^[0-9]+$' <<<"$r" || die "--rulings must be an issue number, got \"$r\""
         one=$(gh issue view "$r" -R "$REPO" --json body -q '.body // ""' | py spec-rulings) || die "cannot read the rulings of #$r"
         rl=$(printf '%s\n%s\n' "$rl" "$one" | jq -c -n 'input + input')
       done
@@ -223,7 +223,7 @@ case "$cmd" in
     [ -z "$PLANS" ] || [ -n "$GRAPH" ] || die "--plans needs --graph"
     [ "${#POS[@]}" -eq 2 ] || usage
     agent=${POS[0]#\#}
-    printf '%s' "$agent" | grep -Eq '^[0-9]+$' || die "the agent ticket must be a number, got \"${POS[0]}\""
+    grep -Eq '^[0-9]+$' <<<"$agent" || die "the agent ticket must be a number, got \"${POS[0]}\""
     [ -z "$PLANS" ] || [ -f "$PLANS" ] || die "no such plans file: $PLANS"
     issue=$(gh issue view "$agent" -R "$REPO" --json number,title) || die "cannot read #$agent"
     # The agent ticket's criteria where they live: its body or its triage comment.
@@ -248,7 +248,7 @@ case "$cmd" in
       url=$("$SCRIPT_DIR/tracker.sh" new-issue --kind human-check --from "$agent" -- -R "$REPO" --title "$title" --body-file - <<<"$(jq -r .hc_body <<<"$plan")" --label ready-for-human) \
         || die "could not create the Human check for #$agent (does the ready-for-human label exist on $REPO?)"
       hc=${url##*/}
-      printf '%s' "$hc" | grep -Eq '^[0-9]+$' || die "could not read the new issue number from: $url"
+      grep -Eq '^[0-9]+$' <<<"$hc" || die "could not read the new issue number from: $url"
     elif [ "$(jq -r '.hc_body != null' <<<"$plan")" = true ]; then
       gh issue edit "$hc" -R "$REPO" --body-file - <<<"$(jq -r .hc_body <<<"$plan")" >/dev/null \
         || die "could not add the criterion to Human check #$hc"
@@ -305,7 +305,7 @@ case "$cmd" in
         url=$("$SCRIPT_DIR/tracker.sh" new-issue --kind plan --from "$(jq -r --argjson i "$i" '.plans[$i].tickets[0] // empty' "$file")" -- -R "$REPO" --title "$title" --body-file - <<<"$body" --label plan) \
           || die "could not create the plan issue (does the \`plan\` label exist on $REPO?)"
         num=${url##*/}
-        printf '%s' "$num" | grep -Eq '^[0-9]+$' || die "could not read the new issue number from: $url"
+        grep -Eq '^[0-9]+$' <<<"$num" || die "could not read the new issue number from: $url"
         save --argjson i "$i" --argjson n "$num" '.plans[$i].issue = $n'
       fi
       i=$((i + 1))

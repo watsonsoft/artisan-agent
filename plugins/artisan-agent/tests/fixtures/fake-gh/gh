@@ -129,7 +129,7 @@ set_field() { # n jq-filter [args]
 
 # A repo must look like owner/name, as on GitHub.
 bad_repo() { echo "gh: expected the \"[HOST/]OWNER/REPO\" format, got \"$1\"" >&2; exit 1; }
-check_repo() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || bad_repo "$1"; }
+check_repo() { grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<<"$1" || bad_repo "$1"; }
 
 # GitHub refuses an issue or comment body over 65,536 characters.
 check_body() { # body
@@ -238,7 +238,7 @@ case "${1:-} ${2:-}" in
       cid=$(printf '%s' "$req" | jq -r '.variables.id // ""')
       n=${cid#IC_}; k=${n#*_}; n=${n%%_*}
       c="$FAKE_GH_DIR/comments-$n.md"
-      if ! printf '%s' "$cid" | grep -Eq '^IC_[0-9]+_[0-9]+$' || [ ! -f "$c" ] \
+      if ! grep -Eq '^IC_[0-9]+_[0-9]+$' <<<"$cid" || [ ! -f "$c" ] \
         || [ "$(jq -Rs --argjson k "$k" 'split("\n---\n") | length >= $k' "$c")" != true ]; then
         echo "gh: Could not resolve to a node with the global id of '$cid'" >&2; exit 1
       fi

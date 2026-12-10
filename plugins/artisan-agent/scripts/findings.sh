@@ -233,7 +233,7 @@ cmd_add() {
   [ $# -ge 3 ] || state_usage "$0"
   local from=$1 title=$2 why=$3 f=
   shift 3
-  printf '%s' "$from" | grep -Eq '^[A-Za-z0-9_-]+$' || state_die 2 "bad ticket id: $from"
+  grep -Eq '^[A-Za-z0-9_-]+$' <<<"$from" || state_die 2 "bad ticket id: $from"
   f=$RUN_DIR/results/findings/$from.jsonl
   mkdir -p "$RUN_DIR/results/findings"
   if [ ! -f "$f" ] || [ -z "$(jq -c --arg t "$title" 'select(.source? == $s and .title? == $t)' --arg s "$SOURCE" "$f" 2>/dev/null)" ]; then

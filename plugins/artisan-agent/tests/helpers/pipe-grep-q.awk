@@ -1,0 +1,10 @@
+# Prints file:line: text for each line that pipes echo or printf straight into
+# grep -q (any flag bundle holding q: -q, -Eq, -qiwF, ...). grep -q exits on
+# its first match, so a writer still writing then takes SIGPIPE, and under
+# pipefail the pipeline fails though grep matched (#737, #742). Read the input
+# with a here-string instead: grep -q PATTERN <<<"$text".
+# Comment lines are skipped, so a comment may name the pattern.
+/^[[:space:]]*#/ { next }
+/(^|[^[:alnum:]_])(echo|printf)[[:space:]][^|]*\|[[:space:]]*grep([[:space:]]+-[[:alpha:]]+)*[[:space:]]+-[[:alpha:]]*q/ {
+  print FILENAME ":" FNR ": " $0
+}
