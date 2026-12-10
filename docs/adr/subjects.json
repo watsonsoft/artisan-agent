@@ -1,0 +1,31 @@
+{
+  "_about": "What each ADR governs, for `adr-check.sh govern` (#613): a ticket whose text matches one of an ADR's terms (a string, or a list whose every string must appear; whole words, any case), or whose expected files match one of its paths (globs from the repo root), gets that ADR named in its worker and verifier briefs. Add an entry with every new ADR.",
+  "0001": {
+    "terms": ["mattpocock-skills", "upstream skill", "upstream skills", "skillOverrides", "fork upstream"],
+    "paths": []
+  },
+  "0002": {
+    "terms": ["open decision", "open decisions", "Decision chat", "criterion 8", "questions.sh"],
+    "paths": ["plugins/artisan-agent/scripts/questions.sh", "plugins/artisan-agent/references/open-decisions.md"]
+  },
+  "0003": {
+    "terms": ["voice standards", "voice standard", "VOICE_STANDARDS.md"],
+    "paths": ["*VOICE_STANDARDS.md"]
+  },
+  "0004": {
+    "terms": ["design stage", "design package", "Figma", "/artisan-agent:design", "prototype branch"],
+    "paths": ["plugins/artisan-agent/skills/design/*"]
+  },
+  "0005": {
+    "terms": ["run lock", "run-lock.sh", "state snapshot", "plan-done.sh", ["open run", "GitHub"]],
+    "paths": ["plugins/artisan-agent/scripts/run-lock.sh", "plugins/artisan-agent/scripts/plan-done.sh"]
+  },
+  "0006": {
+    "terms": ["results ledger", "ledger", "spot check", "recorded checks", "checks.sh"],
+    "paths": ["plugins/artisan-agent/scripts/checks.sh", "plugins/artisan-agent/scripts/lib/checks.py"]
+  },
+  "0007": {
+    "terms": [["merge gate", "CI"], "CI provider", "ci-provider.sh", "worker-ci.sh", "merge-gate.sh", "gate workflow", "/artisan-agent:ci", "GitHub Actions"],
+    "paths": ["plugins/artisan-agent/scripts/ci-provider.sh", "plugins/artisan-agent/scripts/lib/ci-provider-*", "plugins/artisan-agent/scripts/worker-ci.sh", "plugins/artisan-agent/scripts/merge-gate.sh", "plugins/artisan-agent/skills/ci/*"]
+  }
+}

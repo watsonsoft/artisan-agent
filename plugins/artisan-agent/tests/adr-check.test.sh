@@ -112,3 +112,59 @@ test_both_plan_approval_paths_and_the_reference_carry_the_check_and_the_loop() {
   assert_contains "$r" "before dispatch"
   assert_contains "$r" "Small change"
 }
+
+# #613: the ADRs that govern a ticket, from the ADRs on disk at dispatch (so
+# one written after the ticket counts): the ones its text cites, and the ones
+# whose subject (docs/adr/subjects.json) its text or expected files touch.
+REPO_ADRS="$PLUGIN_ROOT/../../docs/adr"
+
+test_a_merge_gate_ci_ticket_is_governed_by_adr_0007() {
+  local out=
+  out=$(printf '%s\n' "The merge gate reads the CI run's conclusion twice; read it once." \
+    | "$AC" govern --adr-dir "$REPO_ADRS")
+  assert_eq "0007" "$(printf '%s' "$out" | jq -r '[.[].number] | join(",")')"
+  assert_eq "0007-ci-goes-through-a-provider-seam.md" "$(printf '%s' "$out" | jq -r '.[0].file')"
+  assert_contains "$(printf '%s' "$out" | jq -r '.[0].why')" "merge gate"
+}
+
+test_govern_names_cited_adrs_and_ones_whose_paths_an_expected_file_matches() {
+  seed_adrs
+  printf '{"0002": {"terms": ["bash 3.2"], "paths": ["scripts/*.sh"]}}\n' >"$ADRS/subjects.json"
+  local out=
+  out=$(printf 'Follow ADR-1.\n' | "$AC" govern --adr-dir "$ADRS" --files docs/x.md --files scripts/run.sh)
+  assert_eq "0001:the ticket cites it 0002:its subject: scripts/run.sh" \
+    "$(printf '%s' "$out" | jq -r 'map("\(.number):\(.why)") | join(" ")')"
+}
+
+test_govern_names_an_adr_written_after_the_ticket() {
+  seed_adrs
+  printf '{"0002": {"terms": ["bash 3.2"], "paths": []}}\n' >"$ADRS/subjects.json"
+  local text="Keep the new script BASH 3.2 safe."
+  assert_eq "0002" "$(printf '%s' "$text" | "$AC" govern --adr-dir "$ADRS" | jq -r '[.[].number] | join(",")')"
+  # A later ADR, written once the ticket was published, governs it too.
+  printf '# Every script runs under set -u\n\nbody\n' >"$ADRS/0003-set-u.md"
+  jq '. + {"0003": {"terms": ["new script"], "paths": []}}' "$ADRS/subjects.json" >"$ADRS/s.tmp" && mv "$ADRS/s.tmp" "$ADRS/subjects.json"
+  assert_eq "0002,0003" "$(printf '%s' "$text" | "$AC" govern --adr-dir "$ADRS" | jq -r '[.[].number] | join(",")')"
+}
+
+test_govern_needs_every_word_of_a_listed_term_and_whole_words() {
+  seed_adrs
+  printf '{"0001": {"terms": [["merge gate", "CI"]], "paths": []}}\n' >"$ADRS/subjects.json"
+  assert_eq "[]" "$(printf 'The merge gate holds a lock.\n' | "$AC" govern --adr-dir "$ADRS")"
+  assert_eq "[]" "$(printf 'The merge gate is a decision.\n' | "$AC" govern --adr-dir "$ADRS")"
+  assert_eq "0001" "$(printf 'The merge gate polls ci.\n' | "$AC" govern --adr-dir "$ADRS" | jq -r '.[0].number')"
+}
+
+test_govern_without_a_subjects_file_names_only_cited_adrs() {
+  seed_adrs
+  assert_eq "0002" "$(printf 'See docs/adr/0002-bash-three.md\n' | "$AC" govern --adr-dir "$ADRS" | jq -r '[.[].number] | join(",")')"
+}
+
+# Every ADR in this repo says what it governs, so a ticket touching it gets it
+# named whether or not the ticket cites it.
+test_every_adr_in_the_repo_has_a_subject() {
+  local missing=
+  missing=$("$AC" list --adr-dir "$REPO_ADRS" \
+    | jq -r --slurpfile s "$REPO_ADRS/subjects.json" '.[] | select(($s[0][.number].terms // []) | length == 0) | .file')
+  assert_eq "" "$missing" "ADRs with no terms in docs/adr/subjects.json"
+}
