@@ -108,3 +108,18 @@ test_the_preconditions_report_leftovers_and_delete_on_origin_only_on_a_yes() {
   assert_contains "$pre" '`--remote` only when the Artisan said yes to the deletions on origin'
   assert_contains "$pre" 'then carry on'
 }
+
+test_parallel_waves_and_dispatch_describe_the_batched_merge_gate() {
+  # #719: since #703 the merge gate is a queue that batches verified tickets.
+  # whole-tree rule: the merge references describe the batched merge gate
+  local f= text=
+  for f in parallel-waves.md dispatch.md; do
+    text=$(cat "$SKILL_DIR/references/$f")
+    assert_not_contains "$text" "one ticket at a time" "$f"
+    assert_not_contains "$text" "Never start a merge while another is unfinished" "$f"
+    assert_contains "$text" "merge batch" "$f"
+    assert_contains "$text" "the merge gate is a queue (#703)" "$f"
+    assert_contains "$text" "a red gate is split until the red ticket is found" "$f"
+    assert_contains "$text" "A merge batch of one is a merge exactly as before" "$f"
+  done
+}
