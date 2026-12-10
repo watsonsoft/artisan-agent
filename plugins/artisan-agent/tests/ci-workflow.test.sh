@@ -15,14 +15,14 @@ test_macos_job_is_a_matrix_over_three_shards() {
   local job=
   [ -f "$WORKFLOW" ] || fail "no workflow at $WORKFLOW"
   job=$(macos_job)
-  printf '%s\n' "$job" | grep -q 'shard: \[1, 2, 3\]' || fail "macOS job has no shard: [1, 2, 3] matrix"
-  printf '%s\n' "$job" | grep -q 'fail-fast: false' || fail "macOS matrix must set fail-fast: false"
+  grep -q 'shard: \[1, 2, 3\]' <<<"$job" || fail "macOS job has no shard: [1, 2, 3] matrix"
+  grep -q 'fail-fast: false' <<<"$job" || fail "macOS matrix must set fail-fast: false"
 }
 
 test_each_macos_shard_runs_its_own_slice_under_apple_bash() {
   local job=
   job=$(macos_job)
-  printf '%s\n' "$job" | grep -q '/bin/bash plugins/artisan-agent/tests/run.sh .*--shard \${{ matrix.shard }}/3' \
+  grep -q '/bin/bash plugins/artisan-agent/tests/run.sh .*--shard \${{ matrix.shard }}/3' <<<"$job" \
     || fail "macOS job must run run.sh --shard \${{ matrix.shard }}/3 under /bin/bash"
 }
 
@@ -34,19 +34,19 @@ test_each_macos_shard_has_its_own_job_name() {
 test_linux_job_is_a_matrix_over_three_shards() {
   local job=
   job=$(linux_job)
-  printf '%s\n' "$job" | grep -q 'shard: \[1, 2, 3\]' || fail "Linux job has no shard: [1, 2, 3] matrix"
-  printf '%s\n' "$job" | grep -q 'fail-fast: false' || fail "Linux matrix must set fail-fast: false"
-  printf '%s\n' "$job" | grep -q 'name: Script tests (Linux, \${{ matrix.shard }}/3)' || fail "Linux job name must include the shard"
+  grep -q 'shard: \[1, 2, 3\]' <<<"$job" || fail "Linux job has no shard: [1, 2, 3] matrix"
+  grep -q 'fail-fast: false' <<<"$job" || fail "Linux matrix must set fail-fast: false"
+  grep -q 'name: Script tests (Linux, \${{ matrix.shard }}/3)' <<<"$job" || fail "Linux job name must include the shard"
 }
 
 test_each_linux_shard_runs_its_own_slice_and_the_slices_are_the_whole_suite() {
   local job= n=
   job=$(linux_job)
-  printf '%s\n' "$job" | grep -q 'tests/run.sh .*--shard \${{ matrix.shard }}/3' \
+  grep -q 'tests/run.sh .*--shard \${{ matrix.shard }}/3' <<<"$job" \
     || fail "Linux job must run run.sh --shard \${{ matrix.shard }}/3"
   # Every shard divides by the same n as the matrix is wide, so together they
   # cover each test once (run.sh's own shard tests prove the split).
-  n=$(printf '%s\n' "$job" | grep -o 'shard: \[[0-9, ]*\]' | tr -cd ',' | wc -c | tr -d ' ')
+  n=$(grep -o 'shard: \[[0-9, ]*\]' <<<"$job" | tr -cd ',' | wc -c | tr -d ' ')
   assert_eq 2 "$n" "commas in the shard list (3 shards)"
 }
 
@@ -66,8 +66,8 @@ test_merge_gate_judges_the_run_by_its_overall_conclusion_only() {
   # Its failure | timed_out branch, up to its ;;, records the run and is red.
   branch=$(awk '/^ *failure \| timed_out\)/ {on=1} on {print} on && /;;/ {exit}' "$mg")
   [ -n "$branch" ] || fail "no failure | timed_out branch in the verdict"
-  printf '%s\n' "$branch" | grep -qF 'record "$view" ""' || fail "a failed run must be recorded"
-  printf '%s\n' "$branch" | grep -qF 'return 7' || fail "a failed run must be red (exit 7)"
+  grep -qF 'record "$view" ""' <<<"$branch" || fail "a failed run must be recorded"
+  grep -qF 'return 7' <<<"$branch" || fail "a failed run must be red (exit 7)"
   return 0
 }
 
@@ -96,9 +96,9 @@ test_the_linux_job_writes_its_step_summary_from_outside_the_tester_user() {
   job=$(linux_job)
   # The tester user can't write the runner's summary file: run.sh writes a
   # file it can, and a later step (even after a red run) appends it.
-  printf '%s\n' "$job" | grep -q 'GITHUB_STEP_SUMMARY=/tmp/' || fail "the Linux job must point run.sh's GITHUB_STEP_SUMMARY at a file the tester can write"
-  printf '%s\n' "$job" | grep -q 'if: always()' || fail "the summary step must run after a red run too"
-  printf '%s\n' "$job" | grep -q '>> *"\$GITHUB_STEP_SUMMARY"' || fail "the summary step must append to the real step summary"
+  grep -q 'GITHUB_STEP_SUMMARY=/tmp/' <<<"$job" || fail "the Linux job must point run.sh's GITHUB_STEP_SUMMARY at a file the tester can write"
+  grep -q 'if: always()' <<<"$job" || fail "the summary step must run after a red run too"
+  grep -q '>> *"\$GITHUB_STEP_SUMMARY"' <<<"$job" || fail "the summary step must append to the real step summary"
 }
 
 # --- a Linux-only dispatch: the merge gate and a worker's run (#197, #704) ---
@@ -112,10 +112,10 @@ test_dispatch_has_a_boolean_macos_input_defaulting_to_false() {
   local input=""
   input=$(dispatch_block | awk '/^      macos:/ {on=1; next} on && /^      [^ ]/ {on=0} on {print}')
   [ -n "$input" ] || fail "workflow_dispatch has no macos input"
-  printf '%s\n' "$input" | grep -q 'type: boolean' || fail "the macos input must be a boolean"
+  grep -q 'type: boolean' <<<"$input" || fail "the macos input must be a boolean"
   # The merge gate dispatches with no inputs (#704): the default decides what
   # every merge waits for, and macOS runners are the scarce ones.
-  printf '%s\n' "$input" | grep -q 'default: false' || fail "the macos input must default to false"
+  grep -q 'default: false' <<<"$input" || fail "the macos input must default to false"
 }
 
 test_macos_job_runs_unless_a_dispatch_turns_it_off() {

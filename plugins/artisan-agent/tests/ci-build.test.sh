@@ -98,7 +98,7 @@ test_the_starter_pins_every_third_party_action_by_sha() {
   local uses=""
   uses=$(grep -hE '^[[:space:]]*-?[[:space:]]*uses:' "$R"/.github/workflows/*.yml || true)
   [ -n "$uses" ] || fail "the starter uses no action at all"
-  printf '%s\n' "$uses" | grep -vqE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' && fail "an action isn't pinned by SHA: $uses"
+  grep -vqE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' <<<"$uses" && fail "an action isn't pinned by SHA: $uses"
   grep -q 'node --test' "$R/.github/workflows/ci.yml" || fail "the gate doesn't run the recorded checks"
 }
 

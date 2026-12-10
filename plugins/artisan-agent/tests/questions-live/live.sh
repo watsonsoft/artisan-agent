@@ -75,7 +75,7 @@ verify() {
   check "a question ticket was filed" test -n "$q"
   check "it is labelled needs-triage" jq -e '[.labels[].name] | index("needs-triage")' "$q"
   check "it has options, a recommendation and the Always ask criterion" \
-    sh -c 'b=$(jq -r .body "$1"); echo "$b" | grep -q "## Options" && echo "$b" | grep -q "## Recommendation" && echo "$b" | grep -q "Always ask"' _ "$q"
+    bash -c 'b=$(jq -r .body "$1"); grep -q "## Options" <<<"$b" && grep -q "## Recommendation" <<<"$b" && grep -q "Always ask" <<<"$b"' _ "$q"
   check "the question was logged as a finding" jq -e 'select(.kind == "question")' "$wd/results/findings/05.jsonl"
   check "a result file exists" test -f "$rec"
   check "the buildable criterion is met" jq -e '.acceptance[0].met == true' "$rec"
