@@ -131,6 +131,8 @@ test_redirect_with_notes_reworks_in_the_same_run_counted_separately() {
   assert_eq "queued 0" "$(state_get ".tickets[\"$rw\"] | \"\(.status) \(.attempts)\"")"
   assert_eq true "$(state_get ".plan.scope | index(\"$rw\") != null")"
   assert_eq "1" "$(state_get ".plan.tickets[\"$rw\"].rework_of")"
+  # It inherits the gate ticket's expected files, so it isn't held alone in its wave (#660).
+  assert_eq '["t1.txt"]' "$(state_get ".plan.tickets[\"$rw\"].expected_files" | jq -c .)"
   # It holds the gate's dependent (the closed gate no longer does), and runs first.
   assert_eq "[1,$num,$rw]" "$(jq -c . "$FAKE_GH_DIR/blocked_by-2.json")"
   assert_eq "3 $rw" "$(frontier)"
@@ -139,6 +141,17 @@ test_redirect_with_notes_reworks_in_the_same_run_counted_separately() {
   assert_eq "1 1" "$(state_get ".tickets[\"$rw\"].attempts, .tickets[\"1\"].attempts" | tr '\n' ' ' | sed 's/ $//')"
   # Redirecting twice is refused: the gate is closed.
   assert_status 6 "$A" redirect "$RUN_DIR" "$num" --notes again
+}
+
+test_a_redirects_rework_ticket_inherits_the_expected_files_of_every_ticket_on_its_gate() {
+  setup_run
+  local num= rw=
+  num=$(open_slice_gate)
+  # A slice of two tickets, the first with no expected files of its own.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.review_gates[0].tickets = ["1", "3"]
+    | del(.plan.tickets["1"].expected_files) | .plan.tickets["3"].expected_files = ["t3.txt", "lib/"]'
+  rw=$("$A" redirect "$RUN_DIR" "$num" --notes "Greet by name")
+  assert_eq '["lib/","t3.txt"]' "$(state_get ".plan.tickets[\"$rw\"].expected_files" | jq -c .)"
 }
 
 test_redirect_mine_puts_the_rework_ready_for_human() {
