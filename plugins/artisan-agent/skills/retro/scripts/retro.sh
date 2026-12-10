@@ -107,8 +107,11 @@ misses_since_last() { # main out
 cmd_facts() {
   local rd=; rd=$(run_dir "$1"); mkdir -p "$rd/retro"
   misses_since_last "$(main_of "$rd")" "$rd/retro/misses.jsonl"
+  # The run's time by stage and first-attempt pass share, as wave.sh status
+  # reads them (#710); none when the view can't be read.
+  "$PLUGIN_ROOT/scripts/stages.sh" json "$rd" >"$rd/retro/stages.json" 2>/dev/null || rm -f "$rd/retro/stages.json"
   py facts "$rd/state.json" "$PLUGIN_ROOT/references/jobs.md" "$rd/retro/actions.jsonl" "$rd/retro/misses.jsonl" \
-    "$HOME_DIR/satisfaction.jsonl" "$rd/retro/denied.json" >"$rd/retro/facts.json.tmp"
+    "$HOME_DIR/satisfaction.jsonl" "$rd/retro/denied.json" "$rd/retro/stages.json" >"$rd/retro/facts.json.tmp"
   mv "$rd/retro/facts.json.tmp" "$rd/retro/facts.json"
   cat "$rd/retro/facts.json"
 }
