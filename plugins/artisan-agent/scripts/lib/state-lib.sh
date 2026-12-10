@@ -754,7 +754,7 @@ STATE_JQ_DEFS='
 #     probes reviews, human and stranded (true, false, or absent to be asked
 #     for: {probe: "<name>"} names the first one the chain reaches, so a
 #     probe with side effects runs only where the chain needs it). why is
-#     running, halted, orchestrator-exit, ci, usage, reviews, base,
+#     running, halted, orchestrator-exit, ci, usage, reviews, base, restart,
 #     decisions, tracker, frontier, urgent, returned, done, human, stranded
 #     or blocked
 #   run_counts: the scope's agent tickets by where they are: merged, in
@@ -815,6 +815,9 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
       elif .base_park != null and $front == 0 then {next: "parked", why: "base"}
       elif $waiting > 0 then {next: "decide", why: "decisions"}
       elif ($rec | not) then {next: "blocked", why: "tracker"}
+      # An unclean orchestrator exit restarted without a decision (#707),
+      # after any park, waiting decision or unreadable tracker.
+      elif .restart_pending != null and (run_all_done | not) then {next: "launch", why: "restart"}
       elif $front > 0 then {next: "launch", why: "frontier"}
       # An urgent ticket to dispatch, or waiting for the extra slot (#205).
       elif (urgent_queued | length) > 0 then {next: "launch", why: "urgent"}

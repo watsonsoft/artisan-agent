@@ -380,8 +380,14 @@ halt_if_wave_failed() {
 # The orchestrator never fails silently (#171). Once it has ended, its exit is
 # judged once: a clean end to its wave leaves every ticket the wave dispatched
 # with a final status (merged, blocked with a decision, parked, or requeued
-# with a reason); anything else queues an `orchestrator-exit` decision for the
-# Artisan (resume, retry the tickets, or halt) and logs the event.
+# with a reason); anything else is unclean. An unclean exit is restarted
+# without a decision (#707): it marks restart_pending, which makes the next
+# step launch, and logs an `orchestrator-restart` event, up to the config's
+# orchestrator_restarts per wave (default 2). A park on CI, usage, the base or
+# a review holds the restart until it lifts. Not for "unmerged" (a clean exit
+# whose tickets all have a verdict). Past the cap, and for "unmerged", it
+# queues an `orchestrator-exit` decision for the Artisan (resume, retry the
+# tickets, or halt) and logs the event.
 
 # exit_cause: classify-worker.sh's line for an ended orchestrator -> the cause
 # of an unclean exit, or nothing when the session itself ended cleanly.
@@ -406,10 +412,11 @@ exit_cause() { # classification
 # launch, #184); the "not judged yet" test is made again inside the locked
 # write, so whichever comes second changes nothing: one decision, one event.
 check_orchestrator_exit() { # id attempt wave classification
-  local code="" cause=""
+  local code="" cause="" cap=""
   orchestrator_unjudged "$1" "$2" || return 0
   code=$(jq -r '.exit_code // "none"' "${EXIT_RECORD:-$RUN_DIR/results/$1.$2.exit.json}" 2>/dev/null || echo none)
   cause=$(exit_cause "$4")
+  cap=$(orchestrator_config | jq '.orchestrator_restarts') || exit 1
   apply '
     (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | if $i == null or .orchestrators[$i].exit != null or .orchestrators[$i].handoff != null then . else
@@ -426,19 +433,31 @@ check_orchestrator_exit() { # id attempt wave classification
        elif ($u | length) > 0 then "unmerged"
        else "" end) as $c
     | (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
+    | ([.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length) as $restarts
     | if $c == "" then .orchestrators[$i].exit = {clean: true, at: $now}
       else
-        ((.decisions | length) + 1) as $d
-        | ($u | map(.ticket)) as $ts
+        ($u | map(.ticket)) as $ts
         | ("\($id) attempt \($a) ended \($cls) (exit code \($code))"
            + (if ($u | length) > 0 then "; " + ($u | map("#\(.ticket) \(.why)") | join(", ")) else "" end)) as $detail
+        | if $c != "unmerged" and $restarts < $cap then
+          # Restarted without a decision (#707): launch carries the same wave on
+          # once nothing parks the run (run_next says launch only then).
+          .orchestrators[$i].exit = {clean: false, cause: $c, restart: ($restarts + 1), at: $now}
+          | .restart_pending = {wave: $w, cause: $c, tickets: $ts, restart: ($restarts + 1), cap: $cap, at: $now}
+          | event({event: "orchestrator-restart", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts,
+                   detail: $detail, restart: ($restarts + 1), cap: $cap}; $now)
+        else
+        ((.decisions | length) + 1) as $d
+        | (if $restarts > 0 then " after \($restarts) automatic restart\(if $restarts == 1 then "" else "s" end)" else "" end) as $after
         | .orchestrators[$i].exit = {clean: false, cause: $c, decision: $d, at: $now}
         | .decisions += [{id: $d, kind: "orchestrator-exit", cause: $c, wave: $w, tickets: $ts,
-            detail: $detail, orchestrator: $id, attempt: $a, options: ["resume", "retry", "halt"],
-            question: "The orchestrator for wave \($w) exited without finishing its wave (\($c)): \($detail). Recommended: resume (the next orchestrator reconciles and carries the wave on, keeping the work already done); retry \(if ($ts | length) > 0 then ($ts | map("#" + .) | join(", ")) else "its tickets" end) with fresh workers only if that work looks wrong, as it throws it away; halt only if the cause looks shared and would fail the next orchestrator too. Resume, retry or halt?",
+            detail: $detail, orchestrator: $id, attempt: $a, restarts: $restarts, options: ["resume", "retry", "halt"],
+            question: "The orchestrator for wave \($w) exited without finishing its wave (\($c))\($after): \($detail). Recommended: resume (the next orchestrator reconciles and carries the wave on, keeping the work already done); retry \(if ($ts | length) > 0 then ($ts | map("#" + .) | join(", ")) else "its tickets" end) with fresh workers only if that work looks wrong, as it throws it away; halt only if the cause looks shared and would fail the next orchestrator too. Resume, retry or halt?",
             status: "waiting", at: $now}]
-        | event({event: "orchestrator-exit", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts, detail: $detail}; $now)
-      end end' --arg id "$1" --argjson a "$2" --argjson w "$3" --arg cls "$4" --arg code "$code" --arg cause "$cause"
+        | event({event: "orchestrator-exit", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts, detail: $detail, restarts: $restarts}; $now)
+        end
+      end end' --arg id "$1" --argjson a "$2" --argjson w "$3" --arg cls "$4" --arg code "$code" --arg cause "$cause" \
+    --argjson cap "$cap"
 }
 
 # orchestrator_unjudged id attempt: the orchestrator is recorded, its exit not
@@ -480,6 +499,13 @@ exit_decision_waiting() {
 exit_decision_lines() {
   get '.decisions[] | select(.kind == "orchestrator-exit" and .status == "waiting")
        | "orchestrator-exit: \(.cause) in wave \(.wave)\(if (.tickets | length) > 0 then " (" + (.tickets | map("#" + .) | join(", ")) + ")" else "" end): \(.detail); decision \(.id) waits (resume, retry or halt)"'
+}
+
+# "orchestrator-restart: <cause> in wave <w> (<tickets>): restart <n> of
+# <cap>; ...", while an automatic restart waits for launch (#707).
+restart_line() {
+  get '.restart_pending // empty
+       | "orchestrator-restart: \(.cause) in wave \(.wave)\(if (.tickets | length) > 0 then " (" + (.tickets | map("#" + .) | join(", ")) + ")" else "" end): restart \(.restart) of \(.cap); launch carries the wave on, no decision needed"'
 }
 
 # "end-gate-setup: PR <n>: `<command>` exited <status>: <stderr tail>; decision
@@ -879,6 +905,7 @@ EOF
   apply '
     (if $handoff == 1 then ((.orchestrators // []) | last | .chat_pid) // null else $me end) as $chat
     | .orchestrators = ((.orchestrators // []) + [{id: $id, wave: $w, attempt: $a, name: $name, launched_at: $now, chat_pid: $chat}])
+    | (if $handoff == 1 then . else .restart_pending = null end)
     | (if $handoff == 1 or $sid == "" then . else .chat_session = $sid end)
     | event({event: "orchestrator", id: $id, wave: $w, attempt: $a}; $now)' \
     --arg id "$id" --argjson w "$wave" --argjson a "$attempt" --arg name "$name" \
@@ -1082,6 +1109,7 @@ $reviews"
       ;;
   esac
   echo "next: $next"
+  [ "$next" != launch ] || restart_line
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
   [ "$next" = parked ] || [ "$(get '.base_park != null')" != true ] \
@@ -2890,6 +2918,8 @@ cmd_report() {
       blocked_reason: ($k.blocked_reason // null), resolve: ($k.resolve // null)}],
     decisions_waiting: [.decisions[] | select(.status == "waiting")],
     halted: (.halted // null),
+    restarts: (((.orchestrators // []) | last | .wave) as $w
+               | [.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length),
     findings: (.findings | length),
     ci_wait: ci_wait,
     costs: .costs,

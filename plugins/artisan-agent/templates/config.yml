@@ -92,6 +92,18 @@ orchestrator_turns:
 # $3.25 (a $6.50 cap).
 orchestrator_usd_per_turn: 0.025
 
+# Automatic restarts of a wave's orchestrator (#707). An orchestrator that
+# exits non-zero, or exits cleanly with a ticket left without a verdict, is
+# relaunched for the same wave with no decision, up to this many times per
+# wave; the exit after that opens the orchestrator-exit decision (resume,
+# retry or halt). While the run is parked on usage, CI, the base or a review,
+# the restart waits for the park to lift. The count is per wave for the
+# whole run: once the Artisan answers "resume" past the cap, the next exit in
+# that wave asks again. 0 switches restarts off.
+# Source: run p565-1207, where the Artisan answered "resume" to all three
+# orchestrator exits and one waited 5.4 hours for that answer.
+orchestrator_restarts: 2
+
 # Deferred gates come back for review after this many days.
 deferral_review_days: 30
 
