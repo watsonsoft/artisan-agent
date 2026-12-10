@@ -11,6 +11,7 @@ Things that must always come back to the Artisan. Only the Artisan changes this 
 ## Guardrails
 
 - `pr-boundaries`: one PR per slice (set at setup).
+- A change to a script's behaviour updates every reference doc that describes that behaviour in the same commit; grep `references/` and the skills for the old wording first.
 
 ## Checks
 
