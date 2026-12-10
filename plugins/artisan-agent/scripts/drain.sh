@@ -270,8 +270,9 @@ cmd_check() {
 # projection crossing the budget; only Human checks are queued; or each
 # queued ticket is held. A queued ticket is held when it is the Artisan's
 # hands-on ticket (set up, the plan's pick, or labelled ready-for-human as
-# the reconciler last read it: tickets.<t>.ready_for_human, #736), when a gate the reconciler found it waiting on
-# (tickets.<t>.gate_waits) is still pending, when a blocker the state names
+# the reconciler last read it: tickets.<t>.ready_for_human, #736), when a
+# gate the reconciler found it waiting on (tickets.<t>.gate_waits) is still
+# pending, when a blocker the state names
 # (plan.tickets.<t>.blocked_by or tickets.<t>.blocked_by) is blocked (failed
 # its attempts, or blocked by a decision) or merged under a pending gate or a
 # waiting legacy risk gate, or when such a blocker is itself queued and held.
