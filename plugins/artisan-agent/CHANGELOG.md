@@ -2,6 +2,16 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.18.0 (2026-12-10)
+
+Faster runs: one merge gate for every ticket waiting, risk gates reviewed at the end gate, and orchestrators that restart themselves.
+
+- **Merge gate as a queue:** when the gate is free, `wave.sh merge` takes every verified ticket waiting as one batch and runs one gate on it. A red batch is split and retested, and only the ticket that caused the failure is charged an attempt. A ticket that conflicts with the batch is left out and merges alone at the next gate. Each gate records the tickets it covered (#703). A merge the gate undid can no longer come back into the integration branch through a sibling that had merged it (#573).
+- **Risk gates after the fact:** a risk gate no longer holds its dependents. They are dispatched on the provisional choice, and the gate's cards go to the end gate with the tickets built on them. A card changed there opens a rework ticket naming those tickets. `blocking_risk_gates: true` in the project config restores blocking, and the retro counts gates reviewed after the fact (#705).
+- **Orchestrator restarts:** an orchestrator that exits non-zero, or leaves a ticket without a verdict, is relaunched for the same wave without asking, up to `orchestrator_restarts` per wave (default 2). Each restart is recorded and counted in the wave report, and a parked run is never restarted (#707). `drain.sh handoff` launches no orchestrator when every queued ticket is held by a gate or an overrun gate (#581).
+- **Wider waves:** only a ticket in flight holds back tickets whose expected files overlap it. A merged, blocked, failed or gated ticket holds nothing (#708). `lever.sh add --approve` requires `--expected-files`, a redirect's rework ticket inherits its gate ticket's expected files, and `wave.sh status` shows why each held ticket is held (#660).
+- **End gate:** "end gate only" (`gates: []`) keeps the end gate, a raised overrun gate no longer stops `end-gate.sh approve`, and `end-gate.sh boundary --set` changes the PR boundary between approval and the first PR cut (#614).
+
 ## 0.17.0 (2026-12-09)
 
 CI reached through a provider seam, a skill that plans and builds a project's CI, checks that run once per tree, and machine settings that no longer assume the author's PC.
