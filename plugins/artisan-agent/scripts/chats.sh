@@ -555,6 +555,7 @@ sweep_triage() {
          urgent: ($t | test("^(Open decision in|Question from) #")),
          who: (if ($b | test("^> \\*Filed by ")) then ($b | split("\n")[0] | sub("^> \\*Filed by "; "") | sub(":.*$"; ""))
                elif ($t | test("^Finding from #")) then ("the worker of #" + ($t | sub("^Finding from #"; "") | sub(":.*$"; "")) + " (a finding)")
+               elif ($t | test("^Finding from [^#\\s:][^:]*:")) then (($t | sub("^Finding from "; "") | sub(":.*$"; "")) + " (a finding)")
                elif ($t | test("^Retro")) then "a retro"
                else "a person" end),
          run: (($b | capture("\\(run (?<r>[^)]+)\\)") | .r) // "")}]
