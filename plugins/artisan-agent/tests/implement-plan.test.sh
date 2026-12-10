@@ -66,8 +66,18 @@ test_the_orchestrators_exit_wakes_the_chat_which_notifies_at_once() {
   assert_contains "$skill" "so the orchestrator's exit wakes you"
   assert_contains "$skill" "the \`wave.sh wait\` task ends"
   assert_contains "$skill" "**The orchestrator never fails silently.**"
-  assert_contains "$skill" "send its \`notify:\` line as a push notification"
-  assert_contains "$skill" "an orchestrator's exit is notified idle or not"
+  assert_contains "$skill" "send its \`notify:\` line for the exit as a push notification"
+  assert_contains "$skill" "a run's decision is notified idle or not"
+}
+
+# #701: a run parked on the Artisan pushes what it needs at every next: decide.
+test_every_next_decide_sweeps_and_pushes_each_decisions_notify_line() {
+  local skill=
+  skill=$(cat "$SKILL_DIR/SKILL.md")
+  assert_contains "$skill" "At every \`next: decide\`, idle or not, first run \`\${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh sweep\` and send each \`notify:\` line it prints as a push notification (#701)"
+  assert_contains "$skill" "none for a decision an earlier sweep already notified"
+  assert_contains "$skill" "A usage park queues a \`usage\` decision: sweep and push its \`notify:\` line as at \`decide\`."
+  assert_contains "$skill" "\`Waiting on you:\` line naming the most pressing decision and its answer"
 }
 
 # #336: a design tweak during a run reuses existing paths, told apart by the journey test.

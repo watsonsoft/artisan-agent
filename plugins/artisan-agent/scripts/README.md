@@ -550,7 +550,7 @@ The edit itself is not scripted: the Artisan approves a drafted diff, it lands b
 | `chats.sh label-run --repo R <run-dir>` | Run chat | labels every ticket in scope `in-run`, with one comment naming the run | 0, 1 |
 | `chats.sh approve-envelope --repo R <plan>` | either | records on a plan that its run envelope was approved, so queued behind the lock it starts without asking again | 0, 1 |
 | `chats.sh gates --repo R [--role R]` | either | open `review-gate` issues from the tracker, batched by job and role (`gate.sh list` calls it) | 0 |
-| `chats.sh sweep --repo R [--chat run\|decision] [--idle]` | either | gates, gates closed by hand, guardrail and plugin-version changes, the plan to start when the lock is free, waiting decisions; `ACTION` lines and, idle, a `notify:` line | 0, 1 |
+| `chats.sh sweep --repo R [--chat run\|decision] [--idle]` | either | gates, gates closed by hand, guardrail and plugin-version changes, the plan to start when the lock is free, waiting decisions; `ACTION` lines, idle a `notify:` line for gates, plans and triage, and idle or not one `notify:` line per run decision no earlier sweep notified (#701) | 0, 1 |
 | `chats.sh due [--chat run\|decision]` | either | exit 0 when the last sweep was at least `sweep_minutes` ago | 0 due, 1 not yet |
 | `gate.sh carried <run-dir>` | Run chat | the cards left undecided on gates closed by hand, for the end gate | 0 |
 
