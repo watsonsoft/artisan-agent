@@ -5,21 +5,7 @@
 # text with a here-string instead: grep -q PATTERN <<<"$text".
 
 LINT="$TESTS_DIR/helpers/pipe-grep-q.awk"
-
-# Every shell file under dir: *.sh, plus extensionless files with a shell
-# shebang. The case reads the file's name, not its path: a dot in a folder
-# name (a worktree such as p717-1210-742.1) would hide every extensionless file.
-shell_files() {
-  local f= first=
-  while IFS= read -r f; do
-    case "${f##*/}" in
-      *.sh) printf '%s\n' "$f" ;;
-      *.*) ;;
-      *) IFS= read -r first < "$f" 2>/dev/null || true
-         case "$first" in '#!'*bash*|'#!'*/sh|'#!'*/sh' '*|'#!'*'env sh'*) printf '%s\n' "$f" ;; esac ;;
-    esac
-  done < <(find "$1" -type f ! -path '*/.git/*')
-}
+. "$TESTS_DIR/helpers/shell-files.sh"
 
 # hits dir: the lint's hits over every shell file under dir.
 hits() {

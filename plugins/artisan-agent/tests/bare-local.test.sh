@@ -5,20 +5,7 @@
 # Bash 3.2-safe: awk and find only.
 
 LINT="$TESTS_DIR/helpers/bare-local.awk"
-
-# Every shell file under dir: *.sh, plus extensionless files with a shell shebang.
-# The case reads the file's name, not its path: a dot in a folder name (a
-# worktree such as p717-1210-761.1) would hide every extensionless file (#761).
-shell_files() {
-  local f=
-  find "$1" -type f ! -path '*/.git/*' | while IFS= read -r f; do
-    case "${f##*/}" in
-      *.sh) printf '%s\n' "$f" ;;
-      *.*) ;;
-      *) head -n 1 "$f" 2>/dev/null | grep -qE '^#!.*(bash|/sh|env sh)' && printf '%s\n' "$f" ;;
-    esac
-  done
-}
+. "$TESTS_DIR/helpers/shell-files.sh"
 
 test_every_local_in_the_plugin_has_a_value() {
   local files= hits=
@@ -27,15 +14,6 @@ test_every_local_in_the_plugin_has_a_value() {
   hits=$(printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 awk -f "$LINT")
   [ -z "$hits" ] || fail "bare local (declare it with a value, e.g. local x=):
 $hits"
-}
-
-test_shell_files_finds_extensionless_scripts_under_a_dotted_folder() {
-  local d="$TEST_TMPDIR/p717-1210-761.1" out=
-  mkdir -p "$d/bin"
-  printf '#!/usr/bin/env bash\nf() { local x; }\n' > "$d/bin/tool"
-  printf 'not a script\n' > "$d/notes.txt"
-  out=$(shell_files "$d")
-  assert_eq "$d/bin/tool" "$out"
 }
 
 test_the_lint_flags_bare_locals_with_file_line_and_name() {
