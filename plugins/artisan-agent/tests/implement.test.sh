@@ -155,8 +155,17 @@ test_the_skill_runs_worker_suite_as_a_background_task_and_waits_for_it() {
   # (882 s on home-wsl, #746), so the worker runs it in the background.
   local body=
   body=$(tr '\n' ' ' < "$SKILL")
-  assert_contains "$body" 'worker-suite.sh run --timeout-minutes 9` as a background task'
+  assert_contains "$body" 'worker-suite.sh run --timeout-minutes 30` as a background task'
   assert_contains "$body" "completion notice"
+}
+
+test_the_skill_says_the_suite_limit_caps_the_suite_host_too() {
+  # #763: --timeout-minutes caps a suite-host run too, so the skill's limit
+  # sits above the suite's 882 s there and says what a stopped run means.
+  local body=
+  body=$(tr '\n' ' ' < "$SKILL")
+  assert_not_contains "$body" "caps only the CI path"
+  assert_contains "$body" "timed_out: true"
 }
 
 test_the_checker_rejects_a_file_that_is_not_json() {
