@@ -116,6 +116,7 @@ cmd_render() {
        | ($g | gate_ts($d)) as $ts
        | "| \($ids[$k]) | \($g.kind) | "
          + (if $g.kind == "end" then "every ticket in scope is done"
+            elif ($ts | length) == 0 then "no ticket in scope"
             else ($ts | map(tref($d)) | join(", ")) + (if ($ts | length) == 1 then " merges" else " merge" end) end)
          + (if $folds[$ids[$k]] and ($waited | index($ids[$k])) != null then "; reviewed after the fact at the end gate"
             elif $folds[$ids[$k]] then "; folded into \($folds[$ids[$k]])"
