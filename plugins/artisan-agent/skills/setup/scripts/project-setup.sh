@@ -19,6 +19,13 @@
 #   project-setup.sh motivation update [REPO] < TEXT  replace it (the retro, on the Artisan's yes) and commit
 #   project-setup.sh individual HEADING LINE        add LINE under HEADING in the individual
 #                                          CODING_STANDARDS.md and commit there (individual guardrails)
+#   project-setup.sh outside show REPO ANSWERS   the changes outside the repo, as JSON: {repo:
+#                                          {state, slug, transfer_command}, changes: [{id, ...}],
+#                                          secrets: [{name, command}], flags: [{file, job, rule, why}]};
+#                                          reads only
+#   project-setup.sh outside apply REPO ANSWERS  apply each change whose id the answers'
+#                                          outside_approved names, through ci-provider.sh; print the
+#                                          transfer command, never run it; set no secret
 #   project-setup.sh finish WT             push the branch and open (or reuse) the PR; with no new
 #                                          commits, remove the worktree and branch: "unchanged"
 #
@@ -754,8 +761,100 @@ cmd_finish() {
   git -C "$m" branch -q -D "$BRANCH"   # pushed; the PR holds it, and a rerun starts fresh
 }
 
+# --- Changes outside the repo (#558): shown by `outside show`, applied by
+# `outside apply` only where the answers' outside_approved names them, through
+# the CI provider's setup operations (ADR 0007). The transfer is never run and
+# no secret value is ever read or written. ---
+
+provider_op() { "$ROOT/scripts/ci-provider.sh" --provider "$OUT_PROVIDER" "$@"; }
+
+outside_plan() { # repo answers -> the plan JSON
+  local repo=$1 answers=$2 org= vis= approvals= wf= slug= state=ok owner= settings=null ruleset=null checks='[]' transfer=null secrets='[]' flags= cfg=
+  org=$(jq -r '.team_org // ""' "$answers")
+  vis=$(jq -r '.team_defaults.visibility // "private"' "$answers")
+  approvals=$(jq -r '.team_defaults.required_approvals // 0' "$answers")
+  wf=$(jq -r '.ci_gate_workflow // ""' "$answers")
+  cfg=$repo/.artisan-agent/config.yml
+  if [ -z "$wf" ] && [ -f "$cfg" ]; then
+    wf=$("$ROOT/scripts/config.sh" get ci_gate --file "$cfg" | jq -r '.workflow // ""')
+  fi
+  if [ -n "$wf" ]; then
+    checks=$(provider_op gate-jobs "$repo" "$wf" | jq -c '[.[] | select(.blocks) | .name // .id] | sort') ||
+      die "could not read the gate workflow $wf's jobs"
+  fi
+  if slug=$(provider_op repo-id "$repo" origin) && [ -n "$slug" ]; then
+    settings=$(provider_op repo-settings "$slug") || die "could not read $slug's settings"
+    ruleset=$(provider_op branch-ruleset "$slug") || die "could not read $slug's rulesets"
+    owner=$(jq -r .owner <<<"$settings")
+    if [ -n "$org" ] && [ "$owner" != "$org" ]; then
+      state=outside-org
+      transfer=$(provider_op transfer-command "$slug" "$org" | jq -Rc .)
+    fi
+    secrets=$(provider_op secrets "$repo" "$slug")
+  else
+    state=no-remote slug=
+    [ -z "$org" ] || slug=$org/$(basename "$(cd "$repo" && pwd)")
+    secrets=$(provider_op secrets "$repo" "${slug:-OWNER/NAME}")
+  fi
+  flags=$(provider_op runner-flags "$repo" ${slug:+"$slug"}) || die "could not read the workflows' runners"
+  jq -nc --arg state "$state" --arg slug "$slug" --arg vis "$vis" --argjson approvals "$approvals" \
+    --argjson checks "$checks" --argjson settings "$settings" --argjson ruleset "$ruleset" \
+    --argjson transfer "$transfer" --argjson secrets "$secrets" --argjson flags "$flags" '
+    {pull_request: true, required_approvals: $approvals, required_checks: $checks,
+     block_force_push: true, block_deletion: true} as $want_rules
+    | {merge_commits: true, delete_branch_on_merge: true, auto_merge: false} as $want_settings
+    | [$want_settings | to_entries[] | .key as $k | {setting: $k, current: ($settings | if . == null then null else .[$k] end), wanted: .value}
+       | select(.current != .wanted)] as $diff
+    | {repo: {state: $state, slug: (if $slug == "" then null else $slug end), transfer_command: $transfer},
+       changes: (
+         (if $state == "no-remote" and $slug != "" then [{id: "create-repo", repo: $slug, visibility: $vis}] else [] end)
+         + (if $slug == "" or $ruleset == $want_rules then [] else [{id: "ruleset", current: $ruleset, wanted: $want_rules}] end)
+         + (if $slug == "" or ($diff | length) == 0 then [] else [{id: "pr-settings", differences: $diff,
+             wanted: ($diff | map({(.setting): .wanted}) | add)}] end)),
+       secrets: $secrets, flags: $flags}'
+}
+
+cmd_outside() { # show|apply repo answers
+  [ $# -eq 3 ] || usage
+  local mode=$1 repo=$2 answers=$3 plan= approved= id= c= slug= done_create=0
+  [ -d "$repo" ] || die "no such directory: $repo"
+  [ -f "$answers" ] || die "no answers file at $answers"
+  OUT_PROVIDER=$("$ROOT/scripts/ci-provider.sh" detect "$repo" | head -n 1) || OUT_PROVIDER=github-actions
+  OUT_PROVIDER=${OUT_PROVIDER:-github-actions}
+  plan=$(outside_plan "$repo" "$answers")
+  case "$mode" in
+    show) printf '%s\n' "$plan"; return 0 ;;
+    apply) ;;
+    *) usage ;;
+  esac
+  approved=$(jq -c '.outside_approved // []' "$answers")
+  c=$(jq -r '.repo.transfer_command // empty' <<<"$plan")
+  [ -z "$c" ] || echo "printed, not run: $c"
+  slug=$(jq -r '.repo.slug // ""' <<<"$plan")
+  while IFS= read -r c; do
+    id=$(jq -r .id <<<"$c")
+    if ! jq -e --arg id "$id" 'index($id) != null' <<<"$approved" >/dev/null; then
+      echo "not applied: $id (no approval in the answers' outside_approved)"
+      continue
+    fi
+    case "$id" in
+      create-repo)
+        provider_op create-repo "$repo" "$slug" "$(jq -r .visibility <<<"$c")" || die "could not create $slug"
+        done_create=1 ;;
+      ruleset)
+        provider_op apply-ruleset "$slug" "$(jq -c .wanted <<<"$c")" || die "could not apply the ruleset to $slug" ;;
+      pr-settings)
+        provider_op apply-repo-settings "$slug" "$(jq -c .wanted <<<"$c")" || die "could not apply the PR settings to $slug" ;;
+    esac
+    echo "applied: $id"
+  done < <(jq -c '.changes[]' <<<"$plan")
+  # A repo just created has settings to read now: show the rest for approval.
+  [ "$done_create" = 0 ] || echo "created $slug: run outside show again for its ruleset and PR settings"
+}
+
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
+  outside) cmd_outside "$@" ;;
   scan) cmd_scan "$@" ;;
   begin) cmd_begin "$@" ;;
   apply) [ $# -eq 2 ] || usage; cmd_apply "$@" ;;

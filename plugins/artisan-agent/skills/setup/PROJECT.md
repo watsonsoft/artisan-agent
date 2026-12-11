@@ -35,12 +35,19 @@ The motivation never goes in the PR: it is committed to the individual home (`mo
 ## Steps
 
 1. **Machine first.** If `scan` says `individual-home missing`, do the machine-level part (`SKILL.md`) first.
-2. **Scan:** `bash "$ps" scan` (`ps` as in step 7). If it says `upstream missing`, tell the Artisan to type `/mattpocock-skills:setup-matt-pocock-skills` first, and stop. Otherwise note what's present, the tracker, the board (a `board` line: owner/number and the fields set at filing), the candidate `check` lines and whether a motivation is recorded. When the tracker doc plainly describes a board that `scan` printed no `board` line for (or got wrong), read it yourself and put it in the answers as `tracker_board`; show it in the defaults summary (step 6) either way.
+2. **Scan:** `bash "$ps" scan` (`ps` as in step 8). If it says `upstream missing`, tell the Artisan to type `/mattpocock-skills:setup-matt-pocock-skills` first, and stop. Otherwise note what's present, the tracker, the board (a `board` line: owner/number and the fields set at filing), the candidate `check` lines and whether a motivation is recorded. When the tracker doc plainly describes a board that `scan` printed no `board` line for (or got wrong), read it yourself and put it in the answers as `tracker_board`; show it in the defaults summary (step 6) either way.
 3. **Ask the five questions** (below), conversationally, one at a time, each with your recommendation. Nothing else is a question.
 4. **Prove each chosen check fails** before anything trusts it (below).
 5. **Probe the hook:** `bash "$ps" hook-probe`. `fires` means plugin hooks work here and no hook goes in project settings; `silent` sets `hook_fallback`. It runs one headless `claude -p` capped at `--max-turns 1 --max-budget-usd 0.05` with stream-json hook events; the guard redirects, so the run costs a model turn, and `fires` means a `UserPromptExpansion` hook event carried the redirect's `additionalContext`.
 6. **Show one defaults summary**, a single table: every setting from `${CLAUDE_PLUGIN_ROOT}/scripts/config.sh defaults` with its value, plus the items in the table above that need no answer. The Artisan may change any of them, but this is not a sixth question; don't ask item by item. When `scan` printed `adr-subject` lines, show their drafts under it in a second table (ADR, title, drafted terms and paths) for the Artisan to approve, edit or drop; only what they approve goes in the answers as `adr_subjects`.
-7. **Write the answers file** (below), then:
+7. **Approve changes outside the repo.** With the answers file written (below), run `bash "$ps" outside show . answers.json`. It reads, and changes nothing. Show what it prints, one table per part:
+   - `repo`: on a folder with no remote (`no-remote`), the `create-repo` change offers a repo in the team's organization (`team_org` in the answers), private unless `team_defaults.visibility` says `public`. On a repo outside the organization (`outside-org`), show `transfer_command` as it is, for the Artisan to run if they choose. Setup never runs it.
+   - `changes`: the default-branch `ruleset` (PR required, the gate workflow's blocking jobs as required checks, force-push and deletion blocked, `team_defaults.required_approvals` approvals, 0 when unset), current against wanted; and `pr-settings`, only the team PR defaults that differ (merge commits allowed, delete branch on merge, auto-merge off).
+   - `secrets`: each secret the workflows read, with the command that sets it ("Secrets" below).
+   - `flags`: each workflow job that runs fork pull requests on a self-hosted runner, deploys on one, or deploys with no environment or one with no protection rule. Say what each needs; setup changes no workflow.
+
+   The Artisan approves each change by its id. Put the approved ids in the answers as `outside_approved`, then run `bash "$ps" outside apply . answers.json`: it applies exactly those, through `${CLAUDE_PLUGIN_ROOT}/scripts/ci-provider.sh`, and prints `not applied:` for the rest. With none approved, nothing outside the repo changes. After `create-repo`, run `outside show` again for the new repo's ruleset and PR settings.
+8. **Write the answers file** (below), then:
    ```bash
    ps="${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/project-setup.sh"
    wt=$(bash "$ps" begin)          # branch artisan-agent/setup in <repo>-wt/artisan-agent-setup
@@ -52,8 +59,8 @@ The motivation never goes in the PR: it is committed to the individual home (`mo
    bash "${CLAUDE_PLUGIN_ROOT}/scripts/checks.sh" unrunnable --dir "$wt"
    bash "$ps" finish "$wt"         # push and open the PR, or "unchanged" and clean up
    ```
-   `unrecorded-jobs` names each gate-workflow job that can block a merge and runs no recorded check, `unwaived` each unproven check with no waiver line, `unrunnable` each check this machine can't run on a project with no gate workflow, with its three fixes: record a gate workflow, record the check as unproven with a waiver, or declare the capability on a machine (never `ci`). All three only name: put every line they print in the step 8 report (`references/checks.md`). `begin` refuses while an earlier setup PR is still open: merge or close it, then rerun. If the motivation was answered: `printf '%s' "<their words>" | bash "$ps" motivation set`. If question 1 chose the individual level: ``bash "$ps" individual Guardrails '- `pr-boundaries`: one PR per <choice> (set at setup).'``.
-8. **Report** in one table: what was created, what was kept (`kept:` lines, such as a plugin the project disabled on purpose, or a foreign pre-commit hook), which checks were proven and which were not trusted, the secrets still to set ("Secrets" below), the PR link, and where the motivation went. Under the table, give `apply`'s `tune:` line as it is: the one line saying where to tune the voice.
+   `unrecorded-jobs` names each gate-workflow job that can block a merge and runs no recorded check, `unwaived` each unproven check with no waiver line, `unrunnable` each check this machine can't run on a project with no gate workflow, with its three fixes: record a gate workflow, record the check as unproven with a waiver, or declare the capability on a machine (never `ci`). All three only name: put every line they print in the step 9 report (`references/checks.md`). `begin` refuses while an earlier setup PR is still open: merge or close it, then rerun. If the motivation was answered: `printf '%s' "<their words>" | bash "$ps" motivation set`. If question 1 chose the individual level: ``bash "$ps" individual Guardrails '- `pr-boundaries`: one PR per <choice> (set at setup).'``.
+9. **Report** in one table: what was created, what was kept (`kept:` lines, such as a plugin the project disabled on purpose, or a foreign pre-commit hook), which checks were proven and which were not trusted, the outside changes applied and not applied, the flagged jobs, the secrets still to set ("Secrets" below), the PR link, and where the motivation went. Under the table, give `apply`'s `tune:` line as it is: the one line saying where to tune the voice.
 
 ## Secrets
 
@@ -123,11 +130,14 @@ The worktree is removed afterwards whatever happens; the main checkout is never 
   "capture_command": "npx playwright test --grep \"$ARTISAN_CAPTURE_STEP\"",
   "design_pointers": ["docs/ART_BIBLE.md"],
   "adr_subjects": { "0001": { "terms": ["run lock", "run-lock.sh"], "paths": ["scripts/run-lock.sh"] } },
-  "tracker_board": { "owner": "your-login", "number": 1, "fields_at_filing": ["Area"] }
+  "tracker_board": { "owner": "your-login", "number": 1, "fields_at_filing": ["Area"] },
+  "team_org": "acme",
+  "team_defaults": { "visibility": "private", "required_approvals": 0 },
+  "outside_approved": ["ruleset", "pr-settings"]
 }
 ```
 
-Every key is optional. `apply` proves the capture command again by running it once, and each check again with its `break_cmd` (and `prepare`) before recording it, so a check is never recorded on the agent's say-so; an entry without `break_cmd`, or one that isn't `proven`, is reported and left out. `pr_boundary` is written to the PR only when `pr_level` is `product`. `tracker_board` is needed only when `scan`'s `board` line is missing or wrong: without it, `apply` records the board the tracker doc describes, or none. The motivation is never in this file.
+Every key is optional. `apply` proves the capture command again by running it once, and each check again with its `break_cmd` (and `prepare`) before recording it, so a check is never recorded on the agent's say-so; an entry without `break_cmd`, or one that isn't `proven`, is reported and left out. `pr_boundary` is written to the PR only when `pr_level` is `product`. `tracker_board` is needed only when `scan`'s `board` line is missing or wrong: without it, `apply` records the board the tracker doc describes, or none. `team_org`, `team_defaults` and `outside_approved` are read only by `outside`; an id missing from `outside_approved` is never applied. The motivation is never in this file.
 
 ## Rerun
 
@@ -136,5 +146,7 @@ A rerun reads what's there: questions whose answers are already recorded aren't 
 ## Tests
 
 `${CLAUDE_PLUGIN_ROOT}/tests/project-setup.test.sh` runs only against throwaway repos under the test's scratch directory, with a local bare repo as `origin`, a stub `gh` (`GH_BIN`) that records label and PR calls, a stub `claude` (`ARTISAN_CLAUDE_BIN`) and a fake `HOME`/`CLAUDE_CONFIG_DIR`. It covers a fresh repo (one PR, every item, main checkout untouched), an existing repo with its own standards and settings (the diff only adds lines), a rerun after merging (no change, no tracker call), an open setup PR, the upstream-setup precondition, deny rules equal to the replaced-skill list, the eleven labels including a renamed upstream one, the hook fallback (the generated project hook blocks a replaced skill), the hook probe, the motivation (individual home only, asked once, skippable), an individual-level guardrail, recorded checks, `prove-check`'s outcomes, the pre-commit hook, a local-markdown tracker, check discovery, the product voice file and its import (seeded on a fresh repo; on a rerun, added only when missing, an edited file never overwritten), and the drafted ADR subjects (one per ADR with no entry, written only when approved, no step without `docs/adr/`). `${CLAUDE_PLUGIN_ROOT}/tests/voice-default.test.sh` checks the template: the resolution order, the marked versioned block, the empty own-rules section, the unslop credit and the cap.
+
+`${CLAUDE_PLUGIN_ROOT}/tests/outside-changes.test.sh` covers the changes outside the repo with a fake `gh`: nothing applied without an approval in the answers, the transfer printed and never run, the ruleset and PR settings applied through the adapter, secrets listed with no value handled, and the runner flags.
 
 `${CLAUDE_PLUGIN_ROOT}/tests/ci-checklist.test.sh` covers the CI checklist on fixtures under `tests/fixtures/ci-checklist/`: a riley-like repo (every item missing), a claudia-like one (every item present), a repo with no workflow (every item n/a), the partial cases, and that nothing in the repo changes.

@@ -2,7 +2,7 @@
 
 Run, never imported: python3 -I ga-gate-jobs.py <workflow>. Standard library
 only, so it reads by indentation what it needs and nothing else: each key
-under jobs:, its job-level continue-on-error, and every run: script in it.
+under jobs:, its job-level name and continue-on-error, and every run: script in it.
 Exit status: 0 ok, 1 no jobs found.
 """
 
@@ -41,6 +41,9 @@ def jobs(lines):
             continue
         key_indent = depth if key_indent is None else key_indent
         key, value = m.group(4), (m.group(5) or "").strip()
+        if depth == key_indent and key == "name" and value:
+            # the check a branch rule names: the job's name when it has one
+            out[-1]["name"] = value.split(" #")[0].strip().strip("\"'")
         if depth == key_indent and key == "continue-on-error":
             out[-1]["blocks"] = value.split("#")[0].strip() != "true"
         if key != "run":
