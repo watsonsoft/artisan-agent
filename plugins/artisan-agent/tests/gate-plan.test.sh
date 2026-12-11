@@ -27,6 +27,45 @@ test_propose_places_a_slice_gate_per_slice_every_risk_gate_and_the_end_gate() {
   assert_contains "$(cat out.md)" "Exception gates are never placed here"
 }
 
+test_propose_on_a_number_scope_prints_no_error_and_the_same_gates() { # #732
+  draft feature
+  "$GP" propose draft.json >strings.md
+  draft feature
+  jq '.scope = [1, 2, 3]' draft.json >d && mv d draft.json
+  "$GP" propose draft.json >numbers.md 2>err.txt
+  assert_eq "" "$(cat err.txt)"
+  assert_eq "$(cat strings.md)" "$(cat numbers.md)"
+}
+
+test_render_on_a_draft_with_no_scope_and_a_slice_only_gate_prints_its_table() { # #743
+  jq -n '{run_id: "r1", route: "feature", tickets: {}, gates: [{kind: "slice", slice: "export"}]}' >draft.json
+  "$GP" render draft.json >out.md 2>err.txt
+  assert_eq "" "$(cat err.txt)"
+  assert_contains "$(cat out.md)" "| Gate | Kind | Opens after | Why | Can be removed |"
+  assert_contains "$(cat out.md)" "| slice-1 | slice |"
+  assert_contains "$(cat out.md)" "the slice export is reviewable end to end | yes |"
+}
+
+test_a_slice_gate_with_no_ticket_in_scope_says_so_in_opens_after() { # #759
+  jq -n '{run_id: "r1", route: "feature", tickets: {"1": {title: "export seam", slice: "export"}}, gates: [{kind: "slice", slice: "billing"}]}' >draft.json
+  "$GP" render draft.json >out.md
+  assert_contains "$(cat out.md)" "| slice-1 | slice | no ticket in scope | the slice billing is reviewable end to end | yes |"
+  jq -n '{run_id: "r1", route: "feature", scope: [], tickets: {}, gates: [{kind: "slice", slice: "export"}]}' >draft.json
+  "$GP" render draft.json >out.md
+  assert_contains "$(cat out.md)" "| slice-1 | slice | no ticket in scope | the slice export is reviewable end to end | yes |"
+}
+
+test_the_plan_step_proposes_gates_before_it_builds_and_rebuilds_after_a_gate_change() { # #732
+  local skill="$PLUGIN_ROOT/skills/implement-plan/SKILL.md" propose= build=
+  # Byte offsets, not line numbers: both commands sit in one step's paragraph.
+  propose=$(grep -bo 'gate-plan.sh propose <draft.json>' "$skill" | head -1 | cut -d: -f1)
+  build=$(grep -bo 'plan.sh build --draft' "$skill" | head -1 | cut -d: -f1)
+  [ -n "$propose" ] || fail "SKILL.md doesn't name gate-plan.sh propose"
+  [ -n "$build" ] || fail "SKILL.md doesn't name plan.sh build"
+  [ "$propose" -lt "$build" ] || fail "SKILL.md builds the plan (byte $build) before it proposes gates (byte $propose)"
+  assert_contains "$(cat "$skill")" "changes only the draft, so rebuild the plan after it"
+}
+
 test_a_ticket_with_no_slice_is_its_own_slice() {
   draft feature
   jq '.tickets["3"] |= del(.slice)' draft.json >d && mv d draft.json

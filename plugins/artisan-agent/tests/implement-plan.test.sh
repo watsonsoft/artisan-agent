@@ -66,8 +66,18 @@ test_the_orchestrators_exit_wakes_the_chat_which_notifies_at_once() {
   assert_contains "$skill" "so the orchestrator's exit wakes you"
   assert_contains "$skill" "the \`wave.sh wait\` task ends"
   assert_contains "$skill" "**The orchestrator never fails silently.**"
-  assert_contains "$skill" "send its \`notify:\` line as a push notification"
-  assert_contains "$skill" "an orchestrator's exit is notified idle or not"
+  assert_contains "$skill" "send its \`notify:\` line for the exit as a push notification"
+  assert_contains "$skill" "a run's decision is notified idle or not"
+}
+
+# #701: a run parked on the Artisan pushes what it needs at every next: decide.
+test_every_next_decide_sweeps_and_pushes_each_decisions_notify_line() {
+  local skill=
+  skill=$(cat "$SKILL_DIR/SKILL.md")
+  assert_contains "$skill" "At every \`next: decide\`, idle or not, first run \`\${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh sweep\` and send each \`notify:\` line it prints as a push notification (#701)"
+  assert_contains "$skill" "none for a decision an earlier sweep already notified"
+  assert_contains "$skill" "A usage park queues a \`usage\` decision: sweep and push its \`notify:\` line as at \`decide\`."
+  assert_contains "$skill" "\`Waiting on you:\` line naming the most pressing decision and its answer"
 }
 
 # #336: a design tweak during a run reuses existing paths, told apart by the journey test.
@@ -107,4 +117,32 @@ test_the_preconditions_report_leftovers_and_delete_on_origin_only_on_a_yes() {
   assert_contains "$pre" 'Waiting on you:'
   assert_contains "$pre" '`--remote` only when the Artisan said yes to the deletions on origin'
   assert_contains "$pre" 'then carry on'
+}
+
+test_parallel_waves_and_dispatch_describe_the_batched_merge_gate() {
+  # #719: since #703 the merge gate is a queue that batches verified tickets.
+  # whole-tree rule: the merge references describe the batched merge gate
+  local f= text=
+  for f in parallel-waves.md dispatch.md; do
+    text=$(cat "$SKILL_DIR/references/$f")
+    assert_not_contains "$text" "one ticket at a time" "$f"
+    assert_not_contains "$text" "Never start a merge while another is unfinished" "$f"
+    assert_contains "$text" "merge batch" "$f"
+    assert_contains "$text" "the merge gate is a queue (#703)" "$f"
+    assert_contains "$text" "a red gate is split until the red ticket is found" "$f"
+    assert_contains "$text" "A merge batch of one is a merge exactly as before" "$f"
+  done
+}
+
+test_orchestrator_step_4_states_the_merge_queue_order() {
+  # #734: wave.sh merge_queue takes the named tickets first, then the other
+  # verified tickets waiting in ticket order, merged as one batch and gated once.
+  # whole-tree rule: orchestrator.md states the merge queue's batch order
+  local text=
+  text=$(cat "$SKILL_DIR/references/orchestrator.md")
+  assert_not_contains "$text" "one merge at a time"
+  assert_not_contains "$text" "in the order they passed"
+  assert_contains "$text" "the merge gate is a queue (#703)"
+  assert_contains "$text" "in ticket order after the ones named"
+  assert_contains "$text" "gated once"
 }

@@ -182,13 +182,14 @@ test_assert_not_contains_fails_when_the_needle_is_present() {
 }
 
 test_the_negated_grep_detector_flags_a_negated_piped_grep() {
-  # Fixtures are built with $not so this file doesn't trip its own guard.
-  local not='!'
-  printf '%s\n' "  $not printf x | grep -qF -- x || fail y" >"$TEST_TMPDIR/bad.sh"
+  # Fixtures are built with $not and $p so no file trips its own guard, nor
+  # pipe-grep-q.test.sh's.
+  local not='!' p='|'
+  printf '%s\n' "  $not printf x $p grep -qF -- x || fail y" >"$TEST_TMPDIR/bad.sh"
   assert_contains "$(negated_piped_greps "$TEST_TMPDIR/bad.sh")" "bad.sh:1:"
-  printf '%s\n' "  if $not a | b | grep --quiet x; then :; fi" >"$TEST_TMPDIR/bad2.sh"
+  printf '%s\n' "  if $not a $p b $p grep --quiet x; then :; fi" >"$TEST_TMPDIR/bad2.sh"
   assert_contains "$(negated_piped_greps "$TEST_TMPDIR/bad2.sh")" "bad2.sh:1:"
-  printf '%s\n' '  printf "%s" "$out" | grep -q x || fail y' >"$TEST_TMPDIR/ok.sh"
+  printf '%s\n' "  printf \"%s\" \"\$out\" $p grep -q x || fail y" >"$TEST_TMPDIR/ok.sh"
   assert_eq "" "$(negated_piped_greps "$TEST_TMPDIR/ok.sh")" "non-negated pipe"
 }
 
@@ -223,8 +224,8 @@ test_tests_times_prints_each_tests_seconds_after_the_summary_slowest_first() {
   out=$(TESTS_TIMES=1 "$TESTS_DIR/run.sh" "$FIXTURES/slow-first" 2>&1) || true
   assert_contains "$out" "2 passed, 1 failed"
   times=$(printf '%s\n' "$out" | sed -n '/^2 passed, 1 failed$/,$p' | sed 1d)
-  assert_eq "Seconds per test, slowest first:" "$(printf '%s\n' "$times" | sed -n 1p)"
-  printf '%s\n' "$times" | sed -n 2p | grep -Eq '^ *[0-9]+(\.[0-9]+)? +sample: test_a_slow$' \
+  assert_eq "Seconds per test, slowest first:" "$(sed -n 1p <<<"$times")"
+  sed -n 2p <<<"$times" | grep -Eq '^ *[0-9]+(\.[0-9]+)? +sample: test_a_slow$' \
     || fail "the 1s test is not listed first: $times"
   assert_contains "$times" "sample: test_b_fast"
   assert_contains "$times" "sample: test_c_fails_fast"
@@ -234,7 +235,7 @@ test_tests_times_prints_each_tests_seconds_after_the_summary_slowest_first() {
 test_tests_times_lists_the_same_durations_under_parallel_jobs() {
   local out=
   out=$(TESTS_TIMES=1 "$TESTS_DIR/run.sh" -j 3 "$FIXTURES/slow-first" 2>&1) || true
-  printf '%s\n' "$out" | grep -A1 '^Seconds per test' | sed -n 2p | grep -q 'sample: test_a_slow$' \
+  grep -A1 '^Seconds per test' <<<"$out" | sed -n 2p | grep -q 'sample: test_a_slow$' \
     || fail "the 1s test is not listed first under -j 3: $out"
 }
 
@@ -253,8 +254,8 @@ test_tests_times_files_prints_each_files_seconds_slowest_first() {
   local out= times=
   out=$(TESTS_TIMES=files "$TESTS_DIR/run.sh" "$FIXTURES/slow-first" 2>&1) || true
   times=$(printf '%s\n' "$out" | sed -n '/^2 passed, 1 failed$/,$p' | sed 1d)
-  assert_eq "Seconds per test file, slowest first:" "$(printf '%s\n' "$times" | sed -n 1p)"
-  printf '%s\n' "$times" | sed -n 2p | grep -Eq '^ *[0-9]+(\.[0-9]+)? +sample$' \
+  assert_eq "Seconds per test file, slowest first:" "$(sed -n 1p <<<"$times")"
+  sed -n 2p <<<"$times" | grep -Eq '^ *[0-9]+(\.[0-9]+)? +sample$' \
     || fail "the file is not listed once, as its name: $times"
   assert_eq 2 "$(printf '%s\n' "$times" | grep -c .)" "one line per file: $times"
 }
@@ -268,9 +269,9 @@ test_tests_times_files_sums_a_files_tests_and_orders_files_slowest_first() {
   printf 'a: test_a 0.30\na: test_b 0.30\nb: test_c 0.40\n' >"$TEST_TMPDIR/secs"
   local out=
   out=$(TESTS_FAKE_SECS="$TEST_TMPDIR/secs" TESTS_TIMES=files "$TESTS_DIR/run.sh" -j 2 "$TEST_TMPDIR/two" 2>&1)
-  printf '%s\n' "$out" | grep -A2 '^Seconds per test file' | sed -n 2p | grep -Eq '^ *0\.60 a$' \
+  grep -A2 '^Seconds per test file' <<<"$out" | sed -n 2p | grep -Eq '^ *0\.60 a$' \
     || fail "the two-test file is not listed first, as 0.60: $out"
-  printf '%s\n' "$out" | grep -A2 '^Seconds per test file' | sed -n 3p | grep -Eq '^ *0\.40 b$' \
+  grep -A2 '^Seconds per test file' <<<"$out" | sed -n 3p | grep -Eq '^ *0\.40 b$' \
     || fail "the one-test file is not listed second, as 0.40: $out"
 }
 

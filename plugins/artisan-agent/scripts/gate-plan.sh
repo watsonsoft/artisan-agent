@@ -72,7 +72,7 @@ JQ_DEFS="$GATE_FOLD_JQ"'
   def ids: [.gates // [] | to_entries[] | (if .value.kind == "end" then "end" else "\(.value.kind)-\(.key + 1)" end)];
   def tref($d): "#\(.)" + (($d.tickets[.].title // null) | if . then " (\(.))" else "" end);
   def gate_ts($d): . as $g | ($g.tickets // (if $g.after then [$g.after] else null end)
-    // [$d.scope[] | tostring | select($d.tickets[.].slice? == $g.slice)]) | map(tostring);
+    // [$d.scope // [] | .[] | tostring | select($d.tickets[.].slice? == $g.slice)]) | map(tostring);
   # The fold rule (lib/gate-lib.sh) at the plan step: a risk gate whose ticket
   # no ticket in scope depends on (blocked_by; a Human check is no dependent).
   def folds($d): . as $d | ids as $ids
@@ -113,10 +113,10 @@ cmd_render() {
     | ($folds | with_entries(select(.value != null and (.key as $i | $waited | index($i) == null)))) as $plain
     | "| Gate | Kind | Opens after | Why | Can be removed |", "|---|---|---|---|---|",
       (.gates // [] | to_entries[] | .key as $k | .value as $g
-       | ($g.tickets // (if $g.after then [$g.after] else null end)
-          // [$d.scope[] | select($d.tickets[.].slice? == $g.slice)]) as $ts
+       | ($g | gate_ts($d)) as $ts
        | "| \($ids[$k]) | \($g.kind) | "
          + (if $g.kind == "end" then "every ticket in scope is done"
+            elif ($ts | length) == 0 then "no ticket in scope"
             else ($ts | map(tref($d)) | join(", ")) + (if ($ts | length) == 1 then " merges" else " merge" end) end)
          + (if $folds[$ids[$k]] and ($waited | index($ids[$k])) != null then "; reviewed after the fact at the end gate"
             elif $folds[$ids[$k]] then "; folded into \($folds[$ids[$k]])"

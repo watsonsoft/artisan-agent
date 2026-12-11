@@ -60,6 +60,13 @@
 #       (#447): "red merge gate: #<t>: failing: <tests>; <what happens next>",
 #       or "unreadable merge gate: #<t>: ..." when the gate named no test.
 #       Wait again to keep watching; status lists unreadable gates.
+#       It returns the same way once the sweep has logged a finding or
+#       question (#603): it waits ARTISAN_FINDINGS_SETTLE seconds (default 30)
+#       for the ones that come with it, then prints one line each,
+#       "finding from #<t>: <title> (why: <why>)" or "question from #<t>:
+#       <title> (why: <why>)", the why left out when it has none. Each is
+#       printed once, by whichever waiter sees it first (findings.seen in the
+#       run folder); any not yet printed come before the end line.
 #   wave.sh status <run-dir>
 #       how the run stands, from files only: the orchestrator's exit record
 #       and classification, then (once it has ended) the reconciler (git, the
@@ -71,6 +78,9 @@
 #       ticket table, after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
+#       Last comes the status view (stages.sh status, #710): a "Time by
+#       stage:" line, then each open ticket's stage, the minutes in it, what
+#       it waits on and the tool failures its workers worked around.
 #       "parked" (with a line naming it) means the merge gate
 #       on CI got no verdict ("parked ci: ...", cleared with unpark-ci), or
 #       merging is parked on a red base and nothing else can run ("parked
@@ -275,6 +285,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/paths-lib.sh"   # paths_overlap: the retry brief's merged-since line (#708)
 # shellcheck source=lib/remote-suite-lib.sh
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
+# shellcheck source=lib/adr-lib.sh
+. "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the worker brief names (#613)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -570,12 +582,32 @@ wait_step() { # id attempt
   fi
 }
 
+# report_findings SEEN_FILE: one line per finding or question logged past the
+# count SEEN_FILE holds (its source, title and why), then the new count
+# (#603), so each is relayed once.
+report_findings() {
+  local out="" seen=0
+  seen=$(cat "$1")
+  # The lines and the new count from one read, so a finding logged between
+  # two reads is neither lost nor printed twice: the count comes last.
+  out=$(get -r --argjson s "$seen" '(.findings // []) as $f
+    | ($f[$s:][]
+       | "\(if .kind == "question" then "question" else "finding" end) from "
+         + (.from | tostring | if test("^[0-9]+$") then "#" + . else . end)
+         + ": \(.title // .raw // "untitled")"
+         + (if (.why // "") == "" then "" else " (why: \(.why))" end)),
+      ($f | length)')
+  printf '%s\n' "$out" | sed '$d'
+  printf '%s\n' "$out" | tail -n 1 >"$1"
+}
+
 # wave.sh wait: block until the last orchestrator has ended, for the chat to
 # run as a background task so the exit wakes it.
 cmd_wait() {
   open_run "${1:-}"
   shift
   local timeout=6600 last="" cls="" waited=0 interval="${ARTISAN_WAIT_INTERVAL:-5}" seen_seq=0 red="" gate_seen=""
+  local found_seen="" settle="${ARTISAN_FINDINGS_SETTLE:-30}"
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout) [ $# -ge 2 ] && state_is_uint "$2" || usage; timeout=$2; shift 2 ;;
@@ -590,6 +622,11 @@ cmd_wait() {
   gate_seen="$RUN_DIR/gate-events.seen"
   [ -f "$gate_seen" ] || get '(.events // []) | map(.seq) | max // 0' >"$gate_seen"
   seen_seq=$(cat "$gate_seen")
+  # Findings and questions logged since the last report wake it too (#603),
+  # each once: the count already reported is kept beside the gates'. It
+  # starts at 0, so one logged before the first waiter is relayed too.
+  found_seen="$RUN_DIR/findings.seen"
+  [ -f "$found_seen" ] || echo 0 >"$found_seen"
   # Record this waiter (#237), so status and the digest can tell the chat
   # when nothing is waiting; removed on exit while it is still this one's.
   WAITER_FILE=$(state_waiter_path "$RUN_DIR")
@@ -610,8 +647,20 @@ cmd_wait() {
     cls=$(orchestrator_state "$1" "$2")
     case "$cls" in
       running*) ;;
-      *) echo "orchestrator: $cls (wave $3, attempt $2); run wave.sh status"; return 0 ;;
+      *) report_findings "$found_seen"; echo "orchestrator: $cls (wave $3, attempt $2); run wave.sh status"; return 0 ;;
     esac
+    # A finding mid-wave (#603): wait $settle seconds for the ones that come
+    # with it, then report them all on one wake. The orchestrator carries on.
+    if [ "$(get '(.findings // []) | length')" -gt "$(cat "$found_seen")" ]; then
+      sleep "$settle"
+      report_findings "$found_seen"
+      cls=$(orchestrator_state "$1" "$2")
+      case "$cls" in
+        running*) echo "orchestrator: still running (wave $3, attempt $2); run wave.sh status, wait again to keep watching" ;;
+        *) echo "orchestrator: $cls (wave $3, attempt $2); run wave.sh status" ;;
+      esac
+      return 0
+    fi
     [ "$waited" -lt "$timeout" ] \
       || state_die 3 "wave.sh: the orchestrator for wave $3 is still running after ${waited}s; wait again"
     sleep "$interval"
@@ -1101,7 +1150,7 @@ cmd_status() {
         esac
       done
       case "$why" in
-        ci) parked=$(get -r '.ci_park | "parked ci: \(if .tickets then "merge batch \(.batch) (\(.tickets | map("#" + .) | join(", ")))" else "#\(.ticket)" end)'"'"'s merge gate got no verdict from CI: \(.why)\(if .url then " (\(.url))" else "" end); clear it with wave.sh unpark-ci to retry the gate"') ;;
+        ci) parked=$(get -r "$STATE_JQ_DEFS"'ci_park_line') ;;
         usage) parked=$("$SCRIPT_DIR/budget.sh" parked "$RUN_DIR" 2>/dev/null || true)
           # Parked on usage and behind open reviews too: both reasons show.
           if [ "$reconciled" -eq 1 ] && reviews=$("$SCRIPT_DIR/gate-action.sh" parked "$RUN_DIR" --record 2>/dev/null); then
@@ -1134,11 +1183,15 @@ $reviews"
     | (if length > 3 then ["\(length - 3) earlier unreadable merge gates"] else [] end) + (.[-3:] | map(gate_line)) | .[]'
   [ "$next" != stranded ] || echo "$stranded"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
-  [ "$next" != halted ] || get '"halted: \(.halted.reason) (\(.halted.tickets | map("#" + .) | join(", "))); nothing more launches until the Artisan decides"'
+  [ "$next" != halted ] || get "$STATE_JQ_DEFS"'halted_line'
   "$SCRIPT_DIR/budget.sh" last "$RUN_DIR" 2>/dev/null || true
   echo
   ticket_table
   stage_table
+  # Each open ticket's stage, minutes in it and what it waits on, after the
+  # run's time by stage (#710, stages.sh).
+  echo
+  "$SCRIPT_DIR/stages.sh" status "$RUN_DIR" 2>/dev/null || echo "stages: could not be read"
   if [ "${next}" = decide ] || [ "${next}" = halted ] || [ "${next}" = parked ] \
      || { [ "$next" = launch ] && [ "$(get '[.decisions[] | select(.status == "waiting")] | length')" -gt 0 ]; }; then
     echo
@@ -1432,6 +1485,14 @@ EOF
     printf -- '- Machine: you are on %s; the suite host is %s, reached over ssh by worker-suite.sh.\n' "$me" "$suite_host" >>"$prompt"
   fi
   [ -z "$brief" ] || printf -- '- Brief: %s\n' "$brief" >>"$prompt"
+  # The ADRs that govern the ticket, read from the main checkout's docs/adr
+  # now, so one written after the ticket was published is named too (#613).
+  local adrs=
+  adrs=$(governing_adrs "$MAIN" "$t" "$repo" "$path" "$title" "$expected" \
+    "$(get --arg t "$t" '.plan.tickets[$t].expected_files // null | tojson')")
+  if [ -n "$adrs" ]; then
+    printf -- '- ADRs that govern this ticket, including any written after it was published. Read each before you build and build to it. Where the ticket cannot be built without working against one, that is an open decision (criterion 8, case adr) to file, not a choice to make:\n%s\n' "$adrs" >>"$prompt"
+  fi
   # A risk gate reviewed after the fact (#705) didn't hold this ticket: it
   # builds on the gate's cards as they stand, which the end gate reviews.
   if [ "$n_provisional" -gt 0 ]; then
@@ -1685,7 +1746,7 @@ ship_urgent() {
 DEFAULT_GATE_WAIT_SECONDS=60
 
 gate_wait_arg() { # value -> validated seconds
-  printf '%s' "$1" | grep -Eq '^[0-9]+$' || usage
+  grep -Eq '^[0-9]+$' <<<"$1" || usage
   printf '%s\n' "$1"
 }
 
@@ -2955,7 +3016,11 @@ cmd_report() {
   open_run "${1:-}"
   halt_if_wave_failed
   push_state_snapshot
-  jq "$STATE_JQ_DEFS"'{
+  # The run's time by stage (#710): its summary line, and the view behind it.
+  local stages=
+  stages=$("$SCRIPT_DIR/stages.sh" json "$RUN_DIR" 2>/dev/null) || stages=null
+  stages=$(jq -c 'if . == null then null else {summary, totals_minutes, first_attempt, tool_failures, tickets} end' <<<"$stages")
+  jq --argjson stages "$stages" "$STATE_JQ_DEFS"'{
     run_id, wave: ((.orchestrators // []) | last | .wave // null),
     integration: .integration,
     tickets: [.plan.scope[] as $t | .tickets[$t] as $k | {
@@ -2970,6 +3035,7 @@ cmd_report() {
                | [.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length),
     findings: (.findings | length),
     ci_wait: ci_wait,
+    stages: $stages,
     costs: .costs,
     events: (.events // [] | length)
   }' "$FILE"

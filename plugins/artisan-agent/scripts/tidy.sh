@@ -185,7 +185,7 @@ merged_tip() { # tip branch: merged, as the header says
   nothing_left_to_merge "$1" "$2" && return 0
   heads=$(gh pr list -R "$repo" --head "$2" --state all --json state,headRefOid,baseRefName \
     -q '.[] | "\(.state) \(.headRefOid) \(.baseRefName)"' 2>/dev/null || true)
-  printf '%s\n' "$heads" | grep -qxE "MERGED $1( $base)?"
+  grep -qxE "MERGED $1( $base)?" <<<"$heads"
 }
 
 worktrees() { # branch<TAB>path, branch "-" when detached
@@ -205,7 +205,7 @@ sweep_worktrees() {
     name=${wt##*/}
     [ "${wt%/*}" -ef "$WT_ROOT" ] || continue
     case "$name" in "$RUN_ID"-*) ;; *) continue ;; esac
-    printf '%s\n' "${name#"$RUN_ID"-}" | grep -qE '^(verify-)?[^-]+\.([0-9]+|human)$' || continue
+    grep -qE '^(verify-)?[^-]+\.([0-9]+|human)$' <<<"${name#"$RUN_ID"-}" || continue
     if dirty "$wt"; then echo "tidy: kept $wt: uncommitted work"; continue; fi
     if [ "$b" = - ] && [ -z "$(git -C "$MAIN" for-each-ref --count=1 --contains "$(git -C "$wt" rev-parse HEAD)" refs/heads refs/remotes)" ]; then
       echo "tidy: kept $wt: commits on a detached HEAD that no branch holds"; continue

@@ -49,19 +49,33 @@
 #       The results ledger (#546, ADR 0006): a suite that ran on H adds
 #       ledger, its entry, written by checks.sh record (or ledger: null and
 #       ledger_why without a run folder). Each recorded check runs once at
-#       hand-in: when every check the recorded suite joins already has an
-#       entry offered for reuse for D's tree (checks.sh run --worker wrote
-#       it), nothing runs again and the record is
+#       hand-in: when every check the recorded suite joins already has a
+#       green entry offered for reuse for D's tree (checks.sh run --worker
+#       wrote it), nothing runs again and the record is
 #                    {where: "ledger", ran: true, commit, command, passed,
 #                     counts: {passed: null, failed: null}, summary, ledger: [entries]}
 #       When only some are, CMD becomes the missing checks joined as
 #       checks.sh suite joins them ("( a ) && ( b )"),
-#       and the record adds ledger_reused: the entries it did not run again
-#       (passed is false when one of them failed).
+#       and the record adds ledger_reused: the entries it did not run again.
+#       A red entry is never reused: its check runs again, so a flaky
+#       failure can be rerun on the same tree without a new commit (#723).
+#       A red entry for a check H leaves out stands: it joins ledger_reused
+#       and the record is red. A green run of several checks joined is also
+#       ledgered under each check's own command (#740), so the next run on
+#       the tree finds each one green; a red one can't say which check
+#       failed, so it is ledgered only under the joined command.
+#       --timeout-minutes M also caps a run on H (#763): the clone, the
+#       worktree_setup and CMD together, M minutes (ARTISAN_SUITE_TIMEOUT_SECONDS
+#       sets the limit in seconds instead, for tests). A run stopped there is
+#       no verdict: {where: H, ran: true, commit, command, passed: null,
+#       timed_out: true, counts: {passed: null, failed: null}, why, instead,
+#       log, seconds}, exit 19, and no ledger entry. Without it a run on H has
+#       no limit.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
-#       the CI run, 16 no recorded checks and no --command
+#       the CI run or a run on H stopped at --timeout-minutes, 16 no recorded
+#       checks and no --command
 #       (prints {ran: false, why}), 1 error (uncommitted work), 2 bad usage.
 #   worker-suite.sh preflight [--dir D] [--host H] [--command CMD] [--seconds N] [--log FILE]
 #       the host check wave.sh launch makes before a wave dispatches anyone
@@ -178,7 +192,7 @@ last_count() {
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   local -a ci_args=()
-  local default_suite=0 entry="" out=""
+  local default_suite=0 entry="" out="" limit=""
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -186,10 +200,17 @@ cmd_run() {
       --host) [ $# -ge 2 ] || usage; host=$2; host_set=1; shift 2 ;;
       --command) [ $# -ge 2 ] || usage; cmd=$2; shift 2 ;;
       --log) [ $# -ge 2 ] || usage; log=$2; shift 2 ;;
-      --repo|--timeout-minutes|--wait-run) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2"); shift 2 ;;
+      --timeout-minutes) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2")
+        case "$2" in ''|*[!0-9]*) die "--timeout-minutes must be a whole number" ;; esac
+        limit=$(( $2 * 60 )); shift 2 ;;
+      --repo|--wait-run) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2"); shift 2 ;;
       *) usage ;;
     esac
   done
+  if [ -n "$limit" ] && [ -n "${ARTISAN_SUITE_TIMEOUT_SECONDS:-}" ]; then
+    case "$ARTISAN_SUITE_TIMEOUT_SECONDS" in *[!0-9]*|0) die "ARTISAN_SUITE_TIMEOUT_SECONDS must be a whole number above 0" ;; esac
+    limit=$ARTISAN_SUITE_TIMEOUT_SECONDS
+  fi
   [ -n "$DIR" ] || DIR=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git checkout"
   sha=$(git -C "$DIR" rev-parse HEAD) || die "no commit in $DIR"
   [ -z "$(git -C "$DIR" status --porcelain)" ] \
@@ -215,7 +236,7 @@ cmd_run() {
 
   if ! remote_host_up "$host"; then
     why="$host did not answer ssh within 10 seconds"
-  elif ! leave_out_unmet "$host" "$cmd"; then
+  elif ! { leave_out_unmet "$host" "$cmd" && keep_red_left_out; }; then
     why="could not read what $host can run (its host.json)"
   elif [ -z "$RUN" ]; then
     if [ "$REUSED" != '[]' ]; then
@@ -231,8 +252,10 @@ cmd_run() {
     cmd=$RUN
     started=$(date +%s)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
-    remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" || rc=$?
+    remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" "$limit" || rc=$?
     case "$rc" in
+      # 124 before the limit is up is the suite's own exit status (its own timeout fired): red
+      124) [ -z "$limit" ] || [ $(( $(date +%s) - started )) -lt "$limit" ] || { timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
       "$REMOTE_SETUP_FAILED") why=$(grep '^setup: ' "$log" | tail -1); reason=setup ;;
       255) why="the ssh link to $host failed during the run" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;
@@ -250,6 +273,7 @@ cmd_run() {
   entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
     --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
     || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
+  [ "$rc" -ne 0 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(( $(date +%s) - started ))"
   jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
     --argjson secs "$(( $(date +%s) - started ))" \
@@ -261,19 +285,66 @@ cmd_run() {
   [ "$passed" = true ] || return 7
 }
 
-# ledger_lookup commit: which recorded checks already have a ledger entry
-# offered for reuse for commit's tree. Sets REUSED (a JSON array of the
-# newest entry for each) and MISSING (a JSON array of the commands without).
-REUSED='[]' MISSING='[]'
+# timed_out host commit command log limit started: the record of a run on host
+# stopped at its limit (#763): no verdict, so exit 19 and no ledger entry.
+timed_out() {
+  echo "worker-suite.sh: full suite on $1 stopped after $5 seconds (--timeout-minutes) ($4)" >&2
+  jq -nc --arg h "$1" --arg s "$2" --arg c "$3" --arg l "$4" --argjson n "$5" \
+    --argjson secs "$(( $(date +%s) - $6 ))" --argjson reused "$(entry_paths "$REUSED")" \
+    '{where: $h, ran: true, commit: $s, command: $c, passed: null, timed_out: true,
+      counts: {passed: null, failed: null},
+      why: "the clone, setup and suite did not finish within \($n) seconds (--timeout-minutes), so they were stopped: no verdict",
+      instead: "the guard tests and the covering tests, here",
+      log: $l, seconds: $secs}
+      + (if $reused == [] then {} else {ledger_reused: $reused} end)' | with_left_out
+  return 19
+}
+
+# ledger_lookup commit: which recorded checks already have a green ledger
+# entry offered for reuse for commit's tree. Sets REUSED (a JSON array of the
+# newest entry for each: checks.sh ledger lists them oldest first, by
+# seq and then written_at, #747) and MISSING (a JSON array of the commands without).
+# A check whose newest entry is red counts as missing, so it runs again: a
+# flaky failure can be rerun on the same tree (#723). RED keeps those red
+# entries, for a check the host then leaves out (keep_red_left_out).
+REUSED='[]' MISSING='[]' RED='[]'
 ledger_lookup() {
   local tree="" c="" e=""
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
     e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
-      | jq -c 'sort_by(.written_at) | last // empty') || e=
-    if [ -n "$e" ]; then REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
-    else MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING"); fi
+      | jq -c 'last // empty') || e=
+    if [ -n "$e" ] && jq -e '.passed == true' <<<"$e" >/dev/null; then
+      REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
+    else
+      MISSING=$(jq -c --arg c "$c" '. + [$c]' <<<"$MISSING")
+      [ -z "$e" ] || RED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$RED")
+    fi
   done < <(cd "$DIR" && "$SCRIPT_DIR/checks.sh" json | jq -r '.checks[].command')
+}
+
+# ledger_each_joined commit exit-code log host seconds: after a green run of
+# several recorded checks joined, ledgers the run under each check's own
+# command too, since ledger_lookup looks a check up by that (#740). The checks
+# run are MISSING less those the host left out (LEFT). A red joined run can't
+# say which check failed, so the caller calls this only when it is green.
+ledger_each_joined() {
+  local c=""
+  [ "$default_suite" = 1 ] && [ -n "${ARTISAN_RUN_DIR:-}" ] || return 0
+  [ "$(jq length <<<"$MISSING")" -gt 1 ] || return 0
+  while IFS= read -r c; do
+    [ "$c" != "$cmd" ] || continue
+    "$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$1" --command "$c" \
+      --exit-code "$2" --log "$3" --host "$4" --seconds "$5" >/dev/null \
+      || echo "worker-suite.sh: could not ledger $c on its own" >&2
+  done < <(jq -r --argjson l "$LEFT" '.[] | select(. as $c | all($l[]; .command != $c))' <<<"$MISSING")
+}
+
+# keep_red_left_out: a red entry (RED) for a check the host leaves out (LEFT)
+# joins REUSED, since nothing can run it again there; the record stays red.
+keep_red_left_out() {
+  REUSED=$(jq -c --argjson red "$RED" --argjson l "$LEFT" \
+    '. + [$red[] | select(.command as $c | any($l[]; .command == $c))]' <<<"$REUSED")
 }
 
 # entry_paths entries: the entries' own files (each sits beside its log).

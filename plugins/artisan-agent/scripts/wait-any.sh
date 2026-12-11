@@ -61,14 +61,14 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 
-printf '%s' "$timeout" | grep -Eq '^[0-9]+$' || bad_usage "--timeout must be whole seconds"
+grep -Eq '^[0-9]+$' <<<"$timeout" || bad_usage "--timeout must be whole seconds"
 [ "$timeout" -le 590 ] || bad_usage "--timeout must be at most 590 seconds (the Bash tool's 10-minute ceiling)"
 if [ -z "$interval" ]; then
   interval=${ARTISAN_WAIT_ANY_POLL_SECONDS:-1}
-  printf '%s' "$interval" | grep -Eq '^[0-9]+(\.[0-9]+)?$' \
+  grep -Eq '^[0-9]+(\.[0-9]+)?$' <<<"$interval" \
     || bad_usage "ARTISAN_WAIT_ANY_POLL_SECONDS must be a number of seconds, got: $interval"
 fi
-printf '%s' "$interval" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || bad_usage "--interval must be a number of seconds"
+grep -Eq '^[0-9]+(\.[0-9]+)?$' <<<"$interval" || bad_usage "--interval must be a number of seconds"
 
 if [ ! -d "$run_dir" ]; then
   echo "wait-any.sh: no such run folder: $run_dir" >&2

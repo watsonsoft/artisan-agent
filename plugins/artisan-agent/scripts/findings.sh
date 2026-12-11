@@ -21,7 +21,23 @@
 #       does the tracker half and records it, once: a comment on both tickets
 #       (relay, comment) or a needs-triage ticket plus a comment on the finding's
 #       ticket (triage); then `.relays` and a `finding` event in the state file.
-#       Marking again changes nothing.
+#       A finding whose <from> is not a ticket number (orchestrator-w1) gets
+#       no comment on its source (#592). Marking again changes nothing.
+#       A triage finding with the same cause as one this run already filed
+#       (its "same_as" names that ticket, or both give the same "script" and
+#       "error") files nothing: it comments on that ticket as another
+#       occurrence, and its relay records the ticket in "same_as" (#615).
+#   findings.sh known <run-dir>
+#       one JSON line per ticket this run filed for triage, in filing order:
+#       {issue (its number), url, title, from, script?, error?}. A finding added
+#       to an earlier ticket as another occurrence is not listed again. The
+#       worker brief lists these so a worker can name one in "same_as" (#738).
+#   findings.sh table <run-dir> [--wave N]
+#       a markdown table of the findings and questions logged in wave N (the
+#       wave digest) or in the whole run (the end gate packet), in the order
+#       logged: who found it, finding or question, its title and what became
+#       of it (relayed, commented, filed for triage, filed as a question
+#       ticket, or not handled yet). One line saying so when there are none (#603).
 #   findings.sh add [--source S] <run-dir> <from> <title> <why> [target...]
 #       a late fact read from a worker's result notes: appends it to the
 #       ticket's findings file (source "result-notes", or S; once per title;
@@ -70,13 +86,13 @@ cmd_pending() {
     | {from: $f.from, seq: $f.seq, target: $t, action: $action, title: ($f.title // $f.raw // "untitled")}
       + (if $action == "relay" then {
           name: ("worker-" + $t),
-          message: ("FINDING from #\($f.from): \($f.title // "untitled"). \($f.why // "") This concerns your ticket #\($t). Take it as a fact. If it means a design or interface change, stop and record the question; do not reply or negotiate with the other worker.")
+          message: ("FINDING from \($f.from | if test("^[0-9]+$") then "#" + . else . end): \($f.title // "untitled"). \($f.why // "") This concerns your ticket #\($t). Take it as a fact. If it means a design or interface change, stop and record the question; \(if ($f.from | test("^[0-9]+$")) then "do not reply or negotiate with the other worker" else "do not reply to the orchestrator" end).")
         } else {} end)' "$FILE"
 }
 
 cmd_mark() {
   [ $# -eq 4 ] || state_usage "$0"
-  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv=""
+  local from=$1 seq=$2 target=$3 action=$4 repo= title= why= body= issue= line= kv="" by= same= src=$1
   local -a fargs=()
   case "$action" in relay | comment | triage) ;; *) state_usage "$0" ;; esac
   line=$(cmd_pending | jq -c --arg f "$from" --argjson s "$seq" --arg t "$target" \
@@ -85,16 +101,28 @@ cmd_mark() {
   repo=$(jq -r '.repo' "$FILE")
   title=$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .title // "untitled"' "$FILE")
   why=$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .why // ""' "$FILE")
+  # Only a ticket source takes a comment or lends its board fields (#592),
+  # and only a ticket source is named with a "#" (#735).
+  ! state_is_uint "$from" || src="#$from"
   case "$action" in
     relay)
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Relayed to the worker on #$target." >/dev/null || state_die 1 "could not comment on #$from"
-      gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why Relayed to this ticket's worker." >/dev/null || state_die 1 "could not comment on #$target"
+      ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Relayed to the worker on #$target." >/dev/null || state_die 1 "could not comment on #$from"
+      gh issue comment "$target" -R "$repo" --body "Finding from $src: $title. $why Relayed to this ticket's worker." >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     comment)
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Logged on #$target." >/dev/null || state_die 1 "could not comment on #$from"
-      gh issue comment "$target" -R "$repo" --body "Finding from #$from: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
+      ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why Logged on #$target." >/dev/null || state_die 1 "could not comment on #$from"
+      gh issue comment "$target" -R "$repo" --body "Finding from $src: $title. $why" >/dev/null || state_die 1 "could not comment on #$target"
       ;;
     triage)
+      if state_is_uint "$from"; then by="the worker on #$from while building"; else by="$from"; fi
+      same=$(cmd_same_cause "$from" "$seq")
+      if [ -n "$same" ]; then
+        # Same cause as a ticket this run already filed: another occurrence there (#615).
+        gh issue comment "${same##*/}" -R "$repo" --body "Seen again by $(state_is_uint "$from" && echo "the worker on #")$from at $(date -u +%Y-%m-%dT%H:%M:%SZ): $title. $why" >/dev/null \
+          || state_die 1 "could not comment on $same"
+        ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why It has the same cause as $same, filed earlier in this run; added there, nothing new filed." >/dev/null || state_die 1 "could not comment on #$from"
+        issue=$same
+      else
       if [ "$(jq -r --arg f "$from" --argjson s "$seq" '.findings[] | select(.from == $f and .seq == $s) | .source // ""' "$FILE")" = spot-check ]; then
         body="Found by the verifier of #$from. It blocks no ticket.
 
@@ -102,13 +130,13 @@ $why
 
 Needs triage before it can join any run."
       elif [ -z "$target" ]; then
-        body="Found by the worker on #$from while building. It blocks no ticket, so it was not relayed.
+        body="Found by $by. It blocks no ticket, so it was not relayed.
 
 $why
 
 Needs triage before it can join any run."
       else
-        body="Found by the worker on #$from while building, and about #$target, which has already finished, so it was not relayed.
+        body="Found by $by, and about #$target, which has already finished, so it was not relayed.
 
 $why
 
@@ -120,24 +148,92 @@ Needs triage before it can join any run."
         [ -z "$kv" ] || fargs+=(--field "$kv")
       done < <(jq -r --arg f "$from" --argjson s "$seq" \
         '.findings[] | select(.from == $f and .seq == $s) | (.fields // {}) | objects | to_entries[] | select(.value | type == "string" and . != "") | "\(.key)=\(.value)"' "$FILE")
-      issue=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind finding --from "$from" --run-dir "$RUN_DIR" \
-        ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from #$from: $title" --body-file - <<<"$body" --label needs-triage) \
+      ! state_is_uint "$from" || fargs+=(--from "$from")
+      issue=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind finding --run-dir "$RUN_DIR" \
+        ${fargs[@]+"${fargs[@]}"} -- -R "$repo" --title "Finding from $src: $title" --body-file - <<<"$body" --label needs-triage) \
         || state_die 1 "could not file the finding for triage"
-      gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
+      ! state_is_uint "$from" || gh issue comment "$from" -R "$repo" --body "Finding from #$from: $title. $why $([ -z "$target" ] && echo "Blocks no ticket" || echo "About finished #$target"); filed for triage: $issue" >/dev/null || state_die 1 "could not comment on #$from"
+      fi
       ;;
   esac
   state_with_lock "$RUN_DIR" state_apply "$RUN_DIR" "$STATE_JQ_DEFS"'
-    .relays = ((.relays // []) + [{from: $from, seq: $seq, target: $t, action: $action, issue: $issue, at: $now}])
+    .relays = ((.relays // []) + [{from: $from, seq: $seq, target: $t, action: $action, issue: $issue, at: $now}
+      + (if $same == "" then {} else {same_as: $same} end)])
     | event({event: "finding", from: $from, seq: $seq, target: $t, action: $action}; $now)' \
     --arg from "$from" --argjson seq "$seq" --arg t "$target" --arg action "$action" \
-    --arg issue "$issue" --argjson now "$(state_now)"
+    --arg issue "$issue" --arg same "$same" --argjson now "$(state_now)"
+}
+
+# The ticket this run already filed for triage for a finding with the same
+# cause as <from> <seq>, or nothing (#615). Same cause: the finding's
+# "same_as" names that ticket (its number or URL), or both findings give the
+# same "script" and the same "error" (whitespace aside).
+cmd_same_cause() {
+  jq -r --arg f "$1" --argjson s "$2" '
+    def norm: if type == "string" then gsub("\\s+"; " ") | gsub("^ | $"; "") else "" end;
+    def trim: gsub("^\\s+|\\s+$"; "");
+    def num: tostring | trim | sub("^.*/"; "") | ltrimstr("#");
+    . as $st
+    | (.findings[] | select(.from == $f and .seq == $s)) as $new
+    | [ (.relays // [])[]
+        | select(.action == "triage" and (.issue // "") != "" and (.same_as // "") == "")
+        | select(.from != $f or .seq != $s)
+        | . as $r
+        | ($st.findings[] | select(.from == $r.from and .seq == $r.seq)) as $old
+        | select(
+            (($new.same_as // "") | tostring | trim) as $sa
+            | ($sa != "" and (if ($sa | contains("/")) then ($sa | sub("#.*$"; "")) == $r.issue else ($sa | num) == ($r.issue | num) end))
+              or (($new.script | norm) != "" and ($new.error | norm) != ""
+                  and ($new.script | norm) == ($old.script | norm)
+                  and ($new.error | norm) == ($old.error | norm)))
+        | $r.issue ]
+    | first // empty' "$FILE"
+}
+
+cmd_known() {
+  jq -c '
+    . as $st
+    | (.relays // [])[]
+    | select(.action == "triage" and (.issue // "") != "" and (.same_as // "") == "")
+    | . as $r
+    | ($st.findings[] | select(.from == $r.from and .seq == $r.seq)) as $f
+    | {issue: ($r.issue | tostring | sub("^.*/"; "")), url: $r.issue, title: ($f.title // "untitled"), from: $r.from}
+      + (if ($f.script // "") != "" then {script: $f.script} else {} end)
+      + (if ($f.error // "") != "" then {error: $f.error} else {} end)' "$FILE"
+}
+
+cmd_table() {
+  local wave="" scope="this run"
+  if [ $# -gt 0 ]; then
+    [ $# -eq 2 ] && [ "$1" = --wave ] && state_is_uint "$2" || state_usage "$0"
+    wave=$2 scope="wave $2"
+  fi
+  jq -r --arg w "$wave" --arg scope "$scope" '
+    def num: tostring | sub("^.*/"; "") | ltrimstr("#") | "#" + .;
+    def cell: tostring | gsub("\\|"; "/") | gsub("\n"; " ");
+    . as $st
+    | [.findings[]? | select(.from != null) | select($w == "" or ((.wave // "") | tostring) == $w)] as $fs
+    | if ($fs | length) == 0 then "No findings or questions were logged in \($scope)."
+      else
+        "| From | Kind | Title | What became of it |",
+        "|---|---|---|---|",
+        ($fs[] | . as $f
+          | [($st.relays // [])[] | select(.from == $f.from and .seq == $f.seq)] as $rs
+          | (if $f.kind == "question" then "filed as \($f.ticket | num) for the Decision chat"
+             elif ($rs | length) == 0 then "not handled yet"
+             else [$rs[] | if .action == "relay" then "relayed to the worker on #\(.target)"
+                    elif .action == "comment" then "commented on #\(.target)"
+                    elif (.same_as // "") != "" then "added to \(.same_as | num), filed earlier"
+                    else "filed for triage as \(.issue | num)" end] | unique | join("; ") end) as $fate
+          | "| \($f.from | tostring | if test("^[0-9]+$") then "#" + . else . end) | \(if $f.kind == "question" then "question" else "finding" end) | \(($f.title // $f.raw // "untitled") | cell) | \($fate | cell) |")
+      end' "$FILE"
 }
 
 cmd_add() {
   [ $# -ge 3 ] || state_usage "$0"
   local from=$1 title=$2 why=$3 f=
   shift 3
-  printf '%s' "$from" | grep -Eq '^[A-Za-z0-9_-]+$' || state_die 2 "bad ticket id: $from"
+  grep -Eq '^[A-Za-z0-9_-]+$' <<<"$from" || state_die 2 "bad ticket id: $from"
   f=$RUN_DIR/results/findings/$from.jsonl
   mkdir -p "$RUN_DIR/results/findings"
   if [ ! -f "$f" ] || [ -z "$(jq -c --arg t "$title" 'select(.source? == $s and .title? == $t)' --arg s "$SOURCE" "$f" 2>/dev/null)" ]; then
@@ -151,6 +247,8 @@ cmd_add() {
 
 case "$cmd" in
   pending) cmd_pending ;;
+  known) cmd_known ;;
+  table) cmd_table "$@" ;;
   mark) cmd_mark "$@" ;;
   add) cmd_add "$@" ;;
   *) state_usage "$0" ;;

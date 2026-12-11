@@ -24,6 +24,7 @@ The state file is the record of a run's plan, progress and evidence that lets an
       workers/orchestrator-w<w>.<n>/transcript.path  the orchestrator's transcript (its SessionStart hook), for drain.sh check
       workers/orchestrator-w<w>.<n>/handoff.json     the hand-off marker its PreCompact hook left
       .digest-seen                 the last event seq the chat was shown in the run digest (run-digest.sh)
+      findings.seen                how many entries of `findings` a `wave.sh wait` has already printed, so each wakes the chat once (#603)
       waiter.pid                   "<pid> <orchestrator-id> <attempt>" while a `wave.sh wait` waits on that orchestrator; status and the digest check the pid is alive (#237)
       status.json                  the run status file: one line for a display, rewritten with the state file (#192, "The run status file" below); nothing in the plugin reads it
 ```
@@ -63,6 +64,7 @@ Each event is one `state.sh` call (the file is rewritten once per event):
 | decision answered | `decide <run-dir> <id> <choice> [--by] [--job] [--why] [--level] [--reach] [--area] [--confidence] [--redirect] [--note]` | a waiting decision decided as a decision record; 6 when it is not waiting (`references/gate-actions.md`) |
 | orchestrator spend | `cost <run-dir> <usd>` | adds to `costs` |
 | number overridden for this run | `override <run-dir> <key> <value>` | changes `plan.config` and records `plan.overrides`; `.artisan-agent/config.yml` is never written |
+| a running plan's ticket `expected_files` or the plan's `gates` changed (#700) | `set-plan <run-dir> [--by NAME] <ticket> expected_files [path...]`, `set-plan <run-dir> [--by NAME] gates <gates-json>` | the field replaced and one `plan-set` event logged; 2 an unknown field, a gate that is not slice, risk or end, a slice gate with neither `slice` nor `after` or a risk gate without `after` and `tests` (#733), 4 a ticket not in the plan, 6 a slice or risk gate dropped, or moved to another position (its id is `<kind>-<position>`), while its review is open in `review_gates` or a ticket's `gate_waits` names it (#733), 3 the lock held by another writer |
 | anything else | `update <run-dir> <jq-filter> [jq args...]` | a locked, one-step jq rewrite |
 
 ## Fields
@@ -77,8 +79,8 @@ Top level:
 | `plan` | top-level | the approved plan, as approved (below) |
 | `tickets` | top-level | per-ticket progress, keyed by ticket number as a string (below) |
 | `integration` | top-level | `branch`: the run's integration branch; `merges`: `[{ticket, commit}]` in merge order; `worktree` and `base`, once `wave.sh start` has made the integration worktree |
-| `findings` | top-level | the findings log: each line of each findings file, as `{from, seq, ...the worker's object}` (`{from, seq, raw}` if the line is not a JSON object) |
-| `relays` | top-level | each finding handled: `{from, seq, target, action: relay\|comment\|triage, issue, at}`, written by `findings.sh mark` (`references/findings.md`) |
+| `findings` | top-level | the findings log: each line of each findings file, as `{from, seq, ...the worker's object}` (`{from, seq, raw}` if the line is not a JSON object), plus `wave`, the wave the sweep logged it in (absent before #603 or before the first launch); `findings.sh table` lists them per wave for the wave digest and the end gate packet |
+| `relays` | top-level | each finding handled: `{from, seq, target, action: relay\|comment\|triage, issue, at}`, plus `same_as` (the ticket it was added to) when a triage finding had the same cause as one already filed, written by `findings.sh mark` (`references/findings.md`) |
 | `lessons` | top-level | lessons noted during the run for the retro: `{kind: "slicing", ticket, note, at}`, written by the sweep when a worker stops for a design question; `{kind: "guardrail", gate, card, ticket, choice, guardrail_level, reach, area, by, at}`, when the Artisan makes a card a guardrail at a gate |
 | `findings_read` | top-level | per ticket, how many complete lines of its findings file are already logged |
 | `pushed` | top-level | the ticket branches the plugin pushed to the project's remote, keyed by branch (#211): `{ticket, remote, sha, by: worker-ci\|move, at, failed?: {tries, why, at}}`. `move.sh out` records each branch it pushes; `worker-ci.sh run`, in a run's worker, leaves a note under `pushed/` that `pushed.sh prune` folds in (the newest push wins). `pushed.sh prune` (`wave.sh close`, every sweep) deletes a branch once its ticket is closed or has left the run, and only while its remote tip is `sha` or a commit merged into the integration branch; then the entry goes. A tip someone else moved is left on the remote and the entry goes with a warning; a failed delete stays with `failed` and the next sweep tries again. `move.sh in` sets each `remote` to the remote the run came through |
@@ -169,7 +171,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `pid` | the worker's pid while `in_flight`, else `null` |
 | `branch` | the ticket's branch |
 | `dispatched_at`, `deadline_at` | epoch seconds of the last dispatch and its wall-clock deadline |
-| `result` | from the current attempt's result file: `{status, commit, notes, file}` |
+| `result` | from the current attempt's result file: `{status, commit, notes, file}`. The sweep takes it only once the worker has ended: its exit record exists, its pid is gone, or it is past its deadline and stopped (#760). `verify.sh start` and `wave.sh merge` read the final file too, and take its `commit` and `notes` (#745) |
 | `evidence` | the ticket's evidence contract, written by `verify.sh judge` (`references/evidence-contract.md`); `wave.sh merge` needs its `verdict` to be `pass` for the current attempt and commit |
 | `verifications` | `[{attempt, worker_attempt, commit, base, model, worktree, name, started_at, seconds?, verdict, reason?, open_decisions?}]` (`name` the verifier's session name, `Verify #<t> · <repo> · Wave <n>`, #189), one per verifier started; `verdict` is `null` until judged, then `pass`, `fail` or `error`; `open_decisions` (#230), written by `verify.sh judge` when the verdict names any: `[{case, harm, recommendation, question}]`, `question` `null` until the sweep files it, then the question ticket's number |
 | `merge_commit` | the merge commit on the integration branch |
@@ -197,6 +199,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `steering` | `[{attempt, note, at}]`, each time the Artisan stopped the worker and gave notes (`lever.sh steer`, `references/run-levers.md`). Not a failure: it is not in `failures` and uses none of the ticket's attempts; the notes go into the next worker's prompt |
 | `urgent` | `true` for an urgent ticket (`lever.sh urgent`): dispatched on the one extra slot above Max Agents, from `main`, never on the frontier or merged into the integration branch; it ships through its own end gate (`urgent_gates`) |
 | `shipped` | an urgent ticket once `end-gate.sh urgent-finish` has run: `{pr, main_merged_into, sync_commit, at}` |
+| `ready_for_human` | a `queued` ticket only, never a Human check, written by the reconciler: `true` while the tracker labels it `ready-for-human`, so `drain.sh handoff`, `human.sh parked` and `status.json`, which read no tracker, count it as the Artisan's hands-on ticket before `human.sh setup` gives it a `human` record (#736, #744). Absent otherwise |
 | `gate_waits` | a `queued` ticket only, written by the reconciler: the gates not yet answered that hold it through a merged blocker, `[{id, kind, slice}]` (`gate_waits` in `lib/state-lib.sh`, #170). `wave.sh status` prints `queued: waiting on slice gate <slice>` (`risk gate #<t>` for a risk gate), and `gate-action.sh parked` counts it as held. Absent when nothing holds it |
 | `blocked_by` | optional, set with `state.sh update`: ticket numbers that block this one besides the tracker's native edges (#470). The reconciler keeps the ticket off the frontier, and `wave.sh dispatch` refuses it (exit 5), until each is merged into the integration branch (in the run) or closed (outside it). Never written by a script |
 | `blockers_waiting` | a `queued` ticket only, written by the reconciler: the blockers not yet merged or closed, `[{number, from}]`, `from` being `tracker`, `state` or `tracker and state`. `wave.sh status` prints `queued: waiting on #<n> (from the run state)` (or `the tracker`). Absent when nothing blocks it |
@@ -213,6 +216,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `chat_session` | `null`: the chat's session is not known |
 | `orchestrators[].chat_pid` | absent: the run status file names no chat during that wave |
 | `findings_read` | `{}`; no finding line is read yet |
+| `findings[].wave` | absent: the finding is listed in the run's table but in no wave's |
 | `relays` | `[]` |
 | `tickets.<n>.auto_retry` | absent: the ticket has had no automatic retry (#464) |
 | `pushed` | `{}`: no ticket branch pushed, nothing to delete |
@@ -245,7 +249,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `ci_retry` | absent (ticket field): no gate to retry |
 | `tracker_closed` | `false` (ticket field) |
 | `wave` | `0` (ticket field) |
-| `left_out`, `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `blocked_by`, `blockers_waiting` | absent (ticket fields) |
+| `left_out`, `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `ready_for_human`, `blocked_by`, `blockers_waiting` | absent (ticket fields) |
 | `questions`, `answers` | `[]` (ticket fields) |
 
 #54 added `events`, `plan.suite_command`, `plan.orchestrator`, the ticket's `tracker_closed`, and (with the two-tier scripts) `integration.worktree`, `integration.base`, the ticket's `worktree`, `base` and `suite`. It also let a ticket's `cost_usd` fall back to the session's `total_cost_usd` when the result file has none. Reviewed in #96: none of these changed the meaning or type of a field that existed before (the cost fallback only fills a value that was `null`), so none needed a bump.
@@ -286,6 +290,7 @@ One entry per line: add an event or a row of the event list on a line of its own
 
 Every event that changes a ticket is appended to `events` in the same one-step rewrite as the change, so the log and the fields can't disagree:
 
+- `plan-set` (`field`: `expected_files` or `gates`, `ticket` for `expected_files`, `old`, `new`, `by`: who asked, default `Artisan`, `writer`: the pid that held the lock; `state.sh set-plan`, #700)
 - `dispatch` (`ticket`, `attempt`, `pid`; `unrecorded: true` when the sweep recorded a launch whose dispatch was stopped before it recorded it, #190)
 - `result` (`ticket`, `attempt`, `status`)
 - `verify` and `verified` (above)
@@ -307,7 +312,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `orchestrator-restart` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restart`, `cap`: an orchestrator exited without finishing its wave and was restarted without a decision, #707; `wave.sh report` counts the wave's as `restarts`)
 - and `handoff` (`id`, `attempt`, `wave`, `reason`, `percent`)
 - `handoff-failed` (`id`, `attempt`: the next orchestrator didn't launch, the hand-off record was taken back)
-- `handoff-held` (`id`, `attempt`, `wave`, `reason`, `tickets`: no orchestrator was launched because every queued ticket is held by the overrun gate or a review gate, #581)
+- `handoff-held` (`id`, `attempt`, `wave`, `reason`, `tickets`: no orchestrator was launched because no queued ticket could be dispatched: the run halted or parked, the overrun gate open or the projection over budget, only Human checks queued, or every queued ticket held by a review gate, the hands-on ticket or a blocked ticket, #581, #721)
 - `risk-gate` (`ticket`, `percent`)
 - and `risk-gate-cleared` (`ticket`, `by`) for the context drain
 - and for worker questions `asked` (`ticket`, `question`)
@@ -437,7 +442,7 @@ An exception gate the miscount already opened is printed with the command that c
 1. **Git.** A ticket whose branch was merged into the integration branch is `merged`, with the merge commit. Merges are `--no-ff`, so the merge commit sits on the integration branch's first-parent line; a ticket branch still on that line (dispatched, nothing merged) does not count. This comes before the sweep, so a worker whose branch was merged before a crash is not counted as a failed attempt.
 2. **Sweep.** As above.
 3. **Tracker.** For each ticket in scope, `gh api repos/<repo>/issues/<n>` (open or closed, labels) and `gh api repos/<repo>/issues/<n>/dependencies/blocked_by` (native blockers). A failed read exits 1 with git's merges and the sweep kept and the frontier not recomputed. The responses carry whole issue bodies, so they reach jq on stdin, however long the tickets are (#208). A `queued` ticket the tracker has closed becomes `closed`.
-4. **Frontier.** Every `queued` ticket in scope, open on the tracker, not labelled `ready-for-human`, not a Human check (a body marker records `human_check.for`; a Human check in the run is never waited on as a blocker either), whose blockers are all merged into the integration branch (blockers in the run) or closed (blockers outside it, such as a `review-gate` issue), and none of whose blockers is in a slice or risk gate, not containing the ticket itself, that is not yet answered (`gate_holds(blocker; ticket)`: from plan approval, not only once the gate is due; a gate none of whose tickets merged holds nothing, #170). A `queued` ticket held that way through a merged blocker gets `gate_waits`; any other loses it. Printed one per line and stored in `frontier`.
+4. **Frontier.** Every `queued` ticket in scope, open on the tracker, not labelled `ready-for-human`, not a Human check (a body marker records `human_check.for`; a Human check in the run is never waited on as a blocker either), whose blockers are all merged into the integration branch (blockers in the run) or closed (blockers outside it, such as a `review-gate` issue), and none of whose blockers is in a slice or risk gate, not containing the ticket itself, that is not yet answered (`gate_holds(blocker; ticket)`: from plan approval, not only once the gate is due; a gate none of whose tickets merged holds nothing, #170). A `queued` ticket held that way through a merged blocker gets `gate_waits`; any other loses it. A `queued` ticket labelled `ready-for-human`, not a Human check, gets `ready_for_human: true`; any other loses it. Printed one per line and stored in `frontier`.
 
 Wave width (Max Agents, the ready tickets, overlapping file sets) is applied to the frontier by `scripts/wave-width.sh pick`, not by the reconciler; see `skills/implement-plan/references/parallel-waves.md`.
 

@@ -173,8 +173,8 @@ board_add() {
         # field-list types text, number and date fields alike: a value that
         # reads as a date or a number is set as one, anything else as text.
         val=$(jq -r . <<<"$val")
-        if printf '%s' "$val" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then set -- --date "$val"
-        elif printf '%s' "$val" | grep -Eq '^-?[0-9]+(\.[0-9]+)?$'; then set -- --number "$val"
+        if grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"$val"; then set -- --date "$val"
+        elif grep -Eq '^-?[0-9]+(\.[0-9]+)?$' <<<"$val"; then set -- --number "$val"
         else set -- --text "$val"; fi
         out=$(gh project item-edit --id "$item" --project-id "$pid" --field-id "$fid" "$@" 2>&1) \
           || { BOARD_ERR="gh project item-edit ($field): $out"; return 1; } ;;

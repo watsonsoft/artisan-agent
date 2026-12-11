@@ -46,8 +46,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$PLAN" ] || usage
-printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || die "--repo must be owner/name, got \"$REPO\""
-printf '%s' "$PLAN" | grep -Eq '^[0-9]+$' || die "\"$PLAN\" is not an issue number"
+grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<<"$REPO" || die "--repo must be owner/name, got \"$REPO\""
+grep -Eq '^[0-9]+$' <<<"$PLAN" || die "\"$PLAN\" is not an issue number"
 
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not inside a git repository"
 MAIN=$(dirname "$common")

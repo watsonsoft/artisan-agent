@@ -8,7 +8,7 @@
 # guard-list.test.sh fails when a test that scans the tree is in neither list. A
 # test that reads a few named files for a rule says so on a
 # "# whole-tree rule: <what>" comment, and counts as one. guard-time.test.sh
-# holds the run-time limit for the whole list (it runs the list, so it is not
+# holds the CPU-time limit for the whole list (it runs the list, so it is not
 # in it).
 guard tracker
 guard bare-local
@@ -23,9 +23,12 @@ guard state-compat
 guard doc-layout
 guard ci-workflow
 guard capability-terms
+guard adr-check
+guard implement-plan
 guard ci-sketch
 guard ci-starter-pins
 guard main-checkout
 guard guard-list
 guard merge-gate-criteria
+guard pipe-grep-q
 exclude project-setup one static grep for the old block text; the file's tests are otherwise single-seam setup tests

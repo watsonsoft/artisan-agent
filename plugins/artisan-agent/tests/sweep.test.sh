@@ -76,6 +76,8 @@ test_a_result_file_records_the_result_and_cost() {
   "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 11 "$pid"
   printf '{"ticket":"10","status":"complete","commit":"abc","total_cost_usd":1.25}' >"$RUN_DIR/results/10.1.result.json"
   printf '{"ticket":"11","status":"blocked","notes":"needs a decision","cost_usd":0.5}' >"$RUN_DIR/results/11.1.result.json"
+  printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
+  printf '{"ticket":"11","exit_status":0}' >"$RUN_DIR/results/11.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq returned "$(state_get '.tickets["10"].status')"
   assert_eq abc "$(state_get '.tickets["10"].result.commit')"
@@ -270,6 +272,7 @@ test_a_failed_result_marked_environment_parks_without_a_retry() {
   "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid"
   printf '{"ticket":"10","status":"failed","environment":{"why":"home-wsl: dotnet not on PATH for non-interactive ssh"}}' \
     >"$RUN_DIR/results/10.1.result.json"
+  printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq blocked "$(state_get '.tickets["10"].status')"
   assert_eq 0 "$(state_get '.tickets["10"].failures | length')" "no failed attempt counted"
@@ -286,7 +289,65 @@ test_a_failed_result_without_the_environment_mark_is_still_a_failed_attempt() {
   pid=$(start_worker)
   "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid"
   printf '{"ticket":"10","status":"failed","notes":"ran out"}' >"$RUN_DIR/results/10.1.result.json"
+  printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq queued "$(state_get '.tickets["10"].status')"
   assert_eq 1 "$(state_get '.tickets["10"].failures | length')"
+}
+
+# A result is taken once the worker has ended (#760): a result rewritten
+# before the exit record is the one recorded.
+test_a_result_rewritten_to_complete_before_the_exit_record_is_returned() {
+  trap kill_workers EXIT
+  init_run
+  local pid=
+  pid=$(start_worker)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid" 9000
+  printf '{"ticket":"10","status":"blocked","notes":"first look"}' >"$RUN_DIR/results/10.1.result.json"
+  ARTISAN_NOW=1100 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq in_flight "$(state_get '.tickets["10"].status')"
+  printf '{"ticket":"10","status":"complete","commit":"def"}' >"$RUN_DIR/results/10.1.result.json"
+  printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
+  ARTISAN_NOW=1200 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq returned "$(state_get '.tickets["10"].status')"
+  assert_eq def "$(state_get '.tickets["10"].result.commit')"
+  assert_eq 0 "$(state_get '.tickets["10"].failures | length')"
+}
+
+test_a_worker_that_exits_with_blocked_is_blocked() {
+  trap kill_workers EXIT
+  init_run
+  local pid=
+  pid=$(start_worker)
+  "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid"
+  printf '{"ticket":"10","status":"blocked","notes":"needs a decision"}' >"$RUN_DIR/results/10.1.result.json"
+  printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq blocked "$(state_get '.tickets["10"].status')"
+}
+
+test_a_worker_gone_without_an_exit_record_has_its_result_taken() {
+  init_run
+  local dead=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead"
+  printf '{"ticket":"10","status":"complete","commit":"abc"}' >"$RUN_DIR/results/10.1.result.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq returned "$(state_get '.tickets["10"].status')"
+}
+
+test_a_worker_hung_after_its_result_is_stopped_at_its_deadline_and_its_result_taken() {
+  trap kill_workers EXIT
+  init_run
+  local pid=
+  pid=$(start_worker)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid" 1600
+  printf '{"ticket":"10","status":"complete","commit":"abc"}' >"$RUN_DIR/results/10.1.result.json"
+  ARTISAN_NOW=1500 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq in_flight "$(state_get '.tickets["10"].status')"
+  ARTISAN_NOW=1601 ARTISAN_STOP_GRACE=2 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  ! kill -0 "$pid" 2>/dev/null || fail "worker still running past its deadline"
+  assert_eq returned "$(state_get '.tickets["10"].status')"
 }

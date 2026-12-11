@@ -263,6 +263,13 @@ test_worker_is_told_its_files_and_not_to_leave_background_commands() {
   assert_contains "$args" "Never end a turn"
   assert_contains "$args" "ends the session"
   assert_contains "$args" "ARTISAN-WORKER: complete"
+  # Since #746 the implement skill runs the full suite as a background task it
+  # waits for; the brief names that one exception rather than contradict it (#758).
+  assert_contains "$args" "except the full suite at hand-in"
+  assert_contains "$args" "worker-suite.sh run"
+  case "$args" in *"Don't run the whole test suite;"*)
+    fail "the brief still tells a worker not to run the whole test suite at all" ;;
+  esac
   assert_contains "$env" "PWD=$WORKTREE"
   assert_contains "$env" "ARTISAN_RESULT_FILE=$RUN/results/46.1.result.json"
   assert_contains "$env" "ARTISAN_FINDINGS_FILE=$RUN/results/findings/46.jsonl"
@@ -516,4 +523,37 @@ test_an_add_dir_target_elsewhere_still_launches() {
   launch complete -- --add-dir "$TEST_TMPDIR/claudette/.claudex/results"
   wait_for_file "$EXIT_RECORD"
   assert_eq 0 "$(field "$EXIT_RECORD" exit_code)"
+}
+
+# #738: a worker's brief lists the findings this run already filed for
+# triage, so the worker can name one in "same_as" instead of investigating it
+# again; a run that filed none adds no list, and an orchestrator gets none.
+test_a_worker_brief_lists_the_findings_the_run_filed_for_triage() {
+  setup_run
+  jq '. + {findings: [
+        {from: "40", seq: 1, title: "ssh to itself", script: "worker-suite.sh", error: "ssh refused"},
+        {from: "41", seq: 1, title: "Seen again", script: "worker-suite.sh", error: "ssh refused"},
+        {from: "41", seq: 2, title: "Gate is slow"}],
+      relays: [
+        {from: "40", seq: 1, target: "", action: "triage", issue: "https://github.com/o/r/issues/90"},
+        {from: "41", seq: 1, target: "", action: "triage", issue: "https://github.com/o/r/issues/90", same_as: "https://github.com/o/r/issues/90"},
+        {from: "41", seq: 2, target: "", action: "triage", issue: "https://github.com/o/r/issues/91"}]}' \
+    "$RUN/state.json" >"$RUN/state.tmp" && mv "$RUN/state.tmp" "$RUN/state.json"
+  launch complete
+  wait_for_file "$EXIT_RECORD"
+  local brief=
+  brief=$(cat "$RUN/workers/46.1/prompt.md")
+  assert_contains "$brief" "same_as"
+  assert_contains "$brief" "- #90: ssh to itself (worker-suite.sh: ssh refused), found by #40"
+  assert_contains "$brief" "- #91: Gate is slow, found by #41"
+  assert_eq 1 "$(grep -c '#90' "$RUN/workers/46.1/prompt.md")"
+}
+
+test_a_brief_has_no_findings_list_when_the_run_filed_none() {
+  setup_run
+  launch complete
+  wait_for_file "$EXIT_RECORD"
+  case "$(cat "$RUN/workers/46.1/prompt.md")" in
+    *same_as*) fail "a run with no filed findings listed some" ;;
+  esac
 }

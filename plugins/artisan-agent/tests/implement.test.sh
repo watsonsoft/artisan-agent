@@ -150,6 +150,24 @@ test_the_skill_runs_the_full_suite_on_the_pc_and_never_ends_a_turn_to_wait() {
   assert_contains "$body" "Never end a turn"
 }
 
+test_the_skill_runs_worker_suite_as_a_background_task_and_waits_for_it() {
+  # The full suite outlasts the 600 s foreground Bash limit on the suite host
+  # (882 s on home-wsl, #746), so the worker runs it in the background.
+  local body=
+  body=$(tr '\n' ' ' < "$SKILL")
+  assert_contains "$body" 'worker-suite.sh run --timeout-minutes 30` as a background task'
+  assert_contains "$body" "completion notice"
+}
+
+test_the_skill_says_the_suite_limit_caps_the_suite_host_too() {
+  # #763: --timeout-minutes caps a suite-host run too, so the skill's limit
+  # sits above the suite's 882 s there and says what a stopped run means.
+  local body=
+  body=$(tr '\n' ' ' < "$SKILL")
+  assert_not_contains "$body" "caps only the CI path"
+  assert_contains "$body" "timed_out: true"
+}
+
 test_the_checker_rejects_a_file_that_is_not_json() {
   echo "status: complete" > notes.txt
   assert_status 1 "$CHECK" notes.txt
@@ -219,6 +237,21 @@ test_the_checker_accepts_a_record_whose_only_check_is_the_suite() {
   example_record | jq '.checks = {recorded: true, results: [], not_run: ["make lint: no tool here"]}' > other-not-run.json
   out=$("$CHECK" other-not-run.json || true)
   assert_contains "$out" "checks: recorded checks, but none ran"
+}
+
+test_the_checker_accepts_what_checks_sh_writes_when_the_only_recorded_check_is_the_suite() {
+  # #769: the record's checks are checks.sh run --worker's own output, not a
+  # hand-written not_run line, so a change to its wording shows up here.
+  mkdir -p p
+  printf '## Checks\n\n- `./test.sh`: the suite\n' >p/CODING_STANDARDS.md
+  printf '#!/bin/sh\nexit 1\n' >p/test.sh
+  chmod +x p/test.sh
+  local checks= out=
+  checks=$(ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$PLUGIN_ROOT/scripts/checks.sh" run --worker --dir p --in p) \
+    || fail "checks.sh run --worker failed: $checks"
+  assert_eq "[]" "$(printf '%s' "$checks" | jq -c .results)" "the worker skipped the suite check"
+  example_record | jq --argjson c "$checks" '.checks = $c' > suite-from-checks-sh.json
+  out=$("$CHECK" suite-from-checks-sh.json) || fail "a record whose only recorded check is the suite was refused: $out"
 }
 
 test_the_skill_runs_the_recorded_checks_through_the_one_reader() {

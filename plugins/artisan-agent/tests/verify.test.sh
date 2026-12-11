@@ -1075,3 +1075,60 @@ EOF2
   judge_verifier 1
   grep -q "Spot check disagreed" "$FAKE_GH_DIR"/issue-*.json || fail "the mismatch was not filed"
 }
+
+# #613: the verifier's brief names the ADRs that govern the ticket and has it
+# judge the work against them.
+test_v_the_verifier_brief_names_the_adrs_that_govern_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  local prompt=; prompt=$(cat "$RUN_DIR/prompts/verify-1.1.md")
+  assert_contains "$prompt" "- ADRs that govern this ticket"
+  assert_contains "$prompt" "judge the work against each"
+  assert_contains "$prompt" "  - $PROJECT/docs/adr/0007-ci-provider-seam.md: CI goes through a provider seam (its subject: merge gate + CI)"
+  case "$prompt" in *0001-unrelated*) fail "an ADR the ticket doesn't touch was named" ;; esac
+}
+
+# #745: a worker can move its branch and rewrite the result after the sweep
+# took it (#760 narrows this to a runner that died early). Verification reads
+# the final one.
+move_worker_branch() {
+  local tip=
+  tip=$(git -C "$PROJECT" commit-tree -p agent/1 -m "merge the integration branch" "agent/1^{tree}")
+  git -C "$PROJECT" update-ref refs/heads/agent/1 "$tip"
+  printf '%s\n' "$tip"
+}
+
+test_v_a_result_rewritten_before_the_worker_exits_is_verified_on_its_final_commit() {
+  setup_wave
+  returned_ticket
+  local tip=
+  tip=$(move_worker_branch)
+  jq --arg c "$tip" '.commit = $c' "$RUN_DIR/results/1.1.result.json" >"$TEST_TMPDIR/r.json"
+  mv "$TEST_TMPDIR/r.json" "$RUN_DIR/results/1.1.result.json"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_eq returned "$(state_get '.tickets["1"].status')" "not blocked"
+  assert_eq "$tip" "$(state_get '.tickets["1"].verifications[0].commit')"
+  assert_eq "$tip" "$(state_get '.tickets["1"].result.commit')" "the state takes the final result's commit"
+}
+
+test_v_a_result_that_does_not_name_the_branch_tip_after_exit_is_still_refused() {
+  setup_wave
+  returned_ticket
+  move_worker_branch >/dev/null
+  assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+}
+
+test_v_a_result_rewritten_to_failed_before_the_worker_exits_is_a_failed_attempt() {
+  setup_wave
+  returned_ticket
+  jq '.status = "failed" | .notes = "the suite went red after the merge"' "$RUN_DIR/results/1.1.result.json" >"$TEST_TMPDIR/r.json"
+  mv "$TEST_TMPDIR/r.json" "$RUN_DIR/results/1.1.result.json"
+  assert_status 6 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq queued "$(state_get '.tickets["1"].status')" "retried by a fresh worker"
+  assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "final result says failed"
+  assert_eq 0 "$(state_get '.tickets["1"].verifications // [] | length')"
+}

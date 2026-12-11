@@ -496,15 +496,94 @@ test_ws_checks_already_ledgered_for_the_commit_are_not_run_again() {
   assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
 }
 
-test_ws_a_failed_ledgered_check_makes_the_suite_red_without_a_rerun() {
+# Only a green entry is reused (#723): a red one runs again, so a flaky
+# failure can be rerun on the same tree without a new commit.
+test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
   git -C "$W" commit -q -am "two checks, one red"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  rm -f "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 7 "$RC" "$OUT"
-  assert_eq "ledger false" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+  assert_eq "home-wsl false false 1" "$(jq -r '"\(.where) \(.passed) \(.command) \(.ledger_reused | length)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
+}
+
+test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && ./suite.sh`: proven to fail on 2026-11-22, breaking: x\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "a flaky suite"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  touch "$TEST_TMPDIR/flaky"
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  rm "$TEST_TMPDIR/flaky"; rm -f "$TEST_TMPDIR/ran"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+# A green joined rerun is ledgered under each check's own command too (#740),
+# so a third run on the same tree finds every check green and runs nothing.
+test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && echo a`: proven to fail on 2026-11-22, breaking: x\n- `test ! -e %s/flaky && echo b`: proven to fail on 2026-11-22, breaking: y\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two flaky checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  touch "$TEST_TMPDIR/flaky"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  rm "$TEST_TMPDIR/flaky"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the red checks ran again, joined"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "ledger true 2" "$(jq -r '"\(.where) \(.passed) \(.ledger | length)"' <<<"$OUT")" "each check's green entry is reused"
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+# The same when one check is reused and the other two rerun joined (#740).
+test_ws_a_green_joined_rerun_beside_a_reused_check_is_ledgered_under_each_command() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `echo ok`: proven to fail on 2026-11-22, breaking: w\n- `test ! -e %s/flaky && echo a`: proven to fail on 2026-11-22, breaking: x\n- `test ! -e %s/flaky && echo b`: proven to fail on 2026-11-22, breaking: y\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "one steady check, two flaky"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  touch "$TEST_TMPDIR/flaky"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  rm "$TEST_TMPDIR/flaky"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true 1" "$(jq -r '"\(.where) \(.passed) \(.ledger_reused | length)"' <<<"$OUT")" "two checks rerun joined, one reused"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "ledger true 3" "$(jq -r '"\(.where) \(.passed) \(.ledger | length)"' <<<"$OUT")" "every check's green entry is reused"
+  assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+# A red joined rerun can't say which check failed, so it adds no entry under a
+# check's own command (#740).
+test_ws_a_red_joined_rerun_adds_no_entry_under_a_checks_own_command() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `echo a`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks, one red"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command 'echo a' | jq length)"
+  assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command false | jq length)"
+  : >"$FAKE_SSH_LOG"; ws_run
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "home-wsl 0" "$(jq -r '"\(.where) \(.ledger_reused | length)"' <<<"$OUT")" "both checks run again, none reused"
+  assert_contains "$(jq -r .command <<<"$OUT")" "echo a"
+  assert_contains "$(jq -r .command <<<"$OUT")" "false"
+  [ -s "$FAKE_SSH_LOG" ] || fail "nothing sent to the host on the next run"
 }
 
 test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
@@ -561,6 +640,34 @@ test_ws_a_check_the_host_lacks_a_capability_for_is_left_out_and_named() {
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "left out ./ksp.sh (needs: ksp; home-wsl lacks ksp)"
 }
 
+# A red entry for a check the host can't run stands: nothing can rerun it
+# there, so the record stays red (#723).
+test_ws_a_red_ledgered_check_the_host_cannot_run_keeps_the_suite_red() {
+  needs_project ksp
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  echo "1 failed" >"$TEST_TMPDIR/ksp.log"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" record --dir "$W" --in "$W" --commit "$(git rev-parse HEAD)" \
+    --command ./ksp.sh --exit-code 1 --log "$TEST_TMPDIR/ksp.log" --seconds 1 >/dev/null) || fail "could not ledger ./ksp.sh"
+  ws_run
+  assert_eq 7 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
+  assert_eq "false ./ksp.sh 1" "$(jq -r '"\(.passed) \(.left_out[0].command) \(.ledger_reused | length)"' <<<"$OUT")"
+}
+
+test_ws_a_green_joined_run_ledgers_no_entry_for_a_check_the_host_left_out() {
+  needs_project ksp
+  printf -- '- `echo lint ok`: proven to fail on 2026-11-22, breaking: y\n' >>"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "a third check"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  for c in ./suite.sh 'echo lint ok'; do
+    assert_eq 1 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command "$c" | jq length)" "$c ledgered on its own"
+  done
+  assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command ./ksp.sh | jq length)" "the left-out check"
+}
+
 test_ws_a_check_whose_needs_the_host_meets_still_runs() {
   needs_project ksp
   # the host's own host.json, not the worker's
@@ -610,4 +717,70 @@ test_ws_checks_that_cannot_be_read_run_nothing() {
   ws_run --command ./ksp.sh
   assert_eq 1 "$RC" "$OUT"
   [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran without knowing the needs"
+}
+
+# #763: --timeout-minutes caps a suite-host run as it caps a CI run, counting
+# the clone and the setup. ARTISAN_SUITE_TIMEOUT_SECONDS stands in for the
+# minutes in a test. A run stopped at the limit is no verdict (19), never passed.
+slow_suite() {
+  printf '#!/bin/sh\nsleep %s\necho "10 passed, 0 failed"\n' "$1" >"$W/suite.sh"
+  git -C "$W" commit -q -am "a slow suite"
+}
+
+test_ws_on_the_suite_host_a_suite_past_timeout_minutes_is_stopped_as_a_timeout() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  slow_suite 30
+  local t0=$SECONDS
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true null true" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.timed_out)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 2 seconds"
+  assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
+}
+
+test_ws_the_timeout_counts_the_setup_too() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup 'sleep 30'
+  local t0=$SECONDS
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 15 ] || fail "the setup was not stopped at the run's limit"
+  assert_eq 19 "$RC" "$OUT"
+  assert_eq "true null" "$(jq -r '"\(.timed_out) \(.reason)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran after the limit"
+}
+
+test_ws_over_ssh_a_suite_past_timeout_minutes_is_stopped_too() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  slow_suite 30
+  local t0=$SECONDS
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
+  assert_eq 19 "$RC" "$OUT"
+  assert_eq true "$(jq -r .timed_out <<<"$OUT")"
+}
+
+test_ws_a_suite_within_timeout_minutes_is_unchanged() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  ws_run --timeout-minutes 9
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true true 10 null" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
+test_ws_a_setup_stopped_at_the_run_limit_does_not_keep_running() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup "sleep 4; touch '$TEST_TMPDIR/setup-finished'"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=1 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT"
+  sleep 5
+  [ ! -e "$TEST_TMPDIR/setup-finished" ] || fail "the setup kept running after the run was stopped"
+}
+
+test_ws_a_suite_that_exits_124_itself_within_the_limit_is_red_not_a_timeout() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  printf '#!/bin/sh\necho "9 passed, 1 failed"\nexit 124\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite whose own timeout fired"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "false null" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
 }

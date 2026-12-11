@@ -55,10 +55,10 @@ while [ $# -gt 0 ]; do
     *) NAMED+=("${1#\#}"); shift ;;
   esac
 done
-printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || die "--repo must be owner/name, got \"$REPO\""
+grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<<"$REPO" || die "--repo must be owner/name, got \"$REPO\""
 [ "${#NAMED[@]}" -gt 0 ] || usage
 for n in "${NAMED[@]}"; do
-  printf '%s' "$n" | grep -Eq '^[0-9]+$' || die "\"$n\" is not an issue number"
+  grep -Eq '^[0-9]+$' <<<"$n" || die "\"$n\" is not an issue number"
 done
 
 # The body's blockers, one parser for tickets and plans: the refs on the first
@@ -111,7 +111,7 @@ for n in "${NAMED[@]}"; do
       || die "cannot read the blockers of plan #$n: unreadable answer"
     closed_blockers=$(jq -r '.[] | select((.state | ascii_downcase) != "open") | .number' <<<"$blockers")
   else
-    printf '%s' "$blockers" | grep -Eq 'HTTP 404|Not Found' \
+    grep -Eq 'HTTP 404|Not Found' <<<"$blockers" \
       || die "cannot read the blockers of plan #$n: $blockers"
     open_blockers=$(body_blockers "$n" plan | jq -r '.[]') || exit 1
     closed_blockers=$(body_blockers "$n" plan closed | jq -r '.[]') || exit 1
@@ -154,7 +154,7 @@ ticket_blockers() { # number: prints a JSON array of open blocker numbers
     return 0
   fi
   err=$deps
-  printf '%s' "$err" | grep -Eq 'HTTP 404|Not Found' \
+  grep -Eq 'HTTP 404|Not Found' <<<"$err" \
     || die "cannot read the blockers of #$n: $err"
   # No native dependencies here: the "Blocked by" line or section in the body.
   body_blockers "$n" ticket

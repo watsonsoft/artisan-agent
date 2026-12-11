@@ -33,10 +33,12 @@
 #       #146), and (Run chat) the plan to start now
 #       when the run lock is free. Prints Markdown, then `ACTION <verb> ...`
 #       lines for the chat to act on, then `notify: <text>` when --idle (the
-#       terminal is idle) and a decision is waiting that no earlier sweep
-#       notified, or at once, idle or not, when an orchestrator exited
-#       without finishing its wave (an `orchestrator-exit` decision: the
-#       line names its cause and tickets). A chat sends `notify:` as a push
+#       terminal is idle) and a gate, plan or triage item is waiting that no
+#       earlier sweep notified. A run decision waiting for the Artisan (budget,
+#       usage reserve, gate, an orchestrator that exited without finishing its
+#       wave) gets its own `notify:` line at once, idle or not, naming the run,
+#       the decision and the answer it needs, and only on the first sweep that
+#       sees it (#171, #701). A chat sends each `notify:` line as a push
 #       notification.
 #   chats.sh due [--chat C] [--project DIR]
 #       exit 0 if the chat's last sweep was at least sweep_minutes ago (or
@@ -506,25 +508,35 @@ sweep_decisions() { # Run chat only: decisions waiting in a live run's state fil
     n=$(jq -r '[(.decisions // [])[] | select(.status == "waiting")] | length' "$f" 2>/dev/null) || continue
     [ "${n:-0}" -gt 0 ] || continue
     echo "- Run $run has $n decision(s) waiting for the Artisan (\`wave.sh status\`)."
-    WAITING_KEYS="$WAITING_KEYS""decisions-$run-$n "
-    WAITING_TEXT="$WAITING_TEXT""$n decision(s) waiting in run $run; "
-    sweep_orchestrator_exits "$f" "$run"
+    sweep_run_decisions "$f" "$run"
   done
 }
 
-# An orchestrator that exited without finishing its wave (#171) is never left
-# for an idle terminal: it notifies at once, naming the cause and the tickets.
-sweep_orchestrator_exits() { # state-file run-id
-  local id="" text="" lines=""
-  lines=$(jq -r '(.decisions // [])[] | select(.kind == "orchestrator-exit" and .status == "waiting")
-    | "\(.id)\t" + "the orchestrator for wave \(.wave) exited without finishing it (\(.cause)"
-      + (if (.tickets | length) > 0 then ": " + (.tickets | map("#" + .) | join(", ")) else "" end) + ")"' "$1" 2>/dev/null) || return 0
-  while IFS="$(printf '\t')" read -r id text; do
+# A run parked on the Artisan (budget, usage reserve, gate, an orchestrator's
+# unclean exit, #171) is never left for an idle terminal (#701): each waiting
+# decision notifies at once, idle or not, in its own line naming the decision
+# and the answer it needs, and only once (the chat's record keeps its key).
+sweep_run_decisions() { # state-file run-id
+  local id="" kind="" text="" answer="" lines="" tab=
+  tab=$(printf '\t')
+  lines=$(jq -r '(.decisions // [])[] | select(.status == "waiting")
+    | "\(.id)\t\(.kind // "none")\t"
+      + (if .kind == "orchestrator-exit" then
+           "the orchestrator for wave \(.wave) exited without finishing it (\(.cause)"
+           + (if ((.tickets // []) | length) > 0 then ": " + (.tickets | map("#" + tostring) | join(", ")) else "" end) + ")."
+         else ([.question, .kind, "a decision"] | map(select(. != null) | tostring | split("\n")[0] // "" | gsub("\t"; " "))
+               | map(select(. != "")) | first
+               | if test("[.?!]$") then . else . + "." end) end)
+      + "\t"
+      + (((.options // []) | map(tostring)) as $o
+         | if ($o | length) == 0 then "see wave.sh status"
+           elif ($o | length) == 1 then $o[0]
+           else ($o[:-1] | join(", ")) + " or " + $o[-1] end)' "$1" 2>/dev/null) || return 0
+  while IFS="$tab" read -r id kind text answer; do
     [ -n "$id" ] || continue
-    echo "- Run $2: $text."
-    WAITING_KEYS="$WAITING_KEYS""orchestrator-exit-$2-$id "
-    URGENT_KEYS="$URGENT_KEYS""orchestrator-exit-$2-$id "
-    WAITING_TEXT="$WAITING_TEXT""run $2: $text; "
+    [ "$kind" != orchestrator-exit ] || echo "- Run $2: $text"
+    DECISION_NOTIFY="$DECISION_NOTIFY""decision-$2-$id${tab}run $2 needs decision $id: $text Answer: $answer
+"
   done <<<"$lines"
 }
 
@@ -542,7 +554,8 @@ sweep_triage() {
       | {number, title: $t,
          urgent: ($t | test("^(Open decision in|Question from) #")),
          who: (if ($b | test("^> \\*Filed by ")) then ($b | split("\n")[0] | sub("^> \\*Filed by "; "") | sub(":.*$"; ""))
-               elif ($t | test("^Finding from #")) then ("the worker of #" + ($t | sub("^Finding from #"; "") | sub(":.*$"; "")) + " (a finding)")
+               elif ($t | test("^Finding from #")) then ((if ($b | test("^Found by the verifier of #")) then "the verifier of #" else "the worker of #" end) + ($t | sub("^Finding from #"; "") | sub(":.*$"; "")) + " (a finding)")
+               elif ($t | test("^Finding from [^#\\s:][^:]*:")) then (($t | sub("^Finding from "; "") | sub(":.*$"; "")) + " (a finding)")
                elif ($t | test("^Retro")) then "a retro"
                else "a person" end),
          run: (($b | capture("\\(run (?<r>[^)]+)\\)") | .r) // "")}]
@@ -568,9 +581,9 @@ sweep_triage() {
 cmd_sweep() {
   need_repo
   ACTIONS=$(mktemp "${TMPDIR:-/tmp}/chats-actions.XXXXXX")
-  WAITING_KEYS="" WAITING_TEXT="" URGENT_KEYS=""
+  WAITING_KEYS="" WAITING_TEXT="" DECISION_NOTIFY=""
   trap 'rm -f "$ACTIONS"' EXIT
-  local key= fresh="" notified= urgent=0
+  local key= fresh="" notified= text=
   echo "# Sweep ($(chat_name))"
   echo
   sweep_gates
@@ -591,15 +604,25 @@ cmd_sweep() {
   for key in $WAITING_KEYS; do
     case " $notified " in
       *" $key "*) ;;
-      *) fresh="$fresh $key"
-         case " $URGENT_KEYS " in *" $key "*) urgent=1 ;; esac ;;
+      *) fresh="$fresh $key" ;;
     esac
   done
-  # An orchestrator's unclean exit notifies at once, idle or not (#171).
-  if { [ "$IDLE" = 1 ] || [ "$urgent" = 1 ]; } && [ -n "$fresh" ]; then
+  if [ "$IDLE" = 1 ] && [ -n "$fresh" ]; then
     echo "notify: Artisan Agent: ${WAITING_TEXT%; }"
-    mem_set --arg add "$fresh" '.notified = (((.notified // []) + ($add | split(" ") | map(select(. != "")))) | unique)'
   fi
+  [ "$IDLE" = 1 ] || fresh=""
+  # A run parked on the Artisan notifies at once, idle or not, one line per
+  # decision (#171, #701).
+  while IFS="$(printf '\t')" read -r key text; do
+    [ -n "$key" ] || continue
+    WAITING_KEYS="$WAITING_KEYS$key "
+    case " $notified " in
+      *" $key "*) ;;
+      *) echo "notify: Artisan Agent: $text"
+         fresh="$fresh $key" ;;
+    esac
+  done <<<"$DECISION_NOTIFY"
+  [ -z "$fresh" ] || mem_set --arg add "$fresh" '.notified = (((.notified // []) + ($add | split(" ") | map(select(. != "")))) | unique)'
   mem_set --argjson now "$(state_now)" --arg keys "$WAITING_KEYS" '.last_sweep = $now | .notified = ((.notified // []) | map(select(. as $k | ($keys | split(" ") | index($k)))))
 '
 }

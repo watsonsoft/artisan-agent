@@ -78,6 +78,7 @@ When `wave.sh status` says `done`, run `end-gate.sh status <run>`. It says `due`
    - when it doubles as the slice gate, the slice packet over every merged ticket (decision cards, uncertainties, evidence by criterion); otherwise the tickets and their outcomes;
    - **the deferred gates** of both kinds, still waiting here (`gate-action.sh deferred`);
    - **the open decisions raised at gates** (`gate-action.sh triage`, #232) that the Decision chat hasn't ruled on: each with its ticket, its gate and the card or uncertainty it came from;
+   - **the findings and questions** the run logged, each with what became of it (`findings.sh table`, #603);
    - **the Human checks**: every one still open, with the build to try, and every one deferred past the run with who deferred it and why;
    - **the cards carried from gates closed on GitHub** (`gate.sh carried`, #73);
    - **the PRs to `main`**: the boundary and where it came from;

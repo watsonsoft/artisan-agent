@@ -66,6 +66,9 @@ if [ -n "${WORKER_SIBLING:-}" ]; then
 fi
 # WORKER_SEES names a file for what the state says of #1 as the worker starts.
 [ -z "${WORKER_SEES:-}" ] || jq -c '.tickets["1"] | {wave, worktree}' "$ARTISAN_RUN_DIR/state.json" >"$WORKER_SEES"
+# WORKER_FINDING=1 logs a finding as it starts, as a worker does (#603).
+[ -z "${WORKER_FINDING:-}" ] \
+  || echo '{"title": "the parser drops tabs", "why": "tabs vanish from the output", "blocks": ["2"]}' >>"$ARTISAN_FINDINGS_FILE"
 sleep "${WORKER_SLEEP:-0}"
 echo "${WORKER_TEXT:-hi}" >"${WORKER_FILE:-hello.txt}"
 git add -A && git commit -q --allow-empty -m "worker"
@@ -1336,6 +1339,64 @@ test_wait_reports_unreadable_and_parked_gates_once() {
   assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
 }
 
+# #603: findings and questions the sweep logs while the orchestrator runs wake
+# the waiter, all of them on one wake and each only once; the orchestrator
+# carries on.
+test_wait_relays_findings_logged_mid_wave_batched_and_once_each() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=2
+  start_and_launch
+  wait_for_dispatch
+  "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 1 >/dev/null 2>&1 || true
+  jq '.findings += [{from: "1", seq: 1, wave: 1, title: "the parser drops tabs", why: "w", blocks: ["2"]},
+      {from: "1", seq: 2, wave: 1, kind: "question", ticket: "88", asked_by: "1", criterion: "3",
+       title: "Question #88: which copy?", why: "q", blocks: []}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  local out=""
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)
+  assert_contains "$out" "finding from #1: the parser drops tabs (why: w)"
+  assert_contains "$out" "question from #1: Question #88: which copy? (why: q)"
+  assert_contains "$out" "orchestrator: still running (wave 1"
+  [ ! -f "$ORCH_EXIT" ] || fail "the orchestrator stopped at the findings"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
+# #603: a finding logged before the first waiter started is still relayed once.
+test_the_first_wait_relays_findings_logged_before_it() {
+  setup_wave
+  export WORKER_SLEEP=20 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  start_and_launch
+  wait_for_dispatch
+  jq '.findings += [{from: "1", seq: 1, wave: 1, title: "an early fact", why: "w", blocks: []}]' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  assert_contains "$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 30)" "finding from #1: an early fact"
+  assert_status 3 "$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 0
+}
+
+# #603: a worker's finding wakes the wait while the worker still builds; it
+# changes no ticket's status and opens no gate or decision, and the wave
+# carries on to merge the ticket.
+test_a_finding_wakes_the_wait_and_the_wave_still_merges() {
+  setup_wave
+  export WORKER_FINDING=1 WORKER_SLEEP=15 ARTISAN_WAIT_INTERVAL=1 ARTISAN_FINDINGS_SETTLE=1
+  local asked='{statuses: (.tickets | map_values(.status)),
+    decisions: [.decisions[]? | select(.status == "waiting")],
+    gates: [.review_gates, .exception_gates, .overrun_gates, .end_gate, .halted, .merge_gate, .ci_park]}'
+  local out="" before=""
+  start_and_launch
+  wait_for_dispatch
+  before=$(state_get "$asked")
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 60)
+  assert_contains "$out" "finding from #1: the parser drops tabs (why: tabs vanish from the output)"
+  assert_contains "$out" "orchestrator: still running (wave 1"
+  assert_eq "$before" "$(state_get "$asked")" "the finding changed no status and opened no gate or decision"
+  assert_eq in_flight "$(state_get '.tickets["1"].status')"
+  out=$("$SCRIPTS/wave.sh" wait "$RUN_DIR" --timeout 90)
+  assert_not_contains "$out" "finding from"
+  assert_contains "$out" "orchestrator: completed - (wave 1, attempt 1)"
+  assert_eq merged "$(state_get '.tickets["1"].status')" "the wave carried on and merged #1"
+}
+
 # #237: the wait step comes from the scripts, not only the skill text a chat holds.
 test_launch_names_the_wait_and_status_says_when_no_waiter_runs() {
   setup_wave
@@ -1536,4 +1597,51 @@ test_the_worker_brief_with_no_suite_host_and_a_gate_workflow_allows_the_ci_run()
   start_and_launch
   wait_for "$ORCH_EXIT" 60
   assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "No suite host is set: worker-suite.sh run runs your full suite as a CI run on agent/1, pushing it through worker-ci.sh, so that push is allowed."
+}
+
+# #613: the worker's brief names the ADRs that govern the ticket, read from the
+# main checkout's docs/adr at dispatch, so one written after the ticket counts.
+seed_ci_adr() {
+  mkdir -p "$PROJECT/docs/adr"
+  printf '# CI goes through a provider seam\n\nbody\n' >"$PROJECT/docs/adr/0007-ci-provider-seam.md"
+  printf '# Unrelated\n\nbody\n' >"$PROJECT/docs/adr/0001-unrelated.md"
+  printf '{"0007": {"terms": [["merge gate", "CI"]], "paths": []}, "0001": {"terms": ["queue"], "paths": []}}\n' \
+    >"$PROJECT/docs/adr/subjects.json"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "ADR 0007"
+  jq '.body += "\n\nThe merge gate reads the CI run twice."' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/i.tmp" \
+    && mv "$FAKE_GH_DIR/i.tmp" "$FAKE_GH_DIR/issue-1.json"
+}
+
+test_the_worker_brief_names_the_adrs_that_govern_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  local prompt=; prompt=$(cat "$RUN_DIR/prompts/1.1.md")
+  assert_contains "$prompt" "- ADRs that govern this ticket"
+  assert_contains "$prompt" "  - $PROJECT/docs/adr/0007-ci-provider-seam.md: CI goes through a provider seam (its subject: merge gate + CI)"
+  case "$prompt" in *0001-unrelated*) fail "an ADR the ticket doesn't touch was named" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}
+
+test_the_worker_brief_names_no_adrs_when_none_govern_the_ticket() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  case "$(cat "$RUN_DIR/prompts/1.1.md")" in *"ADRs that govern"*) fail "named ADRs with none on disk" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}
+
+# The pipeline's own comments (the run's "in run" note names the Decision
+# chat) are not the ticket's subject: only a person's text is matched.
+test_the_worker_brief_ignores_the_pipelines_own_comments_on_the_ticket() {
+  setup_wave
+  seed_ci_adr
+  printf '%s\n' "In run r1. Nothing will touch the queue while it is in the run." "" "<!-- artisan-agent:run r1 -->" \
+    >"$FAKE_GH_DIR/comments-1.md"
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  case "$(cat "$RUN_DIR/prompts/1.1.md")" in *0001-unrelated*) fail "a pipeline comment matched an ADR" ;; esac
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
 }
