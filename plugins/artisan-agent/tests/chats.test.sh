@@ -305,6 +305,17 @@ Needs triage before it can join any run."
   case "$out" in *"timed out (filed by a person)"*) fail "the orchestrator's finding shows as filed by a person" ;; esac
 }
 
+test_a_spot_check_finding_names_the_verifier_as_its_filer() {
+  setup_chats
+  triage_ticket 54 "Finding from #9: the check passes by construction" "Found by the verifier of #9. It blocks no ticket.
+
+Needs triage before it can join any run."
+  local out=""
+  out=$(sweep --chat decision)
+  assert_contains "$out" "- #54 Finding from #9: the check passes by construction (filed by the verifier of #9 (a finding))"
+  case "$out" in *"construction (filed by the worker of #9"*) fail "the spot-check finding shows as filed by the worker" ;; esac
+}
+
 test_open_decisions_and_worker_questions_come_before_other_incoming_tickets() {
   setup_chats
   triage_ticket 50 "Add a thing" "body"
