@@ -143,7 +143,7 @@ Every key is optional. `apply` proves the capture command again by running it on
 
 ## Rerun
 
-A rerun reads what's there: questions whose answers are already recorded aren't asked again (the motivation, an existing `pr-boundaries` line), `apply` adds nothing that's present, `labels` creates nothing that exists, the pre-commit hook is left as it is, and `finish` sees no new commit, removes its worktree and branch, and reports `unchanged`. A check line is matched by its command, so re-proving a check doesn't add it twice.
+A rerun reads what's there: questions whose answers are already recorded aren't asked again (the motivation, an existing `pr-boundaries` line), `apply` adds nothing that's present, `labels` creates nothing that exists, the pre-commit hook is left as it is, and `finish` sees no new commit, removes its worktree and branch, and reports `unchanged`. A check line is matched by its command, so re-proving a check doesn't add it twice. `apply` also rewrites the old keys a project still carries (`migrate`, #561): `team_guardrails_repo` becomes `agent_standards_repo`, a `runs_locally:` on a check line becomes its `needs:`, and `ci_gate.fallback_host` is removed from the config and recorded as this machine's `suite_host` when it names none (it says `kept:` when it does). Until a rerun, the old keys read as before.
 
 ## Tests
 

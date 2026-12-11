@@ -13,6 +13,9 @@
 #                                          origin's host (github, gitlab), else local
 #   project-setup.sh apply WT ANSWERS      add every missing item in the setup worktree WT and
 #                                          commit; ANSWERS is a JSON file (see PROJECT.md)
+#   project-setup.sh migrate WT            rewrite the old keys (#561): team_guardrails_repo to agent_standards_repo,
+#                                          ci_gate.fallback_host to suite_host in host.json, runs_locally to needs;
+#                                          apply runs it, and so can a /artisan-agent:ci rerun before its PR
 #   project-setup.sh labels WT             create the eleven labels missing from the GitHub tracker
 #   project-setup.sh pre-commit [REPO]     install guard/pre-commit.sh (main-checkout fallback)
 #   project-setup.sh hook-probe [REPO]     prints "fires" or "silent": does the plugin's
@@ -700,6 +703,8 @@ EOT
   fi
   echo "tune: the voice agents write in is $VOICE at the repo root; add your own rules under \"## Your own rules\""
 
+  cmd_migrate "$wt"
+
   git -C "$wt" add -A
   if git -C "$wt" diff --cached --quiet; then
     echo "unchanged: nothing to commit"
@@ -707,6 +712,48 @@ EOT
     git_commit "$wt" "Set up Artisan Agent for this project"
     echo "committed: $(git -C "$wt" rev-parse --short HEAD)"
   fi
+}
+
+cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561); old keys read until then
+  local wt=${1:-} f= cs= host= cur= n= tmp= want= have=
+  [ -d "$wt" ] || die "usage: project-setup.sh migrate WT"
+  wt=$(cd "$wt" && pwd); f=$wt/.artisan-agent/config.yml; cs=$wt/CODING_STANDARDS.md
+  tmp=$(mktemp "${TMPDIR:-/tmp}/artisan-migrate.XXXXXX")
+  if [ -f "$f" ]; then
+    # team_guardrails_repo -> agent_standards_repo: renamed, or dropped when the new key already has a value
+    if grep -q '^team_guardrails_repo:' "$f"; then
+      have=$(sed -n 's/^agent_standards_repo:[[:space:]]*//p' "$f" | head -1 | tr -d "\"' ")
+      if [ -n "$have" ]; then
+        { grep -v '^team_guardrails_repo:' "$f" || true; } >"$tmp"
+      else
+        { grep -Ev '^agent_standards_repo:[[:space:]]*(""|'"''"')?[[:space:]]*$' "$f" || true; } | sed 's/^team_guardrails_repo:/agent_standards_repo:/' >"$tmp"
+      fi
+      cp "$tmp" "$f"; n=1
+      echo "changed: team_guardrails_repo is now agent_standards_repo in .artisan-agent/config.yml"
+    fi
+    # ci_gate.fallback_host -> this machine's host.json suite_host, when it names none
+    host=$(awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { sub(/^  fallback_host:[[:space:]]*/, ""); sub(/[[:space:]]+#.*/, ""); gsub(/["'"'"']/, ""); print; exit }' "$f")
+    if [ -n "$host" ] || awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { f = 1 } END { exit !f }' "$f"; then
+      want=$("$ROOT/skills/setup/scripts/machine-setup.sh" suite-host | jq -r '.suite_host // ""')
+      if [ -n "$host" ] && [ -z "$want" ]; then
+        "$ROOT/skills/setup/scripts/machine-setup.sh" suite-host "$host" >/dev/null
+        echo "changed: ci_gate.fallback_host moved to suite_host in this machine's host.json ($host)"
+      elif [ -n "$host" ]; then
+        echo "kept: this machine's suite_host is $want, so ci_gate.fallback_host ($host) is dropped, not copied"
+      fi
+      awk '/^ci_gate:[[:space:]]*$/ { b = 1 } b && /^[^ #]/ && !/^ci_gate:/ { b = 0 } !(b && /^  fallback_host:/)' "$f" >"$tmp"
+      cp "$tmp" "$f"; n=1
+      echo "changed: removed ci_gate.fallback_host from .artisan-agent/config.yml"
+    fi
+  fi
+  if [ -f "$cs" ] && grep -Eq '\(runs_locally: *(always|mac|never)\)' "$cs"; then
+    cur=$(grep -Ec '\(runs_locally: *(always|mac|never)\)' "$cs")
+    sed -E -e 's/ \(runs_locally: *always\)//' -e 's/\(runs_locally: *mac\)/(needs: macos)/' -e 's/\(runs_locally: *never\)/(needs: ci)/' "$cs" >"$tmp"
+    cp "$tmp" "$cs"; n=1
+    echo "changed: runs_locally is now needs in $cur checks in CODING_STANDARDS.md"
+  fi
+  rm -f "$tmp"
+  [ -n "$n" ] || echo "unchanged: no old config keys"
 }
 
 cmd_labels() {
@@ -960,6 +1007,7 @@ case "$cmd" in
   upstream) cmd_upstream "$@" ;;
   begin) cmd_begin "$@" ;;
   apply) [ $# -eq 2 ] || usage; cmd_apply "$@" ;;
+  migrate) [ $# -eq 1 ] || usage; cmd_migrate "$@" ;;
   labels) [ $# -eq 1 ] || usage; cmd_labels "$@" ;;
   pre-commit) cmd_pre_commit "$@" ;;
   hook-probe) cmd_hook_probe "$@" ;;
