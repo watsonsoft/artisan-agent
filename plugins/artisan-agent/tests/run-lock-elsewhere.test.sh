@@ -4,6 +4,8 @@
 
 RL="$PLUGIN_ROOT/scripts/run-lock.sh"
 
+. "$TESTS_DIR/helpers/holder.sh"
+
 gq() { git -c init.defaultBranch=main -c user.name=T -c user.email=t@example.invalid "$@" >/dev/null 2>&1; }
 
 # make_repo: $REPO is a main checkout with an origin ($ORIGIN, bare), and a gh
@@ -139,7 +141,8 @@ test_a_lock_held_here_still_exits_3_without_looking_at_the_remote() {
   make_repo
   push_branch run/p268-1115
   mkdir -p "$REPO/.artisan-agent/runs/r1"
-  sleep 60 >/dev/null 2>&1 & local pid=$!
+  local pid=
+  start_holder pid
   ln -s "$pid" "$REPO/.artisan-agent/runs/r1/state.lock"
   check "$REPO"
   kill "$pid" 2>/dev/null || true

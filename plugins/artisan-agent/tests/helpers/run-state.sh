@@ -4,6 +4,8 @@
 
 SCRIPTS="$PLUGIN_ROOT/scripts"
 
+. "$TESTS_DIR/helpers/holder.sh"
+
 git_quiet() { git -c init.defaultBranch=main -c user.name=Test -c user.email=test@example.invalid "$@" >/dev/null 2>&1; }
 
 # make_project: a git repo in $TEST_TMPDIR/project with the run folder ignored.
@@ -105,15 +107,17 @@ merge_ticket() { # ticket -> prints merge commit
   git -C "$PROJECT" rev-parse run/r1
 }
 
-# A worker stand-in: a long sleep in the background. Prints its pid. Call
-# kill_workers (trap it on EXIT) so no test leaves a process behind.
+# A worker stand-in: a holder (helpers/holder.sh), which lives as long as the
+# test's shell. Prints its pid. Call kill_workers (trap it on EXIT) so no test
+# leaves a process behind.
 start_worker() {
-  sleep 347 >/dev/null 2>&1 &
-  printf '%s\n' "$!" >>"$TEST_TMPDIR/.workers"
-  printf '%s\n' "$!"
+  local p=
+  start_holder p
+  printf '%s\n' "$p" >>"$TEST_TMPDIR/.workers"
+  printf '%s\n' "$p"
 }
 
-# A recorded pid is killed only while it is still a stand-in's sleep: a
+# A recorded pid is killed only while it is still a stand-in (is_holder): a
 # stand-in already gone leaves its pid free for reuse, and under a loaded suite
 # pids wrap within minutes, so a kill by number would end another suite's
 # process (a concurrent verify.sh start, #798). Some tests call this mid-test
@@ -124,7 +128,7 @@ kill_workers() {
   local pid=
   [ -f "$TEST_TMPDIR/.workers" ] || return 0
   for pid in $(cat "$TEST_TMPDIR/.workers"); do
-    [ "$(ps -o args= -p "$pid" 2>/dev/null)" = "sleep 347" ] || continue
+    is_holder "$pid" || continue
     kill -KILL "$pid" 2>/dev/null || true
   done
 }
