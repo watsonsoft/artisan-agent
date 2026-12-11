@@ -137,9 +137,10 @@ test_fb_with_no_runner_signals_a_base_that_never_ran_is_unjudged() {
 }
 
 # fb_polls: the seconds the gate slept between polls of a run, one line each.
-# It runs on weak-files, the weak provider with its branch, run and view
-# operations answered from files rather than the fake gh, so the gate's work
-# costs a fraction of a second (#790). A fake sleep returns at once and records
+# It runs on weak-files, a provider that, like weak, has no API budget, and
+# answers the few operations the gate makes here from files: no fake gh and no
+# GitHub adapter to source on each call, so the gate's work costs a fraction of
+# a second (#790). A fake sleep returns at once and records
 # its argument; its third call concludes the run, so the gate ends after three
 # polls. The deadline lies an hour out and never fires, so the wall clock plays
 # no part (#761 raced it). A gate still polling at the tenth call is stopped,
@@ -148,7 +149,9 @@ fb_polls() {
   local f="$TEST_TMPDIR/ci"
   mkdir -p "$TEST_TMPDIR/bin" "$f"
   cat >"$SCRIPTS/lib/ci-provider-weak-files.sh" <<EOF
-source "\$(dirname "\${BASH_SOURCE[0]}")/ci-provider-weak.sh"
+op_capabilities() {
+  echo '{"provider":"weak-files","rerun_failed":false,"test_report":false,"infra_signals":false,"runner_signals":false,"api_budget":false}'
+}
 op_push_branch() { echo "\$3" >"$f/sha"; }
 op_delete_branch() { :; }
 op_find_run() { :; }
