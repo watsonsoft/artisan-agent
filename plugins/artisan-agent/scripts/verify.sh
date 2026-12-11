@@ -451,6 +451,27 @@ cmd_start() {
     apply '.tickets[$t].verifications[-1] |= (.verdict = "error" | .reason = $r)' --arg t "$t" --arg r "$SETUP_ERR"
     die "the verifier's worktree for #$t: $SETUP_ERR"
   fi
+  # The page-script check (#268): when the diff changes an HTML page, its
+  # scripts are loaded (or the project's page_check_command runs) before the
+  # verifier starts. A red one is recorded with the verification, shown in the
+  # prompt, and fails every criterion at judge time.
+  local pcfile="$RUN_DIR/verify/page-check/$t.$v.json" pcrc=0
+  mkdir -p "$RUN_DIR/verify/page-check"
+  "$SCRIPT_DIR/page-check.sh" run --repo "$wt" --base "$base" --tip "$tip" --file "$MAIN/.artisan-agent/config.yml" \
+    >"$pcfile" 2>"$pcfile.err" || pcrc=$?
+  if [ "$pcrc" -gt 1 ] || ! jq -e '.passed | type == "boolean"' "$pcfile" >/dev/null 2>&1; then
+    jq -n --arg e "$(tail -n 5 "$pcfile.err" 2>/dev/null)" '{checked: false, ran: null, passed: true, pages: [], errors: [], skipped: "the page-script check itself failed: \($e)"}' >"$pcfile"
+  fi
+  apply '.tickets[$t].verifications[-1].page_check = ($pc[0])' --arg t "$t" --slurpfile pc "$pcfile" \
+    || die "could not record #$t's page-script check"
+  {
+    if [ "$(jq -r .checked "$pcfile")" = true ]; then
+      printf -- '- The page-script check (%s) ran on the changed page(s) %s: %s.%s It is judged for you: a red one fails every criterion.\n' \
+        "$(jq -r .ran "$pcfile")" "$(jq -r '[.pages[].file] | join(", ")' "$pcfile")" \
+        "$(jq -r 'if .passed then "passed" else "FAILED" end' "$pcfile")" \
+        "$(jq -r '.errors[] | " \(.file): \(.message)"' "$pcfile")"
+    fi
+  } >>"$prompt"
   read_extra_args
   headless_args "$VERIFIER_TOOLS"
   if ! pid=$("$SCRIPT_DIR/run-ticket.sh" --role verifier --run-dir "$RUN_DIR" --ticket "$id" --attempt "$v" \
@@ -815,6 +836,16 @@ cmd_judge() {
             end)
         end
     end') || die "could not apply the recorded checks to #$t's criteria"
+  # A red page-script check (#268): every criterion is unmet, with the page
+  # and the error as the evidence.
+  local pcheck=
+  pcheck=$(get --arg t "$t" '.tickets[$t].verifications[-1].page_check // null | tojson') || pcheck=null
+  acc=$(printf '%s' "$acc" | jq -c --argjson pc "$pcheck" '
+    if $pc == null or $pc.passed != false then . else
+      map(.met = false | del(.human) | del(.gate)
+        | .evidence = ((.evidence | objects // {})
+            + {why: ("page-script check failed: " + ($pc.errors | map("\(.file): \(.message)") | join("; ")))}))
+    end') || die "could not apply the page-script check to #$t's criteria"
   shortstat=$(git -C "$MAIN" diff --shortstat "$base...$commit" | sed 's/^ *//')
   files=$(git -C "$MAIN" diff --numstat "$base...$commit" \
     | awk -F '\t' '{ printf "%s%s +%s -%s", (NR > 1 ? ", " : ""), $3, $1, $2 }')
