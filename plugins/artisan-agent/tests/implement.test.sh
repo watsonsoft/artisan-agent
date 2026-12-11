@@ -239,6 +239,21 @@ test_the_checker_accepts_a_record_whose_only_check_is_the_suite() {
   assert_contains "$out" "checks: recorded checks, but none ran"
 }
 
+test_the_checker_accepts_what_checks_sh_writes_when_the_only_recorded_check_is_the_suite() {
+  # #769: the record's checks are checks.sh run --worker's own output, not a
+  # hand-written not_run line, so a change to its wording shows up here.
+  mkdir -p p
+  printf '## Checks\n\n- `./test.sh`: the suite\n' >p/CODING_STANDARDS.md
+  printf '#!/bin/sh\nexit 1\n' >p/test.sh
+  chmod +x p/test.sh
+  local checks= out=
+  checks=$(ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$PLUGIN_ROOT/scripts/checks.sh" run --worker --dir p --in p) \
+    || fail "checks.sh run --worker failed: $checks"
+  assert_eq "[]" "$(printf '%s' "$checks" | jq -c .results)" "the worker skipped the suite check"
+  example_record | jq --argjson c "$checks" '.checks = $c' > suite-from-checks-sh.json
+  out=$("$CHECK" suite-from-checks-sh.json) || fail "a record whose only recorded check is the suite was refused: $out"
+}
+
 test_the_skill_runs_the_recorded_checks_through_the_one_reader() {
   local body=
   body=$(tr '\n' ' ' < "$SKILL")

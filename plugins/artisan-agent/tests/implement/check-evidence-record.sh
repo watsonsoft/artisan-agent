@@ -25,7 +25,7 @@ problems=$(jq -r '
     if type != "object" or (.recorded | type) != "boolean" then "checks: must be checks.sh run output, with recorded true or false"
     elif (.results | type) != "array" then "checks: results must be an array"
     elif .recorded == false and ((.fallback // "") | startswith("no recorded checks") | not) then "checks: no recorded checks, but no fallback saying so"
-    elif .recorded and (.results | length) == 0 and ([(.not_run // [])[] | tostring | select(contains("left to the merge gate"))] | length) == 0 then "checks: recorded checks, but none ran"
+    elif .recorded and (.results | length) == 0 and ([(.not_run // [])[] | tostring | select(test("it is the run.s suite command|left to the merge gate"))] | length) == 0 then "checks: recorded checks, but none ran"
     else (.results | to_entries[] | .key as $i | .value
           | need(.; ["command","passed","result"]; "checks.results[\($i)]")) end),
   (select(has("integration_merge")) | .integration_merge |
