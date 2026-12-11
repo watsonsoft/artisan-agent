@@ -564,7 +564,7 @@ STATE_JQ_DEFS='
     (.plan.attempts_per_ticket + (.tickets[$t].extra_attempts // 0)) as $max
     | .tickets[$t] as $tk
     | (($kind == "not-completed") and (($tk.auto_retry // null) == $tk.attempts)) as $retry_failed
-    | (($tk.attempts - (($tk.steering // []) | length)) >= $max or $retry_failed) as $gate
+    | (($tk.attempts - (($tk.steering // []) | length) - (($tk.requeues // []) | length)) >= $max or $retry_failed) as $gate
     | .tickets[$t] |= (
         .failures += [{attempt: .attempts, reason: $reason, at: $at}
                       + (if $kind == null then {} else {kind: $kind} end)
@@ -688,6 +688,15 @@ STATE_JQ_DEFS='
       .steering = ((.steering // []) + [{attempt: .attempts, note: $note, at: $at}])
       | .pid = null | .status = "queued")
     | event({event: "steered", ticket: $t, attempt: .tickets[$t].attempts, note: $note}; $at);
+  # Lost with its orchestrator (#824): a host restart or the orchestrator
+  # process group dying killed the worker too. The ticket goes back to queued
+  # and the lost attempt is kept in requeues, not failures, so it uses none of
+  # its attempts.
+  def requeued($t; $cause; $at):
+    .tickets[$t] |= (
+      .requeues = ((.requeues // []) + [{attempt: .attempts, reason: $cause, at: $at}])
+      | .pid = null | .status = "queued")
+    | event({event: "requeued", ticket: $t, attempt: .tickets[$t].attempts, reason: $cause}; $at);
   # Work added to a running run (#76): the ticket joins the scope with its
   # estimate, and the run budget grows by the estimate plus the overrun
   # allowance. $r is the approved request: ticket, model, estimate_usd, title?,

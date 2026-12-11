@@ -37,6 +37,54 @@ test_the_last_allowed_attempt_failing_blocks_the_ticket_and_queues_a_decision() 
   assert_eq 10 "$(state_get '.decisions[0].ticket')"
 }
 
+# A host restart kills the orchestrator and its workers together (#824).
+orchestrator_with_runner() { # runner-pid [exit-record-json]
+  mkdir -p "$RUN_DIR/workers/orchestrator-w1.1"
+  printf '%s\n' "$1" >"$RUN_DIR/workers/orchestrator-w1.1/runner.pid"
+  [ -z "${2:-}" ] || printf '%s' "$2" >"$RUN_DIR/results/orchestrator-w1.1.exit.json"
+  jq '.orchestrators = [{id: "orchestrator-w1", wave: 1, attempt: 1, launched_at: 1}]' "$RUN_DIR/state.json" \
+    >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+}
+
+test_workers_lost_with_their_orchestrator_are_requeued_without_using_an_attempt() {
+  init_run
+  local dead=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 5000
+  orchestrator_with_runner "$dead"
+  ARTISAN_NOW=1100 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 0 "$(state_get '.tickets["10"].failures | length')"
+  assert_eq 1 "$(state_get '.tickets["10"].attempts')"
+  assert_eq requeued "$(state_get '[.events[] | select(.ticket == "10")] | last | .event')"
+  assert_eq host-restart "$(state_get '[.events[] | select(.event == "requeued")] | last | .reason')"
+  # The lost attempt did not count: the second attempt can still fail once
+  # (orchestrator alive) and the ticket goes back to queued, not blocked.
+  ARTISAN_NOW=1200 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 5000
+  orchestrator_with_runner "$(start_worker)"
+  ARTISAN_NOW=1300 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 1 "$(state_get '.tickets["10"].failures | length')"
+  kill_workers
+}
+
+test_a_worker_gone_while_its_orchestrator_lives_still_takes_a_failed_attempt() {
+  trap kill_workers EXIT
+  init_run
+  local dead= orch=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  orch=$(start_worker)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 5000
+  orchestrator_with_runner "$orch"
+  ARTISAN_NOW=1100 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 1 "$(state_get '.tickets["10"].failures | length')"
+}
+
 # Seconds per stage (#549): the worker's build, hand-in checks and CI runs.
 test_a_result_records_the_workers_seconds_per_stage() {
   trap kill_workers EXIT

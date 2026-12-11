@@ -4,6 +4,13 @@
 #
 #   project-setup.sh scan [REPO]           facts, one "key<TAB>value..." per line
 #   project-setup.sh begin [REPO]          make or reuse the setup worktree; prints its path
+#   project-setup.sh upstream WT [--tracker github|gitlab|local]
+#                                          carry out upstream's setup-matt-pocock-skills in WT when it
+#                                          hasn't run: install mattpocock-skills (user scope) if this
+#                                          machine lacks it, then add docs/agents/issue-tracker.md,
+#                                          triage-labels.md, domain.md (upstream's own seed templates)
+#                                          and the "## Agent skills" block; the tracker defaults to the
+#                                          origin's host (github, gitlab), else local
 #   project-setup.sh apply WT ANSWERS      add every missing item in the setup worktree WT and
 #                                          commit; ANSWERS is a JSON file (see PROJECT.md)
 #   project-setup.sh labels WT             create the eleven labels missing from the GitHub tracker
@@ -48,6 +55,9 @@ VOICE_IMPORT="@$VOICE"
 DESIGN=DESIGN_STANDARDS.md
 JOURNEY_LINE="- A change to a user journey"
 HOOK_FILE=.claude/hooks/artisan-agent-block-replaced.sh
+HARNESS_BRANCH=artisan/ci-harness   # where /artisan-agent:ci builds; setup's PR carries it
+PLUGINS=${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$CFG/plugins}
+UPSTREAM_PLUGIN=mattpocock-skills@claude-plugins-official
 
 die() { printf 'project-setup.sh: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2; exit 2; }
@@ -288,7 +298,6 @@ open_pr() { # url of an open setup PR, if any
 cmd_begin() {
   local m= wt= base= url=
   m=$(main_of "${1:-.}")
-  upstream_done "$m" || die "upstream's setup has not run here; type /mattpocock-skills:setup-matt-pocock-skills first"
   wt="$(dirname "$m")/$(basename "$m")-wt/artisan-agent-setup"
   if [ -d "$wt" ]; then printf '%s\n' "$wt"; return; fi
   if git -C "$m" remote get-url origin >/dev/null 2>&1; then
@@ -325,13 +334,104 @@ hook_script() { # a self-contained copy of block-replaced.sh with the replacemen
   sed -e '1,/^input=/{/^input=/!d;}' -e 's|^repl=.*guard.sh" replacements|repl=$(printf "%s\\n" "$replacements"|' "$GUARD/block-replaced.sh"
 }
 
+# take_ci_harness wt: /artisan-agent:ci builds its harness on its own branch,
+# cut from wherever the worktree stood. Called from setup, that is the setup
+# branch, so the harness commits (and the checks they recorded) fast-forward
+# onto it and land in setup's one PR; the harness branch is then deleted. A
+# harness branch the worktree isn't on can't be told from one the CI skill
+# built alone (cut from main, waiting for its own PR), so it is only named.
+take_ci_harness() {
+  local wt=$1 head=
+  git -C "$wt" rev-parse -q --verify "refs/heads/$HARNESS_BRANCH" >/dev/null || return 0
+  head=$(git -C "$wt" rev-parse --abbrev-ref HEAD)
+  if [ "$head" != "$HARNESS_BRANCH" ]; then
+    [ -z "$(git -C "$wt" rev-list "HEAD..$HARNESS_BRANCH")" ] ||
+      echo "kept: branch $HARNESS_BRANCH is not in this PR; if the CI skill built it for this setup, merge it into $BRANCH and rerun apply"
+    return 0
+  fi
+  [ -z "$(git -C "$wt" status --porcelain)" ] || die "uncommitted changes on $HARNESS_BRANCH in $wt; commit or remove them, then rerun"
+  git -C "$wt" merge-base --is-ancestor "$BRANCH" HEAD ||
+    die "$HARNESS_BRANCH in $wt was not cut from $BRANCH; merge it yourself"
+  git -C "$wt" checkout -q "$BRANCH"
+  git -C "$wt" merge -q --ff-only "$HARNESS_BRANCH" >/dev/null
+  git -C "$wt" branch -q -d "$HARNESS_BRANCH"
+  echo "changed: took the CI skill's branch $HARNESS_BRANCH into $BRANCH"
+}
+
+upstream_templates() { # the newest installed version's setup-matt-pocock-skills folder, or nothing
+  local d=
+  for d in "$PLUGINS"/cache/claude-plugins-official/mattpocock-skills/*/skills/*/setup-matt-pocock-skills \
+           "$PLUGINS"/cache/claude-plugins-official/mattpocock-skills/*/skills/setup-matt-pocock-skills; do
+    if [ -f "$d/domain.md" ]; then printf '%s\n' "$d"; fi
+  done | awk -F/ '{ for (i = 1; i < NF; i++) if ($i == "mattpocock-skills") v = $(i + 1)
+                    n = split(v, p, "."); k = ""
+                    for (i = 1; i <= 4; i++) k = k sprintf("%08d", (i <= n ? p[i] : 0) + 0)
+                    print k "\t" $0 }' | sort | tail -n 1 | cut -f 2-
+}
+
+# cmd_upstream wt [--tracker KIND]: upstream's setup-matt-pocock-skills is
+# typed-only (disable-model-invocation), so setup can't call it (ADR 0001).
+# Rather than stop, it writes what that skill writes, from that skill's own seed
+# templates in the installed plugin, read live rather than copied here: the
+# tracker doc, the triage labels (artisan-agent's triage reads them) and the
+# single-context domain doc. The "## Agent skills" block follows the shape
+# upstream's SKILL.md gives inline (it ships no file for it). Only what is
+# missing is added; a repo where upstream ran is left alone.
+cmd_upstream() {
+  local wt= kind= url= src= f= label=
+  [ $# -ge 1 ] || usage
+  wt=$1; shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --tracker) [ $# -ge 2 ] || usage; kind=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -d "$wt" ] || die "no worktree at $wt (run begin first)"
+  wt=$(cd "$wt" && pwd)
+  if upstream_done "$wt"; then echo "unchanged: upstream's setup has run here"; return 0; fi
+  if [ -z "$kind" ]; then
+    url=$(git -C "$wt" remote get-url origin 2>/dev/null) || url=
+    case "$url" in *github*) kind=github ;; *gitlab*) kind=gitlab ;; *) kind=local ;; esac
+  fi
+  case "$kind" in github) label=GitHub ;; gitlab) label=GitLab ;; local) label="local markdown" ;; *) die "--tracker is github, gitlab or local, got: $kind" ;; esac
+  src=$(upstream_templates)
+  if [ -z "$src" ]; then
+    "$CLAUDE_BIN" plugin install "$UPSTREAM_PLUGIN" --scope user >&2 ||
+      die "could not install $UPSTREAM_PLUGIN; install it with: claude plugin install $UPSTREAM_PLUGIN --scope user"
+    echo "changed: installed $UPSTREAM_PLUGIN (user scope)"
+    src=$(upstream_templates)
+    [ -n "$src" ] || die "$UPSTREAM_PLUGIN is installed but its setup templates weren't found under $PLUGINS/cache"
+  fi
+  mkdir -p "$wt/docs/agents"
+  if [ ! -e "$wt/docs/agents/issue-tracker.md" ]; then
+    cp "$src/issue-tracker-$kind.md" "$wt/docs/agents/issue-tracker.md"
+    echo "changed: docs/agents/issue-tracker.md from upstream's $(head -n 1 "$src/issue-tracker-$kind.md" | sed 's/^# Issue tracker: //') template"
+  fi
+  for f in triage-labels.md domain.md; do
+    [ -e "$wt/docs/agents/$f" ] && continue
+    cp "$src/$f" "$wt/docs/agents/$f"
+    echo "changed: docs/agents/$f from upstream's template"
+  done
+  f=$wt/$(agents_file "$wt")
+  if ! grep -qs '^## Agent skills' "$f"; then
+    { [ -s "$f" ] && printf '\n'
+      printf '## Agent skills\n\n### Issue tracker\n\nIssues are tracked in %s. See `docs/agents/issue-tracker.md`.\n\n' "$label"
+      printf '### Triage labels\n\nUses the five default triage labels. See `docs/agents/triage-labels.md`.\n\n'
+      printf '### Domain docs\n\nSingle-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.\n'
+    } >>"$f"
+    echo "changed: ${f##*/} has the \"## Agent skills\" block"
+  fi
+}
+
 cmd_apply() {
   local wt=$1 answers=$2 kind= f= login= line= team= boundary= level= item= tmp= check= break_cmd= break_desc= prepare= outcome= proven= who= gate_wf= cur_wf= ws= cur_ws= q= board= cur_board= cc= cur_cc=
   [ -d "$wt" ] || die "no worktree at $wt (run begin first)"
   [ -f "$answers" ] || die "no answers file at $answers"
   command -v jq >/dev/null 2>&1 || die "jq is required"
   wt=$(cd "$wt" && pwd)
-  upstream_done "$wt" || die "upstream's setup has not run here; type /mattpocock-skills:setup-matt-pocock-skills first"
+  upstream_done "$wt" || die "upstream's setup has not run in $wt; run project-setup.sh upstream $wt first"
+  take_ci_harness "$wt"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/artisan-setup.XXXXXX")
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
@@ -734,6 +834,7 @@ cmd_finish() {
   [ -d "$wt" ] || die "no worktree at $wt"
   wt=$(cd "$wt" && pwd); m=$(main_of "$wt")
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "uncommitted changes in $wt; run apply again"
+  take_ci_harness "$wt"
   base=$(base_ref "$m")
   n=$(git -C "$wt" rev-list --count "$base..HEAD")
   if [ "$n" = 0 ]; then
@@ -856,6 +957,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   outside) cmd_outside "$@" ;;
   scan) cmd_scan "$@" ;;
+  upstream) cmd_upstream "$@" ;;
   begin) cmd_begin "$@" ;;
   apply) [ $# -eq 2 ] || usage; cmd_apply "$@" ;;
   labels) [ $# -eq 1 ] || usage; cmd_labels "$@" ;;

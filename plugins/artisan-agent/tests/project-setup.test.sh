@@ -205,14 +205,119 @@ test_existing_repo_keeps_its_own_files_and_only_gains_lines() {
   assert_contains "$c" "$(printf -- '- Schema changes\n- New dependencies\n\n## Style')"
 }
 
-test_setup_refuses_until_upstream_setup_has_run() {
+test_apply_refuses_until_upstream_setup_has_run_in_the_worktree() {
   seed
-  git -C "$P" rm -q docs/agents/issue-tracker.md && git -C "$P" commit -q -m drop
-  local out= rc=0
-  out=$("$PS" begin "$P" 2>&1) || rc=$?
-  assert_eq 1 "$rc"
-  assert_contains "$out" "/mattpocock-skills:setup-matt-pocock-skills first"
+  git -C "$P" rm -q docs/agents/issue-tracker.md && git -C "$P" commit -q -m drop && git -C "$P" push -q origin main
   assert_contains "$("$PS" scan "$P")" "upstream	missing"
+  local wt= out= rc=0
+  wt=$("$PS" begin "$P")
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json" 2>&1) || rc=$?
+  assert_eq 1 "$rc"
+  assert_contains "$out" "run project-setup.sh upstream $wt first"
+}
+
+fake_upstream_cache() { # upstream's seed templates where an installed mattpocock-skills keeps them
+  local d=$CLAUDE_CONFIG_DIR/plugins/cache/claude-plugins-official/mattpocock-skills/1.3.1/skills/engineering/setup-matt-pocock-skills
+  mkdir -p "$d"
+  printf '# Issue tracker: GitHub\n\nUpstream github template.\n\n## Conventions\n\n- **Create an issue**: gh issue create\n' >"$d/issue-tracker-github.md"
+  printf '# Issue tracker: GitLab\n\nUpstream gitlab template.\n' >"$d/issue-tracker-gitlab.md"
+  printf '# Issue tracker: Local Markdown\n\nUpstream local template.\n' >"$d/issue-tracker-local.md"
+  printf '# Triage Labels\n\n| Label in mattpocock/skills | Label in our tracker | Meaning |\n| - | - | - |\n| `needs-triage` | `needs-triage` | x |\n| `needs-info` | `needs-info` | x |\n| `ready-for-agent` | `ready-for-agent` | x |\n| `ready-for-human` | `ready-for-human` | x |\n| `wontfix` | `wontfix` | x |\n' >"$d/triage-labels.md"
+  printf '# Domain Docs\n\nUpstream domain template.\n' >"$d/domain.md"
+}
+
+drop_upstream_setup() { # a new repo: upstream's setup never ran
+  git -C "$P" rm -q -r docs/agents CLAUDE.md && git -C "$P" commit -q -m "no upstream setup" && git -C "$P" push -q origin main
+}
+
+test_setup_carries_out_a_missing_upstream_setup_in_its_own_pr() {
+  seed; fake_upstream_cache; drop_upstream_setup
+  local wt= out=
+  wt=$("$PS" begin "$P") || fail "begin refused a repo with no upstream setup"
+  out=$("$PS" upstream "$wt" --tracker github) || fail "upstream failed: $out"
+  assert_contains "$out" "changed: docs/agents/issue-tracker.md from upstream's GitHub template"
+  "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null || fail "apply refused after upstream ran"
+  "$PS" finish "$wt" >/dev/null
+  assert_contains "$(branch_file docs/agents/issue-tracker.md)" "Upstream github template."
+  assert_contains "$(branch_file docs/agents/domain.md)" "Upstream domain template."
+  assert_contains "$(branch_file docs/agents/triage-labels.md)" '`ready-for-agent`'
+  assert_contains "$(branch_file CLAUDE.md)" "## Agent skills"
+  assert_contains "$(branch_file CLAUDE.md)" "See \`docs/agents/issue-tracker.md\`."
+  [ ! -e "$P/docs/agents" ] || fail "the main checkout was changed"
+}
+
+test_upstream_setup_keeps_what_the_repo_has_and_a_second_run_changes_nothing() {
+  seed; fake_upstream_cache
+  local wt= out=
+  wt=$("$PS" begin "$P")
+  out=$("$PS" upstream "$wt" --tracker github)
+  assert_contains "$out" "unchanged: upstream's setup has run here"
+  assert_eq "" "$(git -C "$wt" status --porcelain)"
+}
+
+test_upstream_setup_installs_mattpocock_skills_when_the_machine_lacks_it() {
+  seed; drop_upstream_setup
+  cat >"$ARTISAN_CLAUDE_BIN" <<EOF
+#!/bin/sh
+echo "\$*" >>"$TEST_TMPDIR/claude-calls"
+[ "\$1 \$2" = "plugin install" ] && . "$TEST_TMPDIR/make-cache.sh"
+exit 0
+EOF
+  chmod +x "$ARTISAN_CLAUDE_BIN"
+  { declare -f fake_upstream_cache; echo fake_upstream_cache; } >"$TEST_TMPDIR/make-cache.sh"
+  local wt=
+  wt=$("$PS" begin "$P")
+  "$PS" upstream "$wt" --tracker local >/dev/null || fail "upstream failed"
+  assert_contains "$(cat "$TEST_TMPDIR/claude-calls")" "plugin install mattpocock-skills@claude-plugins-official --scope user"
+  assert_contains "$(cat "$wt/docs/agents/issue-tracker.md")" "Upstream local template."
+}
+
+test_upstream_setup_picks_the_tracker_from_the_remote() {
+  seed; fake_upstream_cache; drop_upstream_setup
+  git -C "$P" remote set-url origin https://gitlab.example.com/o/p.git
+  git -C "$P" remote set-url --push origin "$TEST_TMPDIR/origin.git"
+  local wt="$TEST_TMPDIR/wt"
+  git -C "$P" worktree add -q -b artisan-agent/setup "$wt" main
+  "$PS" upstream "$wt" >/dev/null || fail "upstream failed"
+  assert_contains "$(cat "$wt/docs/agents/issue-tracker.md")" "Upstream gitlab template."
+}
+
+test_setup_takes_the_ci_skills_harness_branch_into_its_pr() {
+  seed
+  local wt=
+  wt=$("$PS" begin "$P")
+  git -C "$wt" checkout -q -b artisan/ci-harness
+  printf '# Coding standards\n\n## Checks\n\n- `npm test`: proven 2026-12-11 by flipping an assertion\n' >"$wt/CODING_STANDARDS.md"
+  git -C "$wt" add -A && git -C "$wt" commit -q -m "Record the proven CI checks and their waivers"
+  local out=
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "changed: took the CI skill's branch artisan/ci-harness into artisan-agent/setup"
+  "$PS" finish "$wt" >/dev/null
+  assert_contains "$(branch_file CODING_STANDARDS.md)" '`npm test`: proven 2026-12-11'
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null && fail "the harness branch was left behind"
+  return 0
+}
+
+test_a_harness_branch_setup_is_not_on_is_named_not_taken() {
+  seed
+  local wt= out=
+  wt=$("$PS" begin "$P")
+  git -C "$wt" checkout -q -b artisan/ci-harness
+  printf '# Coding standards\n\n## Checks\n\n- `npm test`: proven 2026-12-11 by flipping an assertion\n' >"$wt/CODING_STANDARDS.md"
+  git -C "$wt" add -A && git -C "$wt" commit -q -m "Record the proven CI checks and their waivers"
+  git -C "$wt" checkout -q artisan-agent/setup
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "kept: branch artisan/ci-harness is not in this PR"
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null || fail "the harness branch was deleted"
+}
+
+test_a_harness_branch_the_ci_skill_cut_from_main_is_left_for_its_own_pr() {
+  seed
+  git -C "$P" branch artisan/ci-harness main
+  local wt=
+  wt=$("$PS" begin "$P")
+  "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null || fail "apply refused"
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null || fail "the standalone harness branch was taken"
 }
 
 test_renamed_upstream_label_is_the_one_created() {
@@ -440,6 +545,19 @@ test_scan_finds_candidate_checks() {
 test_setup_skill_asks_exactly_five_questions() {
   local f="$PLUGIN_ROOT/skills/setup/PROJECT.md"
   assert_eq 5 "$(sed -n '/^## The five questions/,/^## /p' "$f" | grep -c '^[0-9]\. \*\*')"
+}
+
+test_setup_skill_hands_off_to_the_ci_skill_and_never_stops_for_upstream() {
+  local f="$PLUGIN_ROOT/skills/setup/PROJECT.md" q4= summary=
+  case "$(cat "$f")" in *"type \`/mattpocock-skills:setup-matt-pocock-skills\` first, and stop"*) fail "setup still stops for upstream" ;; esac
+  assert_contains "$(cat "$f")" 'bash "$ps" upstream "$wt"'
+  q4=$(sed -n '/^## The five questions/,/^## /p' "$f" | grep '^4\. ')
+  assert_contains "$q4" "Hand off to \`/artisan-agent:ci\` inline"
+  assert_contains "$(sed -n '/^## The five questions/,/^## /p' "$f" | grep '^3\. ')" "Agent standards repo"
+  summary=$(grep 'Show one defaults summary' "$f")
+  assert_contains "$summary" "unproven"
+  assert_contains "$summary" "waiver"
+  assert_contains "$summary" "drift line"
 }
 
 seed_workflow() { # name trigger-line
