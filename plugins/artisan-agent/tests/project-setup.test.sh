@@ -525,6 +525,19 @@ test_setup_skill_asks_exactly_five_questions() {
   assert_eq 5 "$(sed -n '/^## The five questions/,/^## /p' "$f" | grep -c '^[0-9]\. \*\*')"
 }
 
+test_setup_skill_hands_off_to_the_ci_skill_and_never_stops_for_upstream() {
+  local f="$PLUGIN_ROOT/skills/setup/PROJECT.md" q4= summary=
+  case "$(cat "$f")" in *"type \`/mattpocock-skills:setup-matt-pocock-skills\` first, and stop"*) fail "setup still stops for upstream" ;; esac
+  assert_contains "$(cat "$f")" 'bash "$ps" upstream "$wt"'
+  q4=$(sed -n '/^## The five questions/,/^## /p' "$f" | grep '^4\. ')
+  assert_contains "$q4" "Hand off to \`/artisan-agent:ci\` inline"
+  assert_contains "$(sed -n '/^## The five questions/,/^## /p' "$f" | grep '^3\. ')" "Agent standards repo"
+  summary=$(grep 'Show one defaults summary' "$f")
+  assert_contains "$summary" "unproven"
+  assert_contains "$summary" "waiver"
+  assert_contains "$summary" "drift line"
+}
+
 seed_workflow() { # name trigger-line
   mkdir -p "$P/.github/workflows"
   printf 'name: CI\non:\n  push:\n%s\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps: []\n' "$2" >"$P/.github/workflows/$1"
