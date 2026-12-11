@@ -646,7 +646,9 @@ quarantined_section() {
   echo
   get -r 'if (.quarantined // []) == [] then "No test was quarantined."
     else "They still run and report, but can'"'"'t fail a gate until their fix ticket closes and their line comes out.\n\n| Test | Fix ticket | Flaked on | CI run |\n|---|---|---|---|\n"
-      + ([.quarantined[] | "| \(.test) | #\(.issue) | \(.label // ("#" + .ticket)) | \(.url) |"] | join("\n")) end'
+      + ([.quarantined | group_by(.test)[]
+          | "| \(.[0].test) | #\(.[-1].issue) | \(map(.label // ("#" + .ticket)) | join(", ")) | \(map(.url) | join(", ")) |"]
+         | join("\n")) end'
 }
 
 human_checks_section() {

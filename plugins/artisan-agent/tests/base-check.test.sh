@@ -139,17 +139,21 @@ test_bc_a_flaky_gate_quarantines_each_failing_test_with_its_run_ticket_and_ci_ur
   assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   local q= n=
   q=$(git -C "$PROJECT" show run/r1:tests/quarantine.txt)
-  assert_eq 3 "$(grep -c ' #[0-9]* flaky in run r1, ticket #1, CI ' <<<"$q")" "$q"
+  # Only the test named in tests/run.sh's form: a Playwright name can't be a line run.sh reads.
+  assert_eq 1 "$(grep -c ' #[0-9]* flaky in run r1, ticket #1, CI ' <<<"$q")" "$q"
   n=$(jq -r --arg t "Flaky test: $RUNSH_TEST" 'select(.title == $t) | .number' "$FAKE_GH_DIR"/issue-*.json)
   [ -n "$n" ] || fail "no fix ticket for $RUNSH_TEST"
   assert_contains "$q" "$RUNSH_TEST #$n flaky in run r1, ticket #1, CI $CI_URL"
   assert_eq '[{"name":"needs-triage"}]' "$(jq -c .labels "$FAKE_GH_DIR/issue-$n.json")"
   assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$n.json")" "$CI_URL"
-  # One fix ticket per test, and the tickets stand in for the flaky finding.
-  assert_eq 3 "$(jq -s '[.[] | select(.title | startswith("Flaky test: "))] | length' "$FAKE_GH_DIR"/issue-*.json)"
-  assert_eq 0 "$(state_get '[.findings[]? | select(.title | startswith("Flaky"))] | length')"
-  # The run remembers them, for the end gate packet.
-  assert_eq 3 "$(state_get '.quarantined | length')"
+  # One fix ticket per quarantined test; the finding names only the others.
+  assert_eq 1 "$(jq -s '[.[] | select(.title | startswith("Flaky test: "))] | length' "$FAKE_GH_DIR"/issue-*.json)"
+  local f=
+  f=$(state_get '[.findings[]? | select(.title | startswith("Flaky"))] | first | .title')
+  assert_contains "$f" "$SAVE_TEST"
+  assert_not_contains "$f" "$RUNSH_TEST"
+  # The run remembers it, for the end gate packet.
+  assert_eq 1 "$(state_get '.quarantined | length')"
   assert_eq "$RUNSH_TEST #$n 1 $CI_URL" \
     "$(jq -r --arg t "$RUNSH_TEST" '.quarantined[] | select(.test == $t) | "\(.test) #\(.issue) \(.ticket) \(.url)"' "$RUN_DIR/state.json")"
 }
@@ -157,13 +161,13 @@ test_bc_a_flaky_gate_quarantines_each_failing_test_with_its_run_ticket_and_ci_ur
 test_bc_a_second_flake_of_a_test_comments_on_its_open_fix_ticket() {
   flaky_with_quarantine
   echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
-  jq -n --arg t "Flaky test: $SAVE_TEST" '{number: 40, title: $t, body: "", state: "open", labels: []}' \
+  jq -n --arg t "Flaky test: $RUNSH_TEST" '{number: 40, title: $t, body: "", state: "open", labels: []}' \
     >"$FAKE_GH_DIR/issue-40.json"
   merge_1
   assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
-  assert_eq 1 "$(jq -s --arg t "Flaky test: $SAVE_TEST" '[.[] | select(.title == $t)] | length' "$FAKE_GH_DIR"/issue-*.json)"
+  assert_eq 1 "$(jq -s --arg t "Flaky test: $RUNSH_TEST" '[.[] | select(.title == $t)] | length' "$FAKE_GH_DIR"/issue-*.json)"
   assert_contains "$(cat "$FAKE_GH_DIR/comments-40.md")" "$CI_URL"
-  assert_contains "$(git -C "$PROJECT" show run/r1:tests/quarantine.txt)" "$SAVE_TEST #40 flaky in run r1"
+  assert_contains "$(git -C "$PROJECT" show run/r1:tests/quarantine.txt)" "$RUNSH_TEST #40 flaky in run r1"
 }
 
 test_bc_a_test_that_fails_on_both_tries_is_not_quarantined() {

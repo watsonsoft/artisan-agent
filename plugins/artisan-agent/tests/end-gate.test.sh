@@ -208,9 +208,12 @@ test_the_end_gate_packet_lists_the_tests_quarantined_in_the_run() {
   assert_contains "$body" "No test was quarantined."
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.quarantined = [
     {test: "ci-fallbacks: test_fb_polls", issue: 50, ticket: "2", label: "#2", run_id: "9001",
-     url: "https://github.com/local/sample/actions/runs/9001", at: 1}]'
+     url: "https://github.com/local/sample/actions/runs/9001", at: 1},
+    {test: "ci-fallbacks: test_fb_polls", issue: 50, ticket: "3", label: "#3", run_id: "9002",
+     url: "https://github.com/local/sample/actions/runs/9002", at: 2}]'
   body=$("$E" packet "$RUN_DIR")
-  assert_contains "$body" "| ci-fallbacks: test_fb_polls | #50 | #2 | https://github.com/local/sample/actions/runs/9001 |"
+  # A test that flaked twice is one row naming both gates.
+  assert_contains "$body" "| ci-fallbacks: test_fb_polls | #50 | #2, #3 | https://github.com/local/sample/actions/runs/9001, https://github.com/local/sample/actions/runs/9002 |"
   assert_not_contains "$body" "No test was quarantined."
 }
 
