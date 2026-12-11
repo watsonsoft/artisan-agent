@@ -31,6 +31,10 @@ problems=$(jq -r '
              or (capture("^(?<c>.*): runs on CI on the branch \\(").c as $c | $on_ci | index($c) != null))] | length) == 0 then "checks: recorded checks, but none ran"
     else (.results | to_entries[] | .key as $i | .value
           | need(.; ["command","passed","result"]; "checks.results[\($i)]")) end),
+  (select(.checks | type == "object") | (.checks.not_run // [])[] | tostring
+    | capture("^(?<c>.*): runs on CI on the branch \\(").c
+    | select(. as $c | $on_ci | index($c) == null)
+    | "checks: \(.) was left to CI, but no ci_runs entry names it"),
   (select(has("integration_merge")) | .integration_merge |
     select(. != null and (type != "object" or (.branch | type) != "string"
       or (.commit | type) != "string" or (.commit | test("^[0-9a-f]{7,40}$") | not)))

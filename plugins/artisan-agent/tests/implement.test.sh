@@ -273,6 +273,10 @@ test_the_checker_accepts_a_lone_check_left_to_ci_only_with_its_ci_run() {
   jq '.ci_runs[0].checks = ["npx playwright test"]' ci-only.json > ci-only-other-run.json
   out=$("$CHECK" ci-only-other-run.json || true)
   assert_contains "$out" "checks: recorded checks, but none ran"
+  # A second check left to CI that no run names ran nowhere either.
+  jq '.checks.not_run += ["./smoke.sh: runs on CI on the branch (needs: ci; this machine lacks ci)"]' ci-only.json > ci-only-one-unrun.json
+  out=$("$CHECK" ci-only-one-unrun.json || true)
+  assert_contains "$out" "checks: ./smoke.sh was left to CI, but no ci_runs entry names it"
 }
 
 test_the_skill_runs_the_recorded_checks_through_the_one_reader() {
