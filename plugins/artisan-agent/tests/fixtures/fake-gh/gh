@@ -44,6 +44,10 @@
 #                         pr-merge-fail-<n> when the test wrote one, or when its base branch was deleted
 #   gh pr edit <n|url> [-R repo] --base B
 #                         sets base in pr-<n>.json
+#   gh api repos/<o>/<r>                          {default_branch: main}
+#   gh api repos/<o>/<r>/git/ref/heads/<b>        main, or a branch made by POST repos/<o>/<r>/git/refs -f ref= -f sha=
+#   gh api repos/<o>/<r>/contents/<path>?ref=<b>  the file's sha; PUT ... --input - (branch, content base64) commits it
+#                         to contents/<branch, / as %>/<path>; a file contents-fail makes every contents call fail
 #   gh api --method DELETE repos/<o>/<r>/git/refs/heads/<branch>
 #                         records the branch in deleted-branches, one per line
 #   gh pr list [-R repo] --state merged --search <sha> --json number,url [-q filter]
@@ -247,6 +251,39 @@ case "${1:-} ${2:-}" in
       jq -cn --arg id "$cid" '{data: {updateIssueComment: {issueComment: {id: $id}}}}'
       exit 0
     fi
+    # The repo's default branch, its refs and its contents (#334): a branch is a
+    # file in refs/ (main always exists), a file committed to one lands in
+    # contents/<branch, / as %>/<path>. The file contents-fail breaks contents.
+    if [[ "$path" =~ ^repos/[^/]+/[^/]+$ ]] && [ "$api_method" = GET ]; then
+      echo '{"default_branch": "main"}'; exit 0
+    fi
+    case "$path" in
+      repos/*/git/ref/heads/*)
+        b=${path#repos/*/git/ref/heads/}
+        if [ "$b" = main ] || [ -f "$FAKE_GH_DIR/refs/${b//\//%}" ]; then echo '{"object": {"sha": "0123456789abcdef0123456789abcdef01234567"}}'; exit 0; fi
+        echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      repos/*/git/refs)
+        if [ "$api_method" = POST ]; then
+          b=
+          for kv in $api_fields; do case "$kv" in ref=*) b=${kv#ref=}; b=${b#refs/heads/} ;; esac; done
+          mkdir -p "$FAKE_GH_DIR/refs"; : >"$FAKE_GH_DIR/refs/${b//\//%}"
+          echo '{}'; exit 0
+        fi ;;
+      repos/*/contents/*)
+        [ ! -e "$FAKE_GH_DIR/contents-fail" ] || { echo "gh: HTTP 500" >&2; exit 1; }
+        cpath=${path#repos/*/contents/}
+        if [ "$api_method" = PUT ]; then
+          req=$( [ "$api_input" = - ] && cat || cat "$api_input" )
+          b=$(printf '%s' "$req" | jq -r .branch)
+          mkdir -p "$FAKE_GH_DIR/contents/${b//\//%}/$(dirname "$cpath")"
+          printf '%s' "$req" | jq -r .content | base64 -d >"$FAKE_GH_DIR/contents/${b//\//%}/$cpath"
+          echo '{}'; exit 0
+        fi
+        b=${cpath#*\?ref=}; cpath=${cpath%%\?*}
+        f="$FAKE_GH_DIR/contents/${b//\//%}/$cpath"
+        [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        echo '{"sha": "blob-'"$(cksum <"$f" | cut -d' ' -f1)"'"}'; exit 0 ;;
+    esac
     if [ "$api_method" = DELETE ]; then
       case "$path" in
         */dependencies/blocked_by/*)
