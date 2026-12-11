@@ -289,6 +289,20 @@ test_alrm_brings_the_deadline_forward() {
   ! alive "$worker" || fail "worker still running after ALRM"
 }
 
+# The sweep reads the session's group from session.pgid (#792), so it can
+# tell the session still runs when its runner was killed.
+test_the_runner_keeps_the_sessions_process_group_id() {
+  setup_run
+  launch sleep
+  wait_for_file "$FAKE_CLAUDE_PID"
+  local worker="" pgid=""
+  worker=$(cat "$FAKE_CLAUDE_PID")
+  pgid=$(ps -o pgid= -p "$worker" | tr -d ' ')
+  assert_eq "$pgid" "$(cat "$RUN/workers/46.1/session.pgid")"
+  kill -ALRM "$(cat "$RUN/workers/46.1/runner.pid")"
+  wait_for_file "$EXIT_RECORD" 15
+}
+
 test_worker_past_its_deadline_is_stopped_and_recorded() {
   setup_run
   launch sleep --deadline-seconds 2
