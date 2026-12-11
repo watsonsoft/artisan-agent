@@ -411,6 +411,25 @@ def checks_section(view):
             ""] + checks_table(view) + [""]
 
 
+def screens_section(view):
+    """A slice gate's journey steps (#334): each step's design screenshot
+    beside the built one, with the differences the verifier listed."""
+    screens = view.get("screens") or []
+    if not screens:
+        return []
+    rows = []
+    for s in screens:
+        design = "![design](%s)" % s["design"] if s.get("design") else "no design screenshot found"
+        built = "<br>".join(
+            "![built](%s)" % b["url"] if b.get("url") else "`%s` (in the run folder, not uploaded)" % b.get("file")
+            for b in s.get("built") or []) or "none stored"
+        diffs = "<br>".join(cell(d) for d in s.get("differences") or []) or "None seen"
+        rows.append("| #%s | %s | %s | %s | %s |" % (s["ticket"], cell(s["step"]), design, built, diffs))
+    return ["## Journey steps", "",
+            "Each changed step as designed and as built, with what the verifier saw differ. Judge the match by eye: keep all ticks the matching items of the Human checks below.",
+            "", "| Ticket | Step | Design | Built | Differences |", "|---|---|---|---|---|"] + rows + [""]
+
+
 def end_checks(view):
     """The end gate's Human checks: open ones hold the approval; deferred ones are listed."""
     checks = view.get("human_checks") or []
@@ -525,15 +544,16 @@ def body(view):
         out.append("| #%s | %s | %s |" % (
             t, "`%s`" % sha[:7] if sha else "-",
             "`git diff %s^1 %s`" % (sha[:7], sha[:7]) if sha else "-"))
-    out += [""] + checks_section(view)
+    out += [""] + screens_section(view) + checks_section(view)
     if out[-1] == "":
         out.pop()
     out += ["", "## Overall action", "",
             "Answer with the choice alone; why, confidence, guardrail level and reach are optional.", "",
             "| Say | Does |", "|---|---|",
-            "| `keep all` | approves the slice: every card kept and this issue closed; %s |" % (
+            "| `keep all` | approves the slice: every card kept and this issue closed; %s%s |" % (
                 "%s can then dispatch in the next wave" % blocked_list(gate) if gate.get("dependents")
-                else "nothing in the run waits on it"),
+                else "nothing in the run waits on it",
+                "; the screenshot items of its Human checks are ticked" if view.get("screens") else ""),
             "| `change <card> to <choice>` | a rework ticket in this run for that card; the rest are kept when you approve |",
             "| `change <card> to <choice>, a bug` | the same, and records a bug found at this gate in the card's ticket: tighten evidence for its areas at the retro (`--bug`); a redirect takes it too |",
             "| `guardrail <card> <level> <reach>` | keeps the card and records it as a guardrail to make (level team, product or individual; reach ticket, area or everywhere) |",

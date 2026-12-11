@@ -831,3 +831,96 @@ test_a_crashed_calls_rework_ticket_past_the_first_30_in_run_issues_is_reused() {
   assert_eq "$rw" "$("$G" change "$RUN_DIR" "$num" 1 "Name it greeting.txt")"
   assert_eq 41 "$(ls "$FAKE_GH_DIR"/issue-*.json | wc -l | tr -d ' ')" "nothing opened"
 }
+
+# ---------------------------------------------- journey steps beside the build (#334)
+
+# Ticket 1 changes the step "Checkout: pick-plan": its built screenshot is
+# stored in the run folder, the verifier saw one difference, and the Human
+# check #9 has the item for it. The design screenshot is on the integration
+# branch, where the journey files keep it.
+with_journey_step() {
+  merged_with_evidence 1
+  mkdir -p "$PROJECT/docs/journeys/screenshots" "$RUN_DIR/screenshots/1.1" "$RUN_DIR/results"
+  printf 'DESIGN' >"$PROJECT/docs/journeys/screenshots/pick-plan.png"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "design screenshot"
+  git_quiet -C "$PROJECT" branch -f run/r1 HEAD
+  printf 'BUILT' >"$RUN_DIR/screenshots/1.1/pick-plan.png"
+  jq -n '{built_screenshots: [{step: "Checkout: pick-plan", files: ["screenshots/1.1/pick-plan.png"], captured_with: "capture_command"}]}' \
+    >"$RUN_DIR/results/1.1.result.json"
+  jq -n '{number: 9, title: "Human check 9 (#1)", state: "open", labels: [{name: "in-run"}],
+    body: "## What to check\n\nTry it.\n\n## Acceptance criteria\n\n- [ ] It feels right\n- [ ] Built screenshot of Checkout: pick-plan matches its design screenshot by eye (the verifier saw: the button is blue)"}' \
+    >"$FAKE_GH_DIR/issue-9.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .plan.tickets["1"].steps = ["Checkout: pick-plan"]
+    | .tickets["1"].evidence += {attempt: 1, human_check: "9",
+        screenshot_differences: [{step: "Checkout: pick-plan", difference: "the button is blue"}]}'
+}
+
+test_a_slice_with_a_journey_step_shows_design_beside_built_with_the_differences() {
+  setup_gate
+  with_journey_step
+  local num= body= row=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")
+  assert_contains "$body" "## Journey steps"
+  row=$(printf '%s\n' "$body" | grep -F '| #1 | Checkout: pick-plan |')
+  assert_contains "$row" "![design](https://github.com/local/sample/blob/$(git -C "$PROJECT" rev-parse run/r1)/docs/journeys/screenshots/pick-plan.png?raw=true)"
+  assert_contains "$row" "![built](https://github.com/local/sample/blob/ci/r1-screenshots/gate-screenshots/r1/1.1/pick-plan.png?raw=true)"
+  assert_contains "$row" "the button is blue"
+  # Design left of built, differences last, and the section sits above the Human checks.
+  assert_eq "$(printf '%s\n' "$row" | grep -o '!\[[a-z]*\]' | tr -d '\n')" '![design]![built]'
+}
+
+test_the_built_screenshots_are_attached_to_the_gate_issue() {
+  setup_gate
+  with_journey_step
+  local num= body= url=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")
+  # Committed to the run's screenshots branch through the contents API (a stub gh) ...
+  assert_eq BUILT "$(cat "$FAKE_GH_DIR/contents/ci%r1-screenshots/gate-screenshots/r1/1.1/pick-plan.png")"
+  assert_contains "$(cat "$FAKE_GH_DIR/calls")" "repos/local/sample/contents/gate-screenshots/r1/1.1/pick-plan.png"
+  # ... and linked from the issue's packet.
+  url="https://github.com/local/sample/blob/ci/r1-screenshots/gate-screenshots/r1/1.1/pick-plan.png?raw=true"
+  assert_contains "$body" "$url"
+  # Opening again uploads nothing new and shows the same packet.
+  assert_eq "$num" "$("$G" open "$RUN_DIR" slice-1)"
+}
+
+test_a_failed_upload_leaves_the_built_screenshot_in_the_run_folder_and_still_opens_the_gate() {
+  setup_gate
+  with_journey_step
+  : >"$FAKE_GH_DIR/contents-fail"
+  local num= body=
+  num=$("$G" open "$RUN_DIR" slice-1 2>/dev/null)
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")
+  assert_contains "$body" '`screenshots/1.1/pick-plan.png` (in the run folder, not uploaded)'
+  assert_not_contains "$body" "![built]"
+}
+
+test_approving_the_slice_ticks_the_screenshot_items_of_its_human_checks() {
+  setup_gate
+  with_journey_step
+  local num= body=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")" "keep all"
+  "$G" approve "$RUN_DIR" "$num" --by Andrew >/dev/null
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-9.json")
+  assert_contains "$body" "- [x] Built screenshot of Checkout: pick-plan matches its design screenshot by eye"
+  assert_contains "$body" "- [ ] It feels right"
+  assert_eq open "$(jq -r .state "$FAKE_GH_DIR/issue-9.json")" "approving never passes the check itself"
+}
+
+test_a_slice_with_no_journey_step_tickets_renders_as_before() {
+  setup_gate
+  merged_with_evidence 1
+  local num= body=
+  num=$("$G" open "$RUN_DIR" slice-1)
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")
+  assert_not_contains "$body" "Journey steps"
+  assert_not_contains "$body" "ticked"
+  assert_eq "" "$(ls "$FAKE_GH_DIR/contents" 2>/dev/null)" "nothing uploaded"
+  "$G" approve "$RUN_DIR" "$num" >/dev/null
+  assert_eq closed "$(jq -r .state "$FAKE_GH_DIR/issue-$num.json")"
+}

@@ -47,8 +47,9 @@ The issue body, top to bottom:
 
 **Low confidence is `provisional`.** The decision record keeps two confidences, `firm` and `provisional`; there is no third value. A card is low confidence, and highlighted, when it is `provisional` (or gives none). What a worker was unsure of without deciding anything stays in its evidence record's `unsure` list and is read into the Uncertainties section, not onto a card (#48's question, settled here).
 5. **Evidence by criterion**: each criterion `proven` (met, with a test or check) or **needs you** (unmet, or met on judgement alone); the guardrails applied with their versions and the wave's plugin version (`guardrails.sh table`); the checks proven to fail; cost against estimate per ticket and for the slice; each merge with the command that opens its diff. Verification is behaviour, not a line-by-line review: per-diff checks stay with the verifiers.
-6. **Human checks**, when the gate has any: one checklist of the open Human checks whose agent ticket is in the slice or that were carried from an earlier gate, with the build to try, answered with `check <n> pass|fail|later` (`references/human-checks.md`, "In a run"). "Keep all" never passes one.
-7. **Overall action**: what each answer does.
+6. **Journey steps**, when a ticket of the slice changes one (#334): a table of each step's design screenshot beside its built screenshot, with the differences the verifier listed (`scripts/gate-screens.sh`). The built screenshots are committed to the run's `ci/<run-id>-screenshots` branch and linked, so they are attached to the gate issue; a failed upload leaves a note that the file is in the run folder. "Keep all" ticks the matching items of the Human checks (the checks stay open). A slice with no journey-step ticket has no such section.
+7. **Human checks**, when the gate has any: one checklist of the open Human checks whose agent ticket is in the slice or that were carried from an earlier gate, with the build to try, answered with `check <n> pass|fail|later` (`references/human-checks.md`, "In a run"). "Keep all" never passes one.
+8. **Overall action**: what each answer does.
 
 The packet is built once and kept (`gates/<gate-id>.md`, with the view it was built from), so opening again, after a crash, opens nothing new.
 
