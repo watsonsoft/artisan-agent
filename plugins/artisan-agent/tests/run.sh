@@ -300,7 +300,7 @@ n_run=0      # entries this shard runs; their ids are 1..n_run
 for file in "$suite_dir"/*.test.sh; do
   [ -f "$file" ] || continue
   if [ -n "$guard_only" ]; then
-    printf '%s\n' "$guard_files" | grep -qxF -- "$(basename "$file" .test.sh)" || continue
+    grep -qxF -- "$(basename "$file" .test.sh)" <<<"$guard_files" || continue
   fi
   names=$("$BASH" -c 'source "$1" >/dev/null 2>&1; declare -F' _ "$file" | awk '$3 ~ /^test_/ {print $3}')
   [ -n "$names" ] || names=-

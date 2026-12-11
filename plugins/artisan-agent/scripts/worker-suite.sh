@@ -270,7 +270,8 @@ cmd_run() {
 
 # ledger_lookup commit: which recorded checks already have a green ledger
 # entry offered for reuse for commit's tree. Sets REUSED (a JSON array of the
-# newest entry for each) and MISSING (a JSON array of the commands without).
+# newest entry for each: checks.sh ledger lists them oldest first, by
+# seq and then written_at, #747) and MISSING (a JSON array of the commands without).
 # A check whose newest entry is red counts as missing, so it runs again: a
 # flaky failure can be rerun on the same tree (#723). RED keeps those red
 # entries, for a check the host then leaves out (keep_red_left_out).
@@ -280,7 +281,7 @@ ledger_lookup() {
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
     e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
-      | jq -c 'sort_by(.written_at) | last // empty') || e=
+      | jq -c 'last // empty') || e=
     if [ -n "$e" ] && jq -e '.passed == true' <<<"$e" >/dev/null; then
       REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
     else

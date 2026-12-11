@@ -38,7 +38,7 @@ It prints, in order:
 | Review gates | yes | open `review-gate` issues from the tracker, batched by job and role (`--role` keeps one role's, for a pair) |
 | Gates closed on GitHub | yes | the one-line announcement below, once per chat |
 | Changes | yes | a changed guardrail source (team, product or individual) or a newly installed plugin version, as "applies from the next wave". The first sweep records the baseline and announces nothing |
-| Incoming for triage | Decision chat only | open `needs-triage` tickets not yet announced to this chat, oldest first, open decisions and worker questions (titles `Open decision in #N:` and `Question from #N:`) before the rest; each line gives the number, title and who filed it (the worker, run, a retro or a person). The chat's sweep record keeps what it announced and forgets a ticket once it leaves `needs-triage` |
+| Incoming for triage | Decision chat only | open `needs-triage` tickets not yet announced to this chat, oldest first, open decisions and worker questions (titles `Open decision in #N:` and `Question from #N:`) before the rest; each line gives the number, title and who filed it (the worker, run, a finding's source such as `orchestrator-w1`, a retro or a person). The chat's sweep record keeps what it announced and forgets a ticket once it leaves `needs-triage` |
 | Plans waiting for Engineering | Run chat only | `plan` issues not yet in a run, oldest first |
 | Decisions waiting | Run chat only | the waiting decisions in a run's state file |
 

@@ -21,7 +21,9 @@ test_the_default_rules_sit_in_one_marked_block_carrying_version_1() {
   block=$(sed -n '/^<!-- voice-default v1 start/,/^<!-- voice-default end/p' "$TEMPLATE")
   local r=
   for r in R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R17 R18 R19 P1 P2 P3 P4; do
-    printf '%s\n' "$block" | grep -q "^- \*\*$r\*\* " || fail "$r is not in the default block"
+    # A here-string, not a pipe: grep -q exits on the first match, and printf
+    # still writing when grep exits can fail the pipeline under pipefail (#737).
+    grep -q "^- \*\*$r\*\* " <<<"$block" || fail "$r is not in the default block"
   done
 }
 
@@ -32,7 +34,7 @@ test_an_empty_section_for_the_artisans_own_rules_follows_the_block() {
   [ -n "$own" ] || fail "no '## Your own rules' section"
   [ "$own" -gt "$end" ] || fail "the own-rules section is inside or before the default block"
   rest=$(sed -n "$((own + 1)),\$p" "$TEMPLATE")
-  printf '%s\n' "$rest" | grep -qE '^(- |[0-9]+\. |#)' && fail "the own-rules section is not empty: $rest"
+  grep -qE '^(- |[0-9]+\. |#)' <<<"$rest" && fail "the own-rules section is not empty: $rest"
   true
 }
 

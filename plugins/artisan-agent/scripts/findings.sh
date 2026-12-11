@@ -86,7 +86,7 @@ cmd_pending() {
     | {from: $f.from, seq: $f.seq, target: $t, action: $action, title: ($f.title // $f.raw // "untitled")}
       + (if $action == "relay" then {
           name: ("worker-" + $t),
-          message: ("FINDING from \($f.from | if test("^[0-9]+$") then "#" + . else . end): \($f.title // "untitled"). \($f.why // "") This concerns your ticket #\($t). Take it as a fact. If it means a design or interface change, stop and record the question; do not reply or negotiate with the other worker.")
+          message: ("FINDING from \($f.from | if test("^[0-9]+$") then "#" + . else . end): \($f.title // "untitled"). \($f.why // "") This concerns your ticket #\($t). Take it as a fact. If it means a design or interface change, stop and record the question; \(if ($f.from | test("^[0-9]+$")) then "do not reply or negotiate with the other worker" else "do not reply to the orchestrator" end).")
         } else {} end)' "$FILE"
 }
 
