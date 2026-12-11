@@ -310,10 +310,11 @@ check_returned() {
         --arg r "attempt $ATTEMPT did not complete ($cls)" --arg k "$([ "${cls#not-completed}" = "$cls" ] || echo not-completed)"
       state_die 6 "$who: #$t $what: attempt $ATTEMPT is $cls; it is now $(get --arg t "$t" '.tickets[$t].status')" ;;
   esac
-  # The sweep can take a result before the worker exits, and the worker can
-  # still move its branch and rewrite the result (#745). Once it has exited,
-  # its final result file stands: a complete one replaces the sweep's commit
-  # and notes, and one that no longer says complete is a failed attempt.
+  # The sweep takes a result once the worker has ended (#760), but a runner
+  # that died early can leave its session still moving the branch and
+  # rewriting the result (#745). So the final result file stands: a complete
+  # one replaces the sweep's commit and notes, and one that no longer says
+  # complete is a failed attempt.
   if [ "$hands_done" != true ]; then
     local final="" final_status="" final_notes=""
     final="$RUN_DIR/results/$t.$ATTEMPT.result.json"
