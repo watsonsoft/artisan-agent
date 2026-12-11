@@ -687,7 +687,7 @@ test_merge_gate_and_merge_batch_write_the_host_json_merge_gate_reads_when_artisa
   export ARTISAN_HOME="$TEST_TMPDIR/ah"
   "$SCRIPT" merge-gate ci >/dev/null
   "$SCRIPT" merge-batch off >/dev/null
-  local show
+  local show=
   show=$("$PLUGIN_ROOT/scripts/merge-gate.sh" show)
   assert_eq ci "$(jq -r .merge_gate "$ARTISAN_HOME/host.json")"
   assert_eq off "$(jq -r .merge_batch "$ARTISAN_HOME/host.json")"
