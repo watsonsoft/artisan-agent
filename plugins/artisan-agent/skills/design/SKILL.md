@@ -64,6 +64,10 @@ With or without the server, the Figma file's link is the tool link: comment it o
 
 A changed step's screenshot can come from the design tool instead of the running app, which a pre-code product needs. The Artisan exports the frame to an image file (nothing exports from a canvas or Figma file automatically). Run `design.sh screenshot --design <design slug> --step <step> --image <file> [--tool-link <url>]`: it commits the image to `docs/journeys/screenshots/<step>.<ext>` on the feature branch and records the link for that step, which `approve` lists beside the step.
 
+### Screenshots from the prototype
+
+A prototype's changed steps are captured, not exported. Run `design.sh capture --design <design slug> --step <step> [--step <step>]...` once the prototype works: it runs the recorded capture command (the same entry point `start` used for the "before" screenshots) in the prototype worker's worktree, or in a checkout of the prototype branch when there is no worktree, and commits one file per step to `docs/journeys/screenshots/<step>.<ext>` on the feature branch, beside the journey files. If any step fails to capture, nothing is committed. Running it again replaces each step's file, so rerun it after the prototype changes. `approve` finds the files there.
+
 ## 6. Approve
 
 `design.sh approve --design <design slug> --ticket <n> [--tool-link <url>] [--no-fetch]` records the design package on the design ticket: the journey diff, a screenshot per changed step (read from `docs/journeys/screenshots/<step>.<ext>` on the feature branch, beside the journey files; nothing is copied at approval), the prototype branch when there is one and the tool link when there is one. A design with neither approves on its screenshots alone, and a tool link never replaces a step's screenshot: a Figma design still commits a screenshot per changed step (export the frame, or `get_screenshot` with the server connected). It refuses while the prototype branch is behind the default branch, naming the rebase, and while a step has no screenshot. Then hand the package to `to-spec`.

@@ -835,3 +835,74 @@ test_a_screenshot_replaces_only_its_own_step_and_not_a_step_named_with_a_dot() {
   assert_eq "c" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.png)"
   assert_status 128 git cat-file -e feature/faster-checkout:docs/journeys/screenshots/cart.jpg
 }
+
+# #382: capture photographs each changed step from the prototype branch with
+# the capture entry point and commits the files beside the journeys.
+# proto_build: gives the prototype branch its own build.txt, in a throwaway checkout.
+proto_build() {
+  local wt="$TEST_TMPDIR/protowt"
+  git worktree add -q "$wt" prototype/faster-checkout
+  printf '%s\n' "$1" >"$wt/build.txt"
+  git -C "$wt" commit -q -am "prototype $1"
+  git worktree remove --force "$wt"
+}
+cap() { "$DESIGN" capture --design faster-checkout "$@"; }
+
+test_capture_commits_one_file_per_step_from_the_prototype_beside_the_journeys() {
+  seed
+  start_checkout >/dev/null
+  proto_build "proto v1"
+  local out=
+  out=$(cap --step cart --step pay)
+  assert_contains "$out" "docs/journeys/screenshots/cart.png"
+  assert_eq "proto v1" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.png)"
+  assert_eq "proto v1" "$(git show feature/faster-checkout:docs/journeys/screenshots/pay.png)"
+  assert_eq "main build" "$(git show main:build.txt)"
+  assert_eq work "$(git rev-parse --abbrev-ref HEAD)" "capture moved the checkout"
+  assert_eq "" "$(git worktree list | grep -v "^$P " || true)" "a capture worktree was left behind"
+}
+
+test_a_failing_capture_commits_nothing() {
+  seed
+  start_checkout >/dev/null
+  proto_build "proto v1"
+  # capture.sh reads the capture command from the project's own checkout.
+  printf "capture_command: 'test \"\$ARTISAN_CAPTURE_STEP\" != pay && cp build.txt \"\$ARTISAN_CAPTURE_DIR/\$ARTISAN_CAPTURE_STEP.png\"'\n" >.artisan-agent/config.yml
+  local before=
+  before=$(git rev-parse feature/faster-checkout)
+  assert_status 1 cap --step cart --step pay
+  assert_eq "$before" "$(git rev-parse feature/faster-checkout)"
+}
+
+test_capturing_again_replaces_the_step_file() {
+  seed
+  start_checkout >/dev/null
+  proto_build "proto v1"
+  cap --step cart >/dev/null
+  proto_build "proto v2"
+  cap --step cart >/dev/null
+  assert_eq "proto v2" "$(git show feature/faster-checkout:docs/journeys/screenshots/cart.png)"
+  assert_eq 1 "$(git ls-tree -r --name-only feature/faster-checkout -- docs/journeys/screenshots | wc -l | tr -d ' ')"
+}
+
+test_approve_finds_the_captured_screenshots() {
+  seed
+  start_checkout >/dev/null
+  proto_build "proto v1"
+  journey >/dev/null
+  cap --step cart --step pay >/dev/null
+  approve >/dev/null
+  assert_contains "$(comments)" "\`cart\`: \`docs/journeys/screenshots/cart.png\` on \`feature/faster-checkout\`"
+}
+
+test_capture_refuses_a_missing_design_and_a_bad_step() {
+  seed
+  start_checkout >/dev/null
+  assert_status 1 "$DESIGN" capture --design nodesign --step cart
+  assert_status 2 cap --step ../x
+  assert_status 2 cap
+}
+
+test_the_skill_names_the_capture_step() {
+  assert_contains "$(cat "$SKILL")" "design.sh capture --design"
+}
