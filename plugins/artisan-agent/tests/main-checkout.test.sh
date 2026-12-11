@@ -41,13 +41,34 @@ EOT
   PATH="$TEST_TMPDIR/bin:$PATH"
 }
 
-# hold_lock: a run r1 whose lock names a live process ($HOLDER_PID).
+# hold_lock: a run r1 whose lock names a live process ($HOLDER_PID). The
+# holder lives as long as the test's shell ($$), with no timer: a loaded runner
+# can stretch a test past any fixed time (#574).
 hold_lock() {
   mkdir -p "$REPO/.artisan-agent/runs/r1"
-  sleep 60 >/dev/null 2>&1 &
+  ( while kill -0 $$ 2>/dev/null; do sleep 1; done ) >/dev/null 2>&1 &
   HOLDER_PID=$!
   ln -s "$HOLDER_PID" "$REPO/.artisan-agent/runs/r1/state.lock"
   trap 'kill $HOLDER_PID 2>/dev/null || true' EXIT
+}
+
+# #574: the holder lives exactly as long as the test's shell. A fixed timer
+# (it was `sleep 60`) ran out on a loaded pool runner partway through a test,
+# so the lock looked stale and the run-start hook let every request through.
+# Killed outright (no EXIT trap), the test's shell still takes the holder with it.
+test_hold_lock_holds_until_the_tests_shell_ends_and_no_longer() {
+  make_repo
+  local pid=""
+  # Run it in a subshell, so the "Killed" notice goes to /dev/null too.
+  ( bash -c 'source "$1"; REPO=$2; hold_lock; echo "$HOLDER_PID" >"$3"; kill -KILL $$' \
+    _ "$TESTS_DIR/main-checkout.test.sh" "$REPO" "$TEST_TMPDIR/holder" || true ) >/dev/null 2>&1
+  pid=$(cat "$TEST_TMPDIR/holder")
+  local i=0
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    fail "the lock holder outlived the test's shell"
+  fi
 }
 
 edit_event() { # file [cwd]
