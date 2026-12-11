@@ -113,10 +113,20 @@ start_worker() {
   printf '%s\n' "$!"
 }
 
+# A recorded pid is killed only while it is still a stand-in's sleep: a
+# stand-in already gone leaves its pid free for reuse, and under a loaded suite
+# pids wrap within minutes, so a kill by number would end another suite's
+# process (a concurrent verify.sh start, #798). Some tests call this mid-test
+# and again on EXIT, which kills by number every pid recorded so far. Another
+# process a test records here (a waiter, a bash tree) is left to run.sh, which
+# ends every process naming the test's folder.
 kill_workers() {
   local pid=
   [ -f "$TEST_TMPDIR/.workers" ] || return 0
-  for pid in $(cat "$TEST_TMPDIR/.workers"); do kill -KILL "$pid" 2>/dev/null || true; done
+  for pid in $(cat "$TEST_TMPDIR/.workers"); do
+    [ "$(ps -o args= -p "$pid" 2>/dev/null)" = "sleep 347" ] || continue
+    kill -KILL "$pid" 2>/dev/null || true
+  done
 }
 
 state_sum() { cksum <"$RUN_DIR/state.json"; }
