@@ -269,7 +269,8 @@ queue_sync_decision() {
 }
 
 # check_returned script ticket what: a returned ticket whose attempt completed
-# and whose result file describes its branch tip. Sets ATTEMPT and TIP.
+# and whose result file describes its branch tip. Sets ATTEMPT and TIP; takes
+# the exited worker's final result commit into the state (#745).
 # Otherwise exits: 8 the worker is still running; 6 the attempt did not
 # complete (a failed attempt: queued for a fresh worker, or blocked once it
 # has used its attempts) or the result describes another commit (blocked).
@@ -277,8 +278,8 @@ queue_sync_decision() {
 ATTEMPT= TIP=
 check_returned() {
   local who="$1" t="$2" what="$3" status= cls= branch= claimed= hands_done= named=
-  # One read for the checks below (#185); only a failed attempt writes, and
-  # then the call ends.
+  # One read for the checks below (#185). A failed attempt writes, and then
+  # the call ends; so do a max-turns exit's event and a final result's commit.
   fields status ATTEMPT hands_done branch claimed -- '.tickets[$t] | [.status // "", .attempts,
     (.human.done_at // null | . != null), .branch, (.result.commit // "")]' --arg t "$t"
   [ "$status" = returned ] || die "#$t is ${status:-not in the run}, not returned; run sweep.sh first"
@@ -309,6 +310,27 @@ check_returned() {
         --arg r "attempt $ATTEMPT did not complete ($cls)" --arg k "$([ "${cls#not-completed}" = "$cls" ] || echo not-completed)"
       state_die 6 "$who: #$t $what: attempt $ATTEMPT is $cls; it is now $(get --arg t "$t" '.tickets[$t].status')" ;;
   esac
+  # The sweep can take a result before the worker exits, and the worker can
+  # still move its branch and rewrite the result (#745). Once it has exited,
+  # its final result file stands: a complete one replaces the sweep's commit
+  # and notes, and one that no longer says complete is a failed attempt.
+  if [ "$hands_done" != true ]; then
+    local final="" final_status="" final_notes=""
+    final="$RUN_DIR/results/$t.$ATTEMPT.result.json"
+    if [ -f "$final" ] && state_fields "$final" final_status named final_notes -- \
+        'if type == "object" then [.status // "complete", .commit // "", .notes // ""] else error end' 2>/dev/null; then
+      if [ "$final_status" != complete ]; then
+        apply 'failed_attempt($t; $r; null; $now)' --arg t "$t" \
+          --arg r "attempt $ATTEMPT's final result says $final_status${final_notes:+: $final_notes}"
+        state_die 6 "$who: #$t $what: attempt $ATTEMPT's final result says $final_status; it is now $(get --arg t "$t" '.tickets[$t].status')"
+      fi
+      if [ -n "$named" ] && [ "$named" != "$claimed" ]; then
+        apply '.tickets[$t].result.commit = $c | .tickets[$t].result.notes = (if $n == "" then null else $n end)' \
+          --arg t "$t" --arg c "$named" --arg n "$final_notes"
+        claimed=$named
+      fi
+    fi
+  fi
   TIP=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || die "no branch $branch"
   if [ -n "$claimed" ] && [ "$(git -C "$MAIN" rev-parse -q --verify "$claimed^{commit}" 2>/dev/null)" != "$TIP" ]; then
     block "$t" "the result describes $claimed but $branch is at $TIP"

@@ -171,7 +171,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `pid` | the worker's pid while `in_flight`, else `null` |
 | `branch` | the ticket's branch |
 | `dispatched_at`, `deadline_at` | epoch seconds of the last dispatch and its wall-clock deadline |
-| `result` | from the current attempt's result file: `{status, commit, notes, file}` |
+| `result` | from the current attempt's result file: `{status, commit, notes, file}`. The sweep can take it before the worker exits; `verify.sh start` and `wave.sh merge` read the final file once it has, and take its `commit` and `notes` (#745) |
 | `evidence` | the ticket's evidence contract, written by `verify.sh judge` (`references/evidence-contract.md`); `wave.sh merge` needs its `verdict` to be `pass` for the current attempt and commit |
 | `verifications` | `[{attempt, worker_attempt, commit, base, model, worktree, name, started_at, seconds?, verdict, reason?, open_decisions?}]` (`name` the verifier's session name, `Verify #<t> · <repo> · Wave <n>`, #189), one per verifier started; `verdict` is `null` until judged, then `pass`, `fail` or `error`; `open_decisions` (#230), written by `verify.sh judge` when the verdict names any: `[{case, harm, recommendation, question}]`, `question` `null` until the sweep files it, then the question ticket's number |
 | `merge_commit` | the merge commit on the integration branch |
