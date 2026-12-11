@@ -307,7 +307,14 @@ sweep() {
     elif ! worker_alive "$pid" "$t" "$attempt" && [ ! -f "$exit_record" ] && [ ! -f "$result" ]; then
       # Gone, and still no record on a second look (the runner writes its
       # exit record and then exits, so a first look can be too early).
-      step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
+      if [ -f "$RUN_DIR/steering/$t.$attempt.json" ]; then
+        # lever.sh steer stopped the session group of a runner that was gone
+        # (#805): steering, not a failure.
+        step "$STATE_JQ_DEFS"'steered($t; $note; $now)' --arg t "$t" --argjson now "$now" \
+          --arg note "$(jq -r '.note // ""' "$RUN_DIR/steering/$t.$attempt.json")"
+      else
+        step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
+      fi
     else
       ended=""
     fi
