@@ -30,7 +30,8 @@
 #       sweep) run it. With nothing queued it does nothing, offline.
 #
 # Kinds on the board (work that outlives the run): plan, finding, recommendation,
-# human-check, rework, split. Kinds off it (run plumbing that closes inside
+# human-check, rework, split, recommendation, design (a design in progress, which
+# runs for days: skills/design/scripts/design.sh). Kinds off it (run plumbing that closes inside
 # the run): gate (review, risk, exception, overrun and end gates), question.
 #
 # --run-dir defaults to ARTISAN_RUN_DIR (set for the sessions a run launches).
@@ -55,7 +56,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 warn() { printf 'tracker.sh: %s\n' "$*" >&2; }
 
-ON_BOARD=" plan finding human-check rework split recommendation "
+ON_BOARD=" plan finding human-check rework split recommendation design "
 # A queued add that has failed this many retries is given up, with a warning.
 MAX_TRIES=${ARTISAN_BOARD_TRIES:-10}
 OFF_BOARD=" gate question "

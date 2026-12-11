@@ -79,6 +79,12 @@ test_human_checks_reworks_plans_and_splits_go_on_the_board() {
   done
 }
 
+test_a_design_ticket_goes_on_the_board() {
+  setup_board
+  new_issue design 5 >/dev/null
+  assert_eq '{"Area":"UI"}' "$(board_item 7)"
+}
+
 test_gates_and_worker_questions_stay_off_the_board() {
   setup_board
   new_issue gate 5 >/dev/null
