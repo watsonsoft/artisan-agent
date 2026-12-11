@@ -204,10 +204,24 @@ test_a_capture_failing_on_a_later_step_leaves_no_before_folder() {
 
 test_a_failing_gh_issue_create_deletes_the_branches_it_cut() {
   seed
-  export GH_BIN="$TEST_TMPDIR/gh"
-  printf '#!/bin/sh\n[ "$1 $2" = "issue create" ] && exit 1\nexec gh "$@"\n' >"$GH_BIN" && chmod +x "$GH_BIN"
+  # A gh ahead of the fake on PATH: tracker.sh, which creates the ticket, finds it there.
+  mkdir "$TEST_TMPDIR/failgh"
+  printf '#!/bin/sh\n[ "$1 $2" = "issue create" ] && exit 1\nexec "%s/gh" "$@"\n' "$TESTS_DIR/fixtures/fake-gh" >"$TEST_TMPDIR/failgh/gh"
+  chmod +x "$TEST_TMPDIR/failgh/gh"
+  PATH="$TEST_TMPDIR/failgh:$PATH"
   assert_status 1 start_checkout
   nothing_created
+}
+
+# #368: the ticket is opened through tracker.sh, so a project with a board gets it there.
+test_start_puts_the_design_ticket_on_the_project_board() {
+  seed
+  printf 'tracker:\n  board:\n    owner: someone\n    number: 1\n    fields_at_filing: [Area]\n' >>.artisan-agent/config.yml
+  export FAKE_GH_REPO=owner/repo
+  jq -n '{id: "PVT_1", fields: [{id: "F_area", name: "Area", type: "ProjectV2SingleSelectField", options: [{id: "O_ui", name: "UI"}]}], items: []}' \
+    >"$FAKE_GH_DIR/project-someone-1.json"
+  start_checkout >/dev/null
+  assert_eq 1 "$(jq '[.items[] | select(.content.number == 1)] | length' "$FAKE_GH_DIR/project-someone-1.json")"
 }
 
 test_resume_takes_a_bare_number() {

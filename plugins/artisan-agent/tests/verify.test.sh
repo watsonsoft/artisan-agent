@@ -899,7 +899,7 @@ test_v_a_plans_own_verifier_minutes_still_set_the_deadline() {
 
 test_v_checks_run_records_how_long_each_check_took() {
   local s="$TEST_TMPDIR/vd.md" out=
-  vd_standards "$s" "sleep 1"
+  vd_standards "$s" "sleep 2"
   out=$("$SCRIPTS/checks.sh" run --file "$s" --in "$TEST_TMPDIR")
   [ "$(jq -r '.results[0].seconds' <<<"$out")" -ge 1 ] || fail "no seconds recorded: $out"
 }

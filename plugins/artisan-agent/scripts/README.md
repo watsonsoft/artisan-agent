@@ -43,7 +43,7 @@ One entry per line: a command, flag or exit code gets a table row or a list line
 
 `tracker.sh` ([`references/tracker-board.md`](../references/tracker-board.md); `tests/tracker.test.sh`):
 
-- With `tracker.board` set and a kind that outlives the run (`plan`, `finding`, `human-check`, `rework`, `split`), `new-issue` adds the issue to the board and sets each `fields_at_filing` field from `--field`, else from ticket T's value on the board.
+- With `tracker.board` set and a kind that outlives the run (`plan`, `finding`, `human-check`, `rework`, `split`, `recommendation`, `design`), `new-issue` adds the issue to the board and sets each `fields_at_filing` field from `--field`, else from ticket T's value on the board.
 - `gate` and `question` issues never go on the board.
 - A failed board step warns, queues the add in `.artisan-agent/runs/.board/pending.jsonl` and, with a run, records `board-add-failed`; the issue stands.
 - `board-retry` gives an add up, with a warning, after `ARTISAN_BOARD_TRIES` failed retries (default 10).

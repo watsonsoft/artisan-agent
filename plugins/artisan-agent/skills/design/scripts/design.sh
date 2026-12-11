@@ -104,8 +104,8 @@
 #   again: what is already gone is skipped and a closed ticket is left closed.
 #   Refuses (1) while the prototype worker is still running.
 #
-# Runs in the product repo (any checkout of it). GH_BIN stands in for gh;
-# ARTISAN_CLAUDE_BIN for claude.
+# Runs in the product repo (any checkout of it). GH_BIN stands in for gh (not for the ticket's creation, which
+# tracker.sh does with the gh on PATH); ARTISAN_CLAUDE_BIN for claude.
 # Exit status: 0 done; 1 failed (why on stderr); 2 bad usage.
 # (journey: exit 1 when the feature branch is missing or checked out elsewhere.)
 
@@ -216,10 +216,11 @@ Retry when origin is reachable, or pass --no-fetch to start from $base as last f
 
   body=$(printf 'A design in progress, started with /artisan-agent:design.\n\n- **Feature branch:** `%s`\n- **Prototype branch:** `%s`\n- **Tool link:** none yet\n- **Designer:** %s\n- **Journey steps:** %s\n- **Before screenshots:** %s\n- **Cut from:** %s\n' \
     "$feature" "$proto" "$designer" "$(IFS=,; printf '%s' "${steps[*]}" | sed 's/,/, /g')" "$before_text" "$cut")
-  url=$(printf '%s' "$body" | "$GH" issue create --title "Design: $name" --body-file - --label "$LABEL") || {
+  # Through tracker.sh like every plugin issue (#368): a project with a board gets the ticket there.
+  url=$(printf '%s' "$body" | "$PLUGIN_ROOT/scripts/tracker.sh" new-issue --kind design -- --title "Design: $name" --body-file - --label "$LABEL") || {
     git branch -D -q "$feature" "$proto" || true
     if [ -n "$made_before" ]; then rm -rf "$before"; rmdir "$(dirname "$before")" 2>/dev/null || true; fi
-    die "gh issue create failed; the branches and screenshots are removed, start again"
+    die "opening the design ticket failed; the branches and screenshots are removed, start again"
   }
   if [ -n "$pre_code" ]; then
     printf '%s\n' "$before"
