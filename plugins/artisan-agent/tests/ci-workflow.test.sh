@@ -46,7 +46,7 @@ test_each_linux_shard_runs_its_own_slice_and_the_slices_are_the_whole_suite() {
     || fail "Linux job must run run.sh --shard \${{ matrix.shard }}/3"
   # Every shard divides by the same n as the matrix is wide, so together they
   # cover each test once (run.sh's own shard tests prove the split).
-  n=$(printf '%s\n' "$job" | grep -o 'shard: \[[0-9, ]*\]' | tr -cd ',' | wc -c | tr -d ' ')
+  n=$(grep -o 'shard: \[[0-9, ]*\]' <<<"$job" | tr -cd ',' | wc -c | tr -d ' ')
   assert_eq 2 "$n" "commas in the shard list (3 shards)"
 }
 

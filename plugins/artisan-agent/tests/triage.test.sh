@@ -92,7 +92,7 @@ test_backlog_review_prompt_resolves_plugin_without_plugin_root() {
   # Inside the pasted prompt, plugin paths use $ROOT, never the unset variable.
   local prompt=; prompt=$(sed -n '/^````text/,/^````$/p' "$md")
   assert_contains "$prompt" 'claude plugin list --json'
-  if printf '%s\n' "$prompt" | grep -v 'ROOT=' | grep -q 'CLAUDE_PLUGIN_ROOT'; then fail "prompt uses \${CLAUDE_PLUGIN_ROOT} outside the resolver"; fi
+  if grep -v 'ROOT=' <<<"$prompt" | grep -q 'CLAUDE_PLUGIN_ROOT'; then fail "prompt uses \${CLAUDE_PLUGIN_ROOT} outside the resolver"; fi
   if grep -q 'find /' <<<"$prompt"; then fail "prompt mentions find /"; fi
   # Run the resolver with the variable unset and a stub claude.
   line=$(printf '%s\n' "$prompt" | grep '^ *ROOT=' | sed 's/^ *//')
