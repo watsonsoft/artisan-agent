@@ -337,8 +337,24 @@ main_checkout_runtime: []
 # reason, and the run does not end until finish runs again. For a project
 # where the Artisan is the only one a change affects. Off, the default, merges
 # nothing: the Artisan merges the PRs by hand.
+#
+# advisory_skills: other plugins' skills that review the whole run merged
+# (#320). end-gate.sh open runs each one as a headless session in the
+# integration worktree, over git diff <integration base>...<integration branch>,
+# and puts its reply in the packet as a numbered advisory section, which triage
+# can turn into tickets. Each run is capped at advisory_budget_usd dollars (or
+# what is left of the run's budget, when less; its cost counts in the run's
+# spend) and advisory_timeout_minutes minutes. An advisory review never holds
+# the gate and records no check: one that fails, overruns or hits its budget
+# shows as not run in its section, and the gate opens all the same. Empty runs
+# none.
+# Example:
+#   advisory_skills: [codezempic:thicc-check]
 end_gate:
   auto_merge: false
+  advisory_skills: []
+  advisory_budget_usd: 1.00
+  advisory_timeout_minutes: 10
 
 # The page-script check for a ticket whose diff changes an HTML page (#268). Empty
 # runs the built-in check: the verifier loads each changed page's scripts in node

@@ -810,3 +810,17 @@ test_suite_host_fails_when_host_json_cannot_be_rewritten() {
   assert_status 1 "$s" suite-host --own-names rig
   assert_eq 'not json' "$(cat "$f")"
 }
+
+test_artisan_home_moves_the_individual_home_for_init_and_the_voice_line() {
+  seed_machine
+  local ah="$TEST_TMPDIR/elsewhere"
+  ARTISAN_HOME="$ah" "$SCRIPT" init >/dev/null
+  [ -d "$ah/.git" ] && [ -f "$ah/CODING_STANDARDS.md" ] || fail "init ignored ARTISAN_HOME"
+  [ ! -e "$CLAUDE_CONFIG_DIR/artisan-agent/CODING_STANDARDS.md" ] || fail "init also wrote the default home"
+  assert_eq "true due" "$(ARTISAN_HOME="$ah" "$SCRIPT" voice-import state | jq -r '"\(.due) \(.state)"')"
+  ARTISAN_HOME="$ah" "$SCRIPT" voice-import yes >/dev/null
+  grep -qs "^@$ah/VOICE_STANDARDS.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md" || fail "import line not under ARTISAN_HOME"
+  assert_eq "false imported" "$(ARTISAN_HOME="$ah" "$SCRIPT" voice-import state | jq -r '"\(.due) \(.state)"')" "the line just added must count as imported"
+  ARTISAN_HOME="$ah" "$SCRIPT" voice-import yes >/dev/null
+  assert_eq 1 "$(grep -c VOICE_STANDARDS.md "$CLAUDE_CONFIG_DIR/CLAUDE.md")" "a rerun must not add the line again"
+}
