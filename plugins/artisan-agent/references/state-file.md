@@ -417,7 +417,7 @@ The retro's balance (`retro.py facts`, `rubber_stamp`, `leverage` and `open_deci
 
 ## The sweep
 
-`sweep.sh <run-dir>`, on every wake. The orchestrator wakes at least every ten minutes (`wait-any.sh --timeout 570`, one turn per wait, #175), so a worker past its deadline is stopped within that; the chats sweep at least every `plan.config.sweep_minutes` (default 5 minutes). For each `in_flight` ticket, reading only the current attempt's files (n = `attempts`), first match wins:
+`sweep.sh <run-dir>`, on every wake. The orchestrator wakes at least every ten minutes (`wait-any.sh --timeout 570`, one turn per wait, #175), so a worker past its deadline is stopped within that; the chats sweep on the wakes they already have, with no recurring wake-up. For each `in_flight` ticket, reading only the current attempt's files (n = `attempts`), first match wins:
 
 1. A result file, once the worker has ended (above, under `result`): recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
 2. An exit record and no result file: a failed attempt.
