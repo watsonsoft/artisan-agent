@@ -254,6 +254,27 @@ test_the_checker_accepts_what_checks_sh_writes_when_the_only_recorded_check_is_t
   out=$("$CHECK" suite-from-checks-sh.json) || fail "a record whose only recorded check is the suite was refused: $out"
 }
 
+test_the_checker_accepts_a_lone_check_left_to_ci_only_with_its_ci_run() {
+  # #781: a lone check this machine can't run goes to worker-ci.sh, whose
+  # run names it in checks; with no such run it ran nowhere.
+  mkdir -p p
+  printf '## Checks\n\n- `./e2e.sh`: proven to fail on 2026-11-01, breaking: a wrong label (needs: ci)\n' >p/CODING_STANDARDS.md
+  printf '#!/bin/sh\nexit 1\n' >p/e2e.sh
+  chmod +x p/e2e.sh
+  local checks= out=
+  checks=$(ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$PLUGIN_ROOT/scripts/checks.sh" run --worker --dir p --in p) \
+    || fail "checks.sh run --worker failed: $checks"
+  assert_eq "[]" "$(printf '%s' "$checks" | jq -c .results)" "the worker left the check to CI"
+  example_record | jq --argjson c "$checks" '.checks = $c | .ci_runs[0].checks = ["./e2e.sh"]' > ci-only.json
+  out=$("$CHECK" ci-only.json) || fail "a record whose only recorded check ran on CI was refused: $out"
+  jq 'del(.ci_runs)' ci-only.json > ci-only-no-run.json
+  out=$("$CHECK" ci-only-no-run.json || true)
+  assert_contains "$out" "checks: recorded checks, but none ran"
+  jq '.ci_runs[0].checks = ["npx playwright test"]' ci-only.json > ci-only-other-run.json
+  out=$("$CHECK" ci-only-other-run.json || true)
+  assert_contains "$out" "checks: recorded checks, but none ran"
+}
+
 test_the_skill_runs_the_recorded_checks_through_the_one_reader() {
   local body=
   body=$(tr '\n' ' ' < "$SKILL")

@@ -20,12 +20,15 @@ problems=$(jq -r '
   def oneof($v; $allowed; $where):
     select(($allowed | index($v)) == null) | "\($where): \($v | tojson) is not one of \($allowed | join(", "))";
 
+  # A check left to CI (#781) ran when a worker-ci.sh run in ci_runs names it.
+  ([(.ci_runs // [])[] | (.checks // [])[]]) as $on_ci |
   need(.; ["ticket","status","branch","commit","base","integration_merge","acceptance","tests","checks","unsure","decisions","review","findings"]; "record"),
   (select(has("checks")) | .checks |
     if type != "object" or (.recorded | type) != "boolean" then "checks: must be checks.sh run output, with recorded true or false"
     elif (.results | type) != "array" then "checks: results must be an array"
     elif .recorded == false and ((.fallback // "") | startswith("no recorded checks") | not) then "checks: no recorded checks, but no fallback saying so"
-    elif .recorded and (.results | length) == 0 and ([(.not_run // [])[] | tostring | select(test("it is the run.s suite command|left to the merge gate"))] | length) == 0 then "checks: recorded checks, but none ran"
+    elif .recorded and (.results | length) == 0 and ([(.not_run // [])[] | tostring | select(test("it is the run.s suite command|left to the merge gate")
+             or (capture("^(?<c>.*): runs on CI on the branch \\(").c as $c | $on_ci | index($c) != null))] | length) == 0 then "checks: recorded checks, but none ran"
     else (.results | to_entries[] | .key as $i | .value
           | need(.; ["command","passed","result"]; "checks.results[\($i)]")) end),
   (select(has("integration_merge")) | .integration_merge |
