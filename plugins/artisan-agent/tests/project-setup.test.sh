@@ -298,6 +298,28 @@ test_setup_takes_the_ci_skills_harness_branch_into_its_pr() {
   return 0
 }
 
+test_a_harness_branch_setup_is_not_on_is_named_not_taken() {
+  seed
+  local wt= out=
+  wt=$("$PS" begin "$P")
+  git -C "$wt" checkout -q -b artisan/ci-harness
+  printf '# Coding standards\n\n## Checks\n\n- `npm test`: proven 2026-12-11 by flipping an assertion\n' >"$wt/CODING_STANDARDS.md"
+  git -C "$wt" add -A && git -C "$wt" commit -q -m "Record the proven CI checks and their waivers"
+  git -C "$wt" checkout -q artisan-agent/setup
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "kept: branch artisan/ci-harness is not in this PR"
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null || fail "the harness branch was deleted"
+}
+
+test_a_harness_branch_the_ci_skill_cut_from_main_is_left_for_its_own_pr() {
+  seed
+  git -C "$P" branch artisan/ci-harness main
+  local wt=
+  wt=$("$PS" begin "$P")
+  "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null || fail "apply refused"
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null || fail "the standalone harness branch was taken"
+}
+
 test_renamed_upstream_label_is_the_one_created() {
   seed
   sed 's/^| `needs-triage` | `needs-triage` |/| `needs-triage` | `triage` |/' "$P/docs/agents/triage-labels.md" >"$P/x"

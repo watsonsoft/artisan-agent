@@ -337,11 +337,18 @@ hook_script() { # a self-contained copy of block-replaced.sh with the replacemen
 # take_ci_harness wt: /artisan-agent:ci builds its harness on its own branch,
 # cut from wherever the worktree stood. Called from setup, that is the setup
 # branch, so the harness commits (and the checks they recorded) fast-forward
-# onto it and land in setup's one PR. The harness branch is then deleted.
+# onto it and land in setup's one PR; the harness branch is then deleted. A
+# harness branch the worktree isn't on can't be told from one the CI skill
+# built alone (cut from main, waiting for its own PR), so it is only named.
 take_ci_harness() {
   local wt=$1 head=
+  git -C "$wt" rev-parse -q --verify "refs/heads/$HARNESS_BRANCH" >/dev/null || return 0
   head=$(git -C "$wt" rev-parse --abbrev-ref HEAD)
-  [ "$head" = "$HARNESS_BRANCH" ] || return 0
+  if [ "$head" != "$HARNESS_BRANCH" ]; then
+    [ -z "$(git -C "$wt" rev-list "HEAD..$HARNESS_BRANCH")" ] ||
+      echo "kept: branch $HARNESS_BRANCH is not in this PR; if the CI skill built it for this setup, merge it into $BRANCH and rerun apply"
+    return 0
+  fi
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "uncommitted changes on $HARNESS_BRANCH in $wt; commit or remove them, then rerun"
   git -C "$wt" merge-base --is-ancestor "$BRANCH" HEAD ||
     die "$HARNESS_BRANCH in $wt was not cut from $BRANCH; merge it yourself"
@@ -365,9 +372,10 @@ upstream_templates() { # the newest installed version's setup-matt-pocock-skills
 # cmd_upstream wt [--tracker KIND]: upstream's setup-matt-pocock-skills is
 # typed-only (disable-model-invocation), so setup can't call it (ADR 0001).
 # Rather than stop, it writes what that skill writes, from that skill's own seed
-# templates in the installed plugin, read live so nothing is forked: the
-# tracker doc, the triage labels (artisan-agent's triage reads them), the
-# single-context domain doc and the "## Agent skills" block. Only what is
+# templates in the installed plugin, read live rather than copied here: the
+# tracker doc, the triage labels (artisan-agent's triage reads them) and the
+# single-context domain doc. The "## Agent skills" block follows the shape
+# upstream's SKILL.md gives inline (it ships no file for it). Only what is
 # missing is added; a repo where upstream ran is left alone.
 cmd_upstream() {
   local wt= kind= url= src= f= label=
