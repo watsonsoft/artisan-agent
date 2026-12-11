@@ -199,6 +199,21 @@ test_the_end_gate_approves_once_gate_action_has_resolved_the_deferred_overrun_ga
   assert_eq approved "$("$E" status "$RUN_DIR")"
 }
 
+# #791: the tests a flaky merge gate quarantined during the run.
+test_the_end_gate_packet_lists_the_tests_quarantined_in_the_run() {
+  setup_end
+  local body=
+  body=$("$E" packet "$RUN_DIR")
+  assert_contains "$body" "## Tests quarantined in this run"
+  assert_contains "$body" "No test was quarantined."
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.quarantined = [
+    {test: "ci-fallbacks: test_fb_polls", issue: 50, ticket: "2", label: "#2", run_id: "9001",
+     url: "https://github.com/local/sample/actions/runs/9001", at: 1}]'
+  body=$("$E" packet "$RUN_DIR")
+  assert_contains "$body" "| ci-fallbacks: test_fb_polls | #50 | #2 | https://github.com/local/sample/actions/runs/9001 |"
+  assert_not_contains "$body" "No test was quarantined."
+}
+
 test_a_run_with_no_overrun_gates_lists_no_deferred_gate() {
   setup_end
   assert_contains "$("$SCRIPTS/gate-action.sh" deferred "$RUN_DIR")" "No gate is deferred."

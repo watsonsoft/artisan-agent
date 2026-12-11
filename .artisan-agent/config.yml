@@ -98,6 +98,7 @@ host_configured: false
 # pull request, the end-gate PR included, always runs macOS.
 ci_gate:
   workflow: script-tests.yml
+  quarantine_file: plugins/artisan-agent/tests/quarantine.txt
 # The release skip (#168): a merge over a green run whose only changes are
 # these paths (the version files, the plugin's changelog, docs outside
 # plugins/) is recorded green without dispatching CI. Last match wins; ! means

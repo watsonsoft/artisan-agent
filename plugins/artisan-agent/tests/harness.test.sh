@@ -353,6 +353,20 @@ Q
   assert_contains "$out" "0 passed, 0 failed, 3 quarantined"
 }
 
+# #791: the line wave.sh writes when a flaky merge gate quarantines a test.
+test_a_line_a_flaky_gate_wrote_keeps_its_failing_test_from_failing_the_suite_and_reports_it() {
+  local out= status=0
+  quarantine_suite <<'Q'
+sample: test_fails_an_assertion #191 flaky in run p1-1210, ticket #7, CI https://github.com/o/r/actions/runs/9
+sample: test_stops_at_first_failed_command #192 flaky in run p1-1210, ticket #7, CI https://github.com/o/r/actions/runs/9
+Q
+  out=$("$TESTS_DIR/run.sh" "$TEST_TMPDIR/q" 2>&1) || status=$?
+  assert_eq 0 "$status" "exit status: $out"
+  assert_contains "$out" "QUARANTINED sample: test_fails_an_assertion #191: failed"
+  assert_contains "$out" "the fixture's assertion: expected [expected], got [actual]"
+  assert_not_contains "$out" "FAIL "
+}
+
 test_a_quarantined_test_is_not_rerun_and_others_still_fail() {
   local out= status=0
   quarantine_suite <<'Q'

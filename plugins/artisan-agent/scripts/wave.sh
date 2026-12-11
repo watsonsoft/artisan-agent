@@ -199,7 +199,9 @@
 #       Before a red CI gate counts (#195), merge-gate.sh reruns its failed
 #       jobs and gates the base (the integration tip before the merge, or
 #       the merge batch's base) at once: a green rerun merges as flaky
-#       (0, a flaky-test finding for triage, no attempt used); a base that
+#       (0, no attempt used; its failing tests are quarantined with a fix
+#       ticket each when ci_gate.quarantine_file is set, #791, else a
+#       flaky-test finding for triage); a base that
 #       fails the same tests undoes the merge and parks merging (19, "the
 #       base is red": base_park and a base-red decision; the tickets stay
 #       verified, no attempt used, dispatch carries on) until unpark-base;
