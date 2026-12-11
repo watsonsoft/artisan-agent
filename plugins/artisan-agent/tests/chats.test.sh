@@ -2,6 +2,7 @@
 # A fake `gh` over a folder tracker; nothing reaches GitHub.
 
 . "$TESTS_DIR/helpers/run-state.sh"
+. "$TESTS_DIR/helpers/holder.sh"
 
 C="$SCRIPTS/chats.sh"
 
@@ -129,8 +130,7 @@ test_queued_plans_wait_for_the_lock_then_start_oldest_first() {
   local a= b= out= holder=
   a=$("$C" send 345)
   b=$("$C" send 346)
-  sleep 300 &
-  holder=$!
+  start_holder holder
   printf '%s\n' "$holder" >"$TEST_TMPDIR/.holder"
   ln -s "$holder" "$RUN_DIR/state.lock"
   out=$(sweep)

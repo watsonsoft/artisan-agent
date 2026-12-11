@@ -2,6 +2,7 @@
 # ARTISAN_MACHINE names each clone, so one machine can play both.
 
 . "$TESTS_DIR/helpers/run-state.sh"
+. "$TESTS_DIR/helpers/holder.sh"
 
 # two_machines: PROJECT is machine "laptop" with run r1 started (integration
 # worktree, one commit on it); CLONE is machine "host", a clone of the remote.
@@ -124,8 +125,8 @@ test_a_running_merge_gate_makes_the_run_not_idle_and_out_pushes_nothing() {
 
 test_a_live_runner_keeps_the_run_busy_even_when_no_ticket_is_in_flight() {
   two_machines
-  sleep 30 &
-  local p=$!
+  local p=
+  start_holder p
   mkdir -p "$RUN_DIR/workers/orchestrator-w1.1"
   echo "$p" >"$RUN_DIR/workers/orchestrator-w1.1/runner.pid"
   assert_status 4 "$SCRIPTS/move.sh" idle "$RUN_DIR"

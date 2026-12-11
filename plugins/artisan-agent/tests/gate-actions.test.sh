@@ -5,6 +5,7 @@
 # reaches GitHub.
 
 . "$TESTS_DIR/helpers/run-state.sh"
+. "$TESTS_DIR/helpers/holder.sh"
 . "$PLUGIN_ROOT/scripts/lib/state-lib.sh"   # STATE_JQ_DEFS, for gave_up_on_3
 
 A="$PLUGIN_ROOT/scripts/gate-action.sh"
@@ -376,8 +377,7 @@ test_repair_dry_run_prints_the_plan_under_a_live_lock_and_writes_nothing_then_th
   "$A" sync "$RUN_DIR" >/dev/null
   local num= holder= before= after= dry= real=
   num=$(state_get '.exception_gates[0].issue')
-  sleep 60 &
-  holder=$!
+  start_holder holder
   ln -s "$holder" "$RUN_DIR/state.lock"
   before=$(run_snapshot)
   dry=$("$SCRIPTS/sweep.sh" repair "$RUN_DIR" --dry-run)
