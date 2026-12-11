@@ -235,7 +235,12 @@ merge_gate:
 # that wave.sh status shows; a dispatch that fails for the limit parks the
 # run (reason ci). provider (ADR 0007, #539) names the CI provider the merge
 # gate talks to through scripts/ci-provider.sh; a project that names none is
-# on github-actions, the one adapter so far.
+# on github-actions, the one adapter so far. quarantine_file (#791): a path in
+# the repo, in tests/run.sh's "<file>: <test> #<issue> <why>" format. When it
+# is set, a gate that goes red and passes on its rerun adds each failing test
+# there on the integration branch, naming the run, ticket and CI run, and
+# files one needs-triage fix ticket per test (or comments on its open one);
+# the end gate packet lists them. Empty: a flaky-test finding, as before.
 ci_gate:
   provider: github-actions
   workflow:
@@ -245,6 +250,7 @@ ci_gate:
   start_wait_minutes: 10
   poll_seconds: 60
   rate_limit_threshold: 300
+  quarantine_file:
 
 # The merge gate's time limit, in minutes (#200): how long one merge gate
 # may take. The plan step says so in one line when the expected CI minutes

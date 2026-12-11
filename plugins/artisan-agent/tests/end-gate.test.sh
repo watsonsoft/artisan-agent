@@ -20,8 +20,19 @@ team_boundary() {
   printf 'team_guardrails_repo: acme/guardrails\n' >"$PROJECT/.artisan-agent/config.yml"
   git_quiet -C "$PROJECT" add -A
   git_quiet -C "$PROJECT" commit -m team
-  mkdir -p "$ARTISAN_TEAM_CACHE/acme_guardrails"
-  printf '## Guardrails\n\n- `pr-boundaries`: one PR per %s\n' "$1" >"$ARTISAN_TEAM_CACHE/acme_guardrails/CODING_STANDARDS.md"
+  # The cache is a clone, as guardrails.sh fetch_team leaves it (#569).
+  local up="$TEST_TMPDIR/team-upstream"
+  git_quiet init -q "$up"
+  team_upstream_line "$1"
+  mkdir -p "$ARTISAN_TEAM_CACHE"
+  git_quiet clone -q "$up" "$ARTISAN_TEAM_CACHE/acme_guardrails"
+}
+
+team_upstream_line() { # commit a new pr-boundaries line upstream
+  local up="$TEST_TMPDIR/team-upstream"
+  printf '## Guardrails\n\n- `pr-boundaries`: one PR per %s\n' "$1" >"$up/CODING_STANDARDS.md"
+  git_quiet -C "$up" add -A
+  git_quiet -C "$up" commit -q -m "boundary $1"
 }
 
 cut_all() {
@@ -199,6 +210,24 @@ test_the_end_gate_approves_once_gate_action_has_resolved_the_deferred_overrun_ga
   assert_eq approved "$("$E" status "$RUN_DIR")"
 }
 
+# #791: the tests a flaky merge gate quarantined during the run.
+test_the_end_gate_packet_lists_the_tests_quarantined_in_the_run() {
+  setup_end
+  local body=
+  body=$("$E" packet "$RUN_DIR")
+  assert_contains "$body" "## Tests quarantined in this run"
+  assert_contains "$body" "No test was quarantined."
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.quarantined = [
+    {test: "ci-fallbacks: test_fb_polls", issue: 50, ticket: "2", label: "#2", run_id: "9001",
+     url: "https://github.com/local/sample/actions/runs/9001", at: 1},
+    {test: "ci-fallbacks: test_fb_polls", issue: 50, ticket: "3", label: "#3", run_id: "9002",
+     url: "https://github.com/local/sample/actions/runs/9002", at: 2}]'
+  body=$("$E" packet "$RUN_DIR")
+  # A test that flaked twice is one row naming both gates.
+  assert_contains "$body" "| ci-fallbacks: test_fb_polls | #50 | #2, #3 | https://github.com/local/sample/actions/runs/9001, https://github.com/local/sample/actions/runs/9002 |"
+  assert_not_contains "$body" "No test was quarantined."
+}
+
 test_a_run_with_no_overrun_gates_lists_no_deferred_gate() {
   setup_end
   assert_contains "$("$SCRIPTS/gate-action.sh" deferred "$RUN_DIR")" "No gate is deferred."
@@ -290,6 +319,15 @@ test_per_plan_from_the_team_guardrail_cuts_one_pr_per_plan() {
 pr/r1/2 pr/r1/1" "$(prs)"
   assert_eq "$M1" "$(git -C "$PROJECT" rev-parse pr/r1/1)" "plan #100 is #1 alone"
   assert_eq "$M3" "$(git -C "$PROJECT" rev-parse pr/r1/2)"
+}
+
+test_the_team_guardrail_is_read_at_the_fetched_main_not_the_stale_working_tree() {
+  setup_end
+  team_boundary plan
+  team_upstream_line ticket
+  git_quiet -C "$ARTISAN_TEAM_CACHE/acme_guardrails" fetch -q origin
+  assert_contains "$(cat "$ARTISAN_TEAM_CACHE/acme_guardrails/CODING_STANDARDS.md")" "one PR per plan" "the working tree is stale"
+  assert_eq '{"value":"ticket","level":"team","source":"guardrail"}' "$("$E" boundary "$RUN_DIR")"
 }
 
 test_per_ticket_from_the_individual_guardrail_cuts_one_pr_per_ticket() {

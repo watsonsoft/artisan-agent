@@ -61,6 +61,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 PLUGINS=${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$CFG/plugins}
 HOME_DIR=$CFG/artisan-agent
+# host.json is the file merge-gate.sh reads, which ARTISAN_HOME moves (#542, #585).
+HOST_FILE=${ARTISAN_HOME:-$HOME_DIR}/host.json
 TRASH=$CFG/skills/.trash
 CLAUDE_BIN=${ARTISAN_CLAUDE_BIN:-claude}
 PERSONAL_PLUGIN_SKILLS="implement-plan debate-me"
@@ -159,11 +161,11 @@ cmd_init() {
 # The merge gate is the machine's choice, so it lives in host.json beside the
 # host record, never in the individual home's git history.
 cmd_merge_gate() {
-  local want="${1:-}" f="$HOME_DIR/host.json" tmp=
+  local want="${1:-}" f="$HOST_FILE" tmp=
   if [ -z "$want" ]; then "$HERE/../../../scripts/merge-gate.sh" show; return; fi
   case "$want" in auto | local | ci) ;; *) echo "merge_gate must be auto, local or ci, not \"$want\"" >&2; return 2 ;; esac
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
-  mkdir -p "$HOME_DIR"
+  mkdir -p "$(dirname "$f")"
   if [ -f "$f" ] && [ "$(jq -r '.merge_gate // ""' "$f")" = "$want" ]; then
     echo "unchanged: merge_gate is $want in $f"
     return 0
@@ -174,13 +176,13 @@ cmd_merge_gate() {
 }
 
 cmd_merge_batch() {
-  local want="${1:-}" f="$HOME_DIR/host.json" tmp=
+  local want="${1:-}" f="$HOST_FILE" tmp=
   if [ -z "$want" ]; then
     "$HERE/../../../scripts/merge-gate.sh" show | jq -c '{batch, source: .batch_source}'
     return
   fi
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
-  mkdir -p "$HOME_DIR"
+  mkdir -p "$(dirname "$f")"
   if [ -f "$f" ] && [ "$(jq -r '.merge_batch // ""' "$f")" = "$want" ]; then
     echo "unchanged: merge_batch is $want in $f"
     return 0
@@ -191,7 +193,7 @@ cmd_merge_batch() {
 }
 
 cmd_suite_host() {
-  local f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp= want= names=null
+  local f="$HOST_FILE" tmp= want= names=null
   local usage="usage: machine-setup.sh suite-host [NAME|none] [--own-names NAME...|none]"
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
   if [ $# -gt 0 ] && [ "$1" != --own-names ]; then
@@ -225,8 +227,7 @@ cmd_suite_host() {
   [ "$names" = null ] || echo "own_names is $(jq -r 'if . == [] then "none" else join(" ") end' <<<"$names") in $f"
 }
 cmd_capabilities() {
-  # The file merge-gate.sh reads them from, which ARTISAN_HOME moves.
-  local f="${ARTISAN_HOME:-$HOME_DIR}/host.json" tmp= name= list='[]'
+  local f="$HOST_FILE" tmp= name= list='[]'
   # Spelled out: Apple's bash 3.2 reads [a-z] by the locale, capitals included.
   local ok='abcdefghijklmnopqrstuvwxyz0123456789'
   if [ $# -eq 0 ]; then
@@ -263,11 +264,11 @@ voice_imported() {
   grep -qsE '^@.*artisan-agent/VOICE_STANDARDS\.md[[:space:]]*$' "$CFG/CLAUDE.md"
 }
 voice_declined() {
-  [ -f "$HOME_DIR/host.json" ] && [ "$(jq -r '.voice_import_declined // false' "$HOME_DIR/host.json")" = true ]
+  [ -f "$HOST_FILE" ] && [ "$(jq -r '.voice_import_declined // false' "$HOST_FILE")" = true ]
 }
 
 cmd_voice_import() {
-  local act="${1:-state}" f="$HOME_DIR/host.json" tmp= claude_md="$CFG/CLAUDE.md"
+  local act="${1:-state}" f="$HOST_FILE" tmp= claude_md="$CFG/CLAUDE.md"
   case "$act" in state | yes | no) ;; *) echo "usage: machine-setup.sh voice-import [state|yes|no]" >&2; return 2 ;; esac
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
   case "$act" in
@@ -284,7 +285,7 @@ cmd_voice_import() {
       echo "changed: $claude_md imports $(voice_import_line)" ;;
     no)
       if voice_declined; then echo "unchanged: the voice import decline is recorded in $f"; return 0; fi
-      mkdir -p "$HOME_DIR"
+      mkdir -p "$(dirname "$f")"
       tmp="$f.tmp.$$"
       { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq '.voice_import_declined = true' >"$tmp" || { rm -f "$tmp"; echo "failed: $f is not valid JSON; decline not recorded" >&2; return 1; }
       mv -f "$tmp" "$f"
@@ -299,11 +300,11 @@ idle_value() { # prints true or false when set to one; anything else counts as u
   jq -r 'if .idleCompaction == true or .idleCompaction == false then (.idleCompaction | tostring) else empty end' "$CFG/settings.json"
 }
 idle_declined() {
-  [ -f "$HOME_DIR/host.json" ] && [ "$(jq -r '.idle_compaction_declined // false' "$HOME_DIR/host.json")" = true ]
+  [ -f "$HOST_FILE" ] && [ "$(jq -r '.idle_compaction_declined // false' "$HOST_FILE")" = true ]
 }
 
 cmd_idle_compaction() {
-  local act="${1:-state}" f="$HOME_DIR/host.json" s="$CFG/settings.json" tmp= v=
+  local act="${1:-state}" f="$HOST_FILE" s="$CFG/settings.json" tmp= v=
   case "$act" in state | yes | no) ;; *) echo "usage: machine-setup.sh idle-compaction [state|yes|no]" >&2; return 2 ;; esac
   command -v jq >/dev/null 2>&1 || { echo "missing: jq"; return 1; }
   v=$(idle_value) || { echo "failed: $s is not valid JSON" >&2; return 1; }
@@ -322,7 +323,7 @@ cmd_idle_compaction() {
       echo "changed: idleCompaction is false in $s" ;;
     no)
       if idle_declined; then echo "unchanged: the idle compaction decline is recorded in $f"; return 0; fi
-      mkdir -p "$HOME_DIR"
+      mkdir -p "$(dirname "$f")"
       tmp="$f.tmp.$$"
       { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq '.idle_compaction_declined = true' >"$tmp" || { rm -f "$tmp"; echo "failed: $f is not valid JSON; decline not recorded" >&2; return 1; }
       mv -f "$tmp" "$f"

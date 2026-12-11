@@ -16,7 +16,7 @@ The state file is the record of a run's plan, progress and evidence that lets an
         <ticket>.<n>.exit.json     attempt n's exit record: the worker ended (written by run-ticket.sh, even on a crash); an orchestrator's or verifier's also has its session `name` (#189)
         orchestrator-w<w>.<n>.*    the same two files for wave w's orchestrator; its result file is the wave report
         findings/<ticket>.jsonl    the worker's findings, one JSON object per line
-      workers/<id>.<n>/            per session: runner.pid, prompt.md, output.json, logs (scripts/README.md)
+      workers/<id>.<n>/            per session: runner.pid, session.pgid, prompt.md, output.json, logs (scripts/README.md)
       prompts/<id>.<n>.md          the prompt wave.sh or verify.sh wrote for each session (verify-<t>.<v>.criteria.json: a verifier's criteria)
       prompts/<ticket>.<n>.failure.md  a retry's failure evidence from attempt n-1, also in its prompt
       verify/<ticket>.<n>.evidence.json  the evidence contract verify.sh judge built for attempt n; <ticket>.<n>.comment.md, posted on a fail
@@ -29,7 +29,7 @@ The state file is the record of a run's plan, progress and evidence that lets an
       status.json                  the run status file: one line for a display, rewritten with the state file (#192, "The run status file" below); nothing in the plugin reads it
 ```
 
-Beside the repo, never inside it: `<repo>-wt/run-<run-id>/` is the run's integration worktree (the integration branch checked out; every merge happens here) and `<repo>-wt/<run-id>-<ticket>.<n>/` each worker's worktree, removed once its ticket merges. `scripts/wave.sh` makes and removes them.
+Beside the repo, never inside it: `<repo>-wt/run-<run-id>/` is the run's integration worktree (the integration branch checked out; every merge happens here, detached from the branch while its gate runs, #788) and `<repo>-wt/<run-id>-<ticket>.<n>/` each worker's worktree, removed once its ticket merges. `scripts/wave.sh` makes and removes them.
 
 The run folder is always in the main checkout, never a worktree: `state.sh run-dir <run-id>` prints it from anywhere in the repo. `state.sh init` refuses a run folder git does not ignore.
 
@@ -95,6 +95,7 @@ Top level:
 | `overrun_gates` | top-level | every overrun gate opened (`budget.sh`, `references/cost-and-usage.md`): `{id: "overrun-<n>", kind: "exception", title, issue, status: open\|deferred, gate_actions: ["defer"], opened_at, budget_usd, spent_usd, projected_usd, tickets_over: [{ticket, estimate, spent, over_by}], guardrails: [{guardrail: "defer-only"}], action?, decision?: {card, option, choice, why, by, job, at}, deferred_at?}`. An open one holds every new dispatch (17) |
 | `usage_park` | top-level | `null`, or while the plan-window guard has parked dispatch (18): `{window: five-hour\|seven-day\|unknown, used, limit, resets_at, why, at, resume: null\|{by, at, after, raised?}}` |
 | `base_park` | top-level | `null`, or while merging is parked on a red base (19, #195): a red CI merge gate whose failing tests the base fails too, so the merge was undone and nobody was charged: `{ticket, attempt, tickets?, batch?, label, pre, sha, at, tests, workflow, run_id, url, conclusion, base_sha, failed_steps: [{job, step, error}], flaky, merge_run: {run_id, url, conclusion}}` (`failed_steps`, `flaky`: the base run's failed steps; flaky for a network or runner error with no test named, #458; `run_id`, `url`, `conclusion` the base's run), with a `base-red` decision waiting. Only merging stops (dispatch and verifying carry on; a `base-red` decision holds no launch while the frontier has work). `wave.sh unpark-base` (the Artisan's word, once the base is fixed) clears it; the tickets, still `returned` and verified, are merged afresh. `state.sh decide <id> retry --note TEXT` instead steers them (status `queued`, no attempt used, a `steered` event) and clears it |
+| `quarantined` | top-level | the tests a flaky merge gate quarantined in this run (#791, `wave.sh` with `ci_gate.quarantine_file` set), in order: `[{test, issue, ticket, label, run_id, url, at}]`: the test as `tests/run.sh` names it, its fix ticket, the ticket (`label`: the gate, a ticket or a merge batch) whose gate flaked, and the CI run. The end gate packet lists them |
 | `restart_pending` | top-level | `null`, or after an unclean orchestrator exit restarted without a decision (#707): `{wave, cause, tickets, restart, cap, at}`, `restart` counting this wave's restarts up to `cap` (`orchestrator_restarts` in the config, default 2). It makes `wave.sh status` say `next: launch` once no park, waiting decision or unreadable tracker comes first, and `wave.sh launch` sets it back to `null` as it launches the same wave again |
 | `ci_park` | top-level | `null`, or while the run is parked on CI (19, #139): the merge gate on CI got no verdict for a merge (CI unreachable, none within `ci_gate.timeout_minutes`, a run that concluded neither `success` nor `failure`/`timed_out`, such as `cancelled`, or a run still short of runners after its reruns, its `why` starting `no runner:` and naming the jobs, #258), so the merge was undone and nothing merges or dispatches: `{ticket, attempt, pre, sha, minutes, at, workflow, branch, run_id, url, conclusion, why}`, with a `ci` decision waiting. `wave.sh unpark-ci` (the Artisan's word) clears it and gives the ticket a `ci_retry` |
 | `merge_gate` | top-level | `null`, or while a merge gate is in progress (#142): `{ticket, attempt, gate, mode, pre, sha, result, pid_file, log, at, timed?}` (`timed`: its seconds are already in `stage_seconds`, #549), |
@@ -171,7 +172,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `pid` | the worker's pid while `in_flight`, else `null` |
 | `branch` | the ticket's branch |
 | `dispatched_at`, `deadline_at` | epoch seconds of the last dispatch and its wall-clock deadline |
-| `result` | from the current attempt's result file: `{status, commit, notes, file}`. The sweep takes it only once the worker has ended: its exit record exists, its pid is gone, or it is past its deadline and stopped (#760). `verify.sh start` and `wave.sh merge` read the final file too, and take its `commit` and `notes` (#745) |
+| `result` | from the current attempt's result file: `{status, commit, notes, file}`. The sweep takes it only once the worker has ended: its exit record exists, its runner pid and every process of its session's group (`workers/<t>.<n>/session.pgid`) are gone (#792), or it is past its deadline and stopped (#760). `verify.sh start` and `wave.sh merge` read the final file too, and take its `commit` and `notes` (#745) |
 | `evidence` | the ticket's evidence contract, written by `verify.sh judge` (`references/evidence-contract.md`); `wave.sh merge` needs its `verdict` to be `pass` for the current attempt and commit |
 | `verifications` | `[{attempt, worker_attempt, commit, base, model, worktree, name, started_at, seconds?, verdict, reason?, open_decisions?}]` (`name` the verifier's session name, `Verify #<t> · <repo> · Wave <n>`, #189), one per verifier started; `verdict` is `null` until judged, then `pass`, `fail` or `error`; `open_decisions` (#230), written by `verify.sh judge` when the verdict names any: `[{case, harm, recommendation, question}]`, `question` `null` until the sweep files it, then the question ticket's number |
 | `merge_commit` | the merge commit on the integration branch |
@@ -226,6 +227,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `end_gate.remote_cleanup` | absent: not approved, so no branch on the remote is deleted (`{approved}`, set by `end-gate.sh approve`; #649) |
 | `overrun_gates` | `[]`: no overrun gate opened |
 | `usage_park` | `null`: dispatch is not parked on plan usage |
+| `quarantined` | `[]`: no test quarantined |
 | `ci_park`, `base_park`, `merge_gate`, `merge_batch`, `restart_pending` | `null`: not parked on CI or on a red base, no merge gate in progress, no merge batch settling and no orchestrator restart waiting |
 | `usage_verdict` | `null`: the guard has not run yet (absent in older files reads the same) |
 | `halted` | `null`: the run is not halted |
@@ -414,10 +416,10 @@ The retro's balance (`retro.py facts`, `rubber_stamp`, `leverage` and `open_deci
 
 `sweep.sh <run-dir>`, on every wake. The orchestrator wakes at least every ten minutes (`wait-any.sh --timeout 570`, one turn per wait, #175), so a worker past its deadline is stopped within that; the chats sweep at least every `plan.config.sweep_minutes` (default 5 minutes). For each `in_flight` ticket, reading only the current attempt's files (n = `attempts`), first match wins:
 
-1. A result file: recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
+1. A result file, once the worker has ended (above, under `result`): recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
 2. An exit record and no result file: a failed attempt.
-3. Past `deadline_at`: the worker and every process descended from it are stopped (TERM, then KILL after `ARTISAN_STOP_GRACE` seconds, default 5) and it is a failed attempt.
-4. The pid is not alive: a failed attempt (a crash that wrote nothing).
+3. Past `deadline_at`: the worker, every process descended from it and its session's process group are stopped (TERM, then KILL after `ARTISAN_STOP_GRACE` seconds, default 5) and it is a failed attempt.
+4. The runner pid is not alive and no process of the session's group is (#792): a failed attempt (a crash that wrote nothing).
 
 A failed attempt appends to `failures` and sends the ticket back to `queued`, or, once `attempts` reaches `attempts_per_ticket`, to `blocked` with an `exception` decision queued for the Artisan. The sweep then logs new complete lines of every findings file and recomputes `costs`.
 

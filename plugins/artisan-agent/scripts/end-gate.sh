@@ -180,9 +180,11 @@ guardrail_boundary() { # -> {value, level, source} or nothing
   v=$(git -C "$MAIN" show HEAD:CODING_STANDARDS.md 2>/dev/null | boundary_in)
   if [ -n "$v" ]; then jq -nc --arg v "$v" '{value: $v, level: "product", source: "guardrail"}'; return; fi
   repo=$(team_repo)
-  tf="$TEAM_CACHE/$(printf %s "$repo" | tr / _)/CODING_STANDARDS.md"
-  if [ -n "$repo" ] && [ -f "$tf" ]; then
-    v=$(boundary_in <"$tf")
+  # The team clone's working tree stays at clone time; guardrails.sh
+  # fetch_team only fetches, so read the file at the fetched main (#569).
+  tf="$TEAM_CACHE/$(printf %s "$repo" | tr / _)"
+  if [ -n "$repo" ] && [ -d "$tf/.git" ]; then
+    v=$(git -C "$tf" show refs/remotes/origin/main:CODING_STANDARDS.md 2>/dev/null | boundary_in)
     if [ -n "$v" ]; then jq -nc --arg v "$v" '{value: $v, level: "team", source: "guardrail"}'; return; fi
   fi
   if [ -f "$HOME_DIR/CODING_STANDARDS.md" ]; then
@@ -551,6 +553,8 @@ packet() {
   "$SCRIPT_DIR/findings.sh" table "$RUN_DIR"
   echo
   human_checks_section
+  quarantined_section
+  echo
   echo "## Cards carried from gates closed on GitHub"
   echo
   "$SCRIPT_DIR/gate.sh" carried "$RUN_DIR"
@@ -635,6 +639,18 @@ end_checks_json() {
          + (($s.tickets[.].human_check.deferral // null) | if . then {deferral: .} else {} end)
          + (($s.tickets[.].human_check.gate // null) | if . then {carried_from: .} else {} end)
          + (($s | check_rework($c)) | if . then {waiting_on: split(" ")[1]} else {} end)]'
+}
+
+# quarantined_section: the tests a flaky merge gate quarantined in this run
+# (#791, wave.sh's quarantine_flaky), each with its fix ticket.
+quarantined_section() {
+  echo "## Tests quarantined in this run"
+  echo
+  get -r 'if (.quarantined // []) == [] then "No test was quarantined."
+    else "They still run and report, but can'"'"'t fail a gate until their fix ticket closes and their line comes out.\n\n| Test | Fix ticket | Flaked on | CI run |\n|---|---|---|---|\n"
+      + ([.quarantined | group_by(.test)[]
+          | "| \(.[0].test) | #\(.[-1].issue) | \(map(.label // ("#" + .ticket)) | join(", ")) | \(map(.url) | join(", ")) |"]
+         | join("\n")) end'
 }
 
 human_checks_section() {
@@ -1303,14 +1319,17 @@ cmd_urgent_finish() {
     git -C "$MAIN" fetch -q origin "$base" >&2 || die "could not fetch origin $base"
     ref="origin/$base"
   fi
-  pre=$(git -C "$wt" rev-parse HEAD)
+  pre=$(git -C "$wt" rev-parse "refs/heads/$ib")
+  integration_at "$wt" "$pre"
+  # Merged and gated off the branch: it moves only when the suite is green (#788).
+  integration_detach "$wt"
   if ! git -C "$wt" -c user.name="${GIT_AUTHOR_NAME:-Artisan-Agent}" -c user.email="${GIT_AUTHOR_EMAIL:-artisan-agent@localhost}" \
        merge --no-edit -m "Merge $base into $ib (urgent #$U shipped)" "$ref" >/dev/null 2>&1; then
     local pjson= head=
     pjson=$(git -C "$wt" diff -z --name-only --diff-filter=U | jq -Rs 'split("\u0000")[:-1]')
     paths=$(jq -r 'join(" ")' <<<"$pjson")
     if [ "$(get --arg t "$U" '.tickets[$t].resolve != null')" = true ] || [ -z "$paths" ]; then
-      git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset -q --hard "$pre"
+      integration_abort "$wt" "$pre"
       queue_sync_decision "$U" "merging $ref into $ib conflicts in ${paths:-unknown paths}; $([ -n "$paths" ] && echo "its one /artisan-agent:resolve-conflicts try is used" || echo "it failed with no conflicted paths to resolve")"
       refuse "merging $ref into $ib failed (${paths:-no conflicted paths}); nothing changed and a decision is queued"
     fi
@@ -1325,7 +1344,7 @@ cmd_urgent_finish() {
   mkdir -p "$RUN_DIR/merges"
   log="$RUN_DIR/merges/urgent-$U.suite.log"
   if ! "$SCRIPT_DIR/merge-gate.sh" local --dir "$wt" --command "$suite" --log "$log" >/dev/null; then
-    git -C "$wt" reset -q --hard "$pre"
+    integration_at "$wt" "$pre"
     apply '.decisions += [{id: ((.decisions | length) + 1), kind: "exception", ticket: $t,
         question: "Merging main into the integration branch after urgent #\($t) shipped made the suite fail (merges/urgent-\($t).suite.log); the merge was undone. Fix the integration branch, or take it yourself?",
         status: "waiting", at: $now}]
@@ -1333,6 +1352,7 @@ cmd_urgent_finish() {
     state_die 7 "end-gate.sh: merging $ref into $ib made the suite fail; the merge was undone (see $log)"
   fi
   sha=$(git -C "$wt" rev-parse HEAD)
+  integration_advance "$wt" "$sha" || die "the integration branch $ib cannot fast-forward to $sha; left as it is for the Artisan"
   apply '
     .tickets[$t] |= (.status = "merged" | .pid = null | .merge_commit = (if $oid == "" then $sha else $oid end)
       | .suite = {command: $suite, passed: true, log: $l}
