@@ -1101,3 +1101,12 @@ test_a_rerun_keeps_default_valued_keys_when_no_standards_repo_is_named() {
   run_setup >/dev/null
   assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket:"
 }
+
+test_a_rerun_does_not_take_an_empty_quoted_standards_repo_as_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  { printf 'agent_standards_repo: ""\n'; printf 'attempts_per_ticket: 2\n'; } >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m q && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket: 2"
+}

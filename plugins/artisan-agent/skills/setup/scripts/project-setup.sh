@@ -750,7 +750,7 @@ cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561);
     fi
     # With an Agent standards repo named, a top-level key equal to the plugin default masks the
     # standards repo's value (#568): remove it, in the PR for the Artisan to accept or revert.
-    if [ -n "$(sed -n 's/^\(agent_standards_repo\|team_guardrails_repo\):[[:space:]]*\([^[:space:]#].*\)$/\2/p' "$f" | head -1)" ]; then
+    if [ -n "$(sed -n 's/^\(agent_standards_repo\|team_guardrails_repo\):[[:space:]]*\([^[:space:]#].*\)$/\2/p' "$f" | head -1 | tr -d "\"' ")" ]; then
       drop=$(jq -nr --argjson d "$("$ROOT/scripts/config.sh" defaults)" --argjson p "$(python3 -I "$ROOT/scripts/lib/yaml-subset.py" "$f")" \
         '$p | to_entries[] | select(.key != "agent_standards_repo" and .key != "team_guardrails_repo" and .value != null and .value == $d[.key]) | .key') || die "cannot read $f"
       if [ -n "$drop" ]; then
