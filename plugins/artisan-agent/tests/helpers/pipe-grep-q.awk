@@ -8,7 +8,7 @@
 # hit on a continued line is reported at its first line. An || is not a pipe.
 # Comment lines are skipped, so a comment may name the pattern.
 function check(text, line) {
-  if (text ~ /(^|[^[:alnum:]_])(echo|printf)[[:space:]][^|]*\|([^|]+\|)*[[:space:]]*[ef]?grep([[:space:]]+-[[:alpha:]]+)*[[:space:]]+(-[[:alpha:]]*q|--quiet|--silent)/)
+  if (text ~ /(^|[^[:alnum:]_])(echo|printf)[[:space:]][^|]*\|([^|]+\|)*[[:space:]]*[ef]?grep([[:space:]][^|]*)?[[:space:]](-[[:alpha:]]*q|--quiet|--silent)/)
     print FILENAME ":" line ": " text
 }
 FNR == 1 { held = ""; start = 0 }

@@ -89,15 +89,19 @@ test_the_lint_flags_middle_stages_and_line_continuations() {
     echo "  $p grep -q y"
     echo "echo \"\$x\" $p sed 1p \\"
     echo "  $p grep --quiet y"
+    echo "echo \"\$x\" $p grep -e pat -q"
+    echo "printf x $p grep --regexp=pat -q"
   } > "$f"
   out=$(awk -f "$LINT" "$f" | cut -d: -f1,2)
   assert_eq "$f:2
 $f:3
 $f:4
-$f:6" "$out"
+$f:6
+$f:8
+$f:9" "$out"
 }
 
-test_the_lint_passes_or_lists_and_continued_lines_that_end_well() {
+test_the_lint_passes_an_or_list_and_a_continued_line_into_grep_c() {
   local f="$TEST_TMPDIR/good2.sh" p='|' out=
   {
     echo "echo x $p$p grep -q y"
