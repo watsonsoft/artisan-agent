@@ -131,6 +131,28 @@ test_a_runner_that_vanished_without_an_exit_record_is_a_failed_attempt() {
   assert_eq "failed vanished" "$(classify)"
 }
 
+# A runner killed by SIGKILL leaves its session's process group running
+# (#792, #805): while any process of it lives, the session has not ended.
+test_a_dead_runner_whose_session_group_lives_is_still_running() {
+  setup_run
+  mkdir -p "$RUN/workers/46.1"
+  sh -c 'exit 0' &
+  local dead=$! grp=
+  wait "$dead"
+  echo "$dead" >"$RUN/workers/46.1/runner.pid"
+  set -m
+  sleep 347 >/dev/null 2>&1 &
+  grp=$!
+  set +m
+  echo "$grp" >"$RUN/workers/46.1/session.pgid"
+  local out=
+  out=$(classify)
+  kill -KILL "-$grp" 2>/dev/null || true
+  wait "$grp" 2>/dev/null || true
+  assert_eq "running -" "$out"
+  assert_eq "failed vanished" "$(classify)"
+}
+
 test_a_runner_that_writes_its_exit_record_between_the_two_checks_is_classified_from_it() {
   setup_run
   mkdir -p "$RUN/workers/46.1" "$RUN/results" "$TEST_TMPDIR/stub"

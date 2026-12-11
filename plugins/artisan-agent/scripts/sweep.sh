@@ -114,42 +114,21 @@ stop_worker() {
   for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
 }
 
-# The session's process group (#792): run-ticket.sh starts the session in a
-# group of its own and keeps its id in workers/<t>.<n>/session.pgid. A runner
-# killed by SIGKILL or the OOM killer leaves that group running, and the
-# session may still rewrite its result.
-session_group() { # ticket attempt -> the group id, or nothing
-  local pgid=
-  pgid=$(cat "$RUN_DIR/workers/$1.$2/session.pgid" 2>/dev/null) || return 1
-  state_is_uint "$pgid" || return 1
-  printf '%s\n' "$pgid"
-}
-
-# The live (not zombie) processes of a session's group.
-session_group_pids() { # ticket attempt
-  local pgid= p=
-  pgid=$(session_group "$1" "$2") || return 0
-  for p in $(pgrep -g "$pgid" 2>/dev/null || true); do
-    state_pid_alive "$p" && printf '%s\n' "$p"
-  done
-  return 0
-}
-
-# A worker lives while its runner or any process of its session's group does.
+# A worker lives while its runner or any process of its session's group
+# does (#792; state_session_alive).
 worker_alive() { # pid ticket attempt
-  state_pid_alive "$1" && return 0
-  [ -n "$(session_group_pids "$2" "$3")" ]
+  state_session_alive "$RUN_DIR/workers/$2.$3" "$1"
 }
 
 # Stop a worker's runner tree and its session's group.
 stop_worker_and_group() { # pid ticket attempt
   local pgid= waited=0
   [ -z "$1" ] || stop_worker "$1"
-  pgid=$(session_group "$2" "$3") || return 0
-  [ -n "$(session_group_pids "$2" "$3")" ] || return 0
+  pgid=$(state_session_group "$RUN_DIR/workers/$2.$3") || return 0
+  [ -n "$(state_session_pids "$RUN_DIR/workers/$2.$3")" ] || return 0
   kill -TERM "-$pgid" 2>/dev/null || true
   while [ "$waited" -lt "${ARTISAN_STOP_GRACE:-5}" ]; do
-    [ -n "$(session_group_pids "$2" "$3")" ] || return 0
+    [ -n "$(state_session_pids "$RUN_DIR/workers/$2.$3")" ] || return 0
     sleep 1
     waited=$((waited + 1))
   done
