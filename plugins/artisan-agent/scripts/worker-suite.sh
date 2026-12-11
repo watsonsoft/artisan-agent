@@ -254,7 +254,8 @@ cmd_run() {
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" "$limit" || rc=$?
     case "$rc" in
-      124) [ -z "$limit" ] || { timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
+      # 124 before the limit is up is the suite's own exit status (its own timeout fired): red
+      124) [ -z "$limit" ] || [ $(( $(date +%s) - started )) -lt "$limit" ] || { timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
       "$REMOTE_SETUP_FAILED") why=$(grep '^setup: ' "$log" | tail -1); reason=setup ;;
       255) why="the ssh link to $host failed during the run" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;

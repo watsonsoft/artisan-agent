@@ -61,23 +61,31 @@ suite_timed_command() {
 
 # suite_clone_script CMD SETUP SECS [LIMIT]: the shell text run inside the
 # clone: SETUP (if any) under its limit, then CMD. With LIMIT (whole seconds,
-# #763), both run under it, less the seconds since T0 (the epoch second the
-# clone started, from the environment), and exit 124 when stopped there.
+# #763), what is left of it (LIMIT less the seconds since T0, the epoch second
+# the clone started, from the environment) caps SETUP, when less than SECS, and
+# then CMD; stopped there, the script exits 124. Each runs under one timer, never
+# nested: a nested timer's own process group would outlive the outer one.
 suite_clone_script() {
-  local cmd="$1" setup="$2" secs="${3:-900}" limit="${4:-}" q="" body=""
+  local cmd="$1" setup="$2" secs="${3:-900}" limit="${4:-}" q="" left=""
   case "$secs" in ''|*[!0-9]*|0) secs=900 ;; esac
+  case "$limit" in
+    ''|*[!0-9]*) limit="" ;;
+    *) left=$(printf 'R=$((%s - $(date +%%s) + ${T0:-$(date +%%s)})); [ "$R" -gt 0 ] || R=1' "$limit") ;;
+  esac
   if [ -n "$setup" ]; then
     q=$(printf '%s' "$setup" | sed "s/'/'\\\\''/g")
-    body=$(printf "S='%s'\n" "$q"
+    printf "S='%s'\n" "$q"
+    if [ -n "$limit" ]; then
+      printf '%s\nif [ "$R" -lt %s ]; then SL=$R; else SL=%s; fi\n' "$left" "$secs" "$secs"
+      printf '%s || { rc=$?; if [ $rc -eq 124 ] && [ "$SL" -lt %s ]; then echo "setup: stopped at the run'"'"'s limit: \\`$S\\`"; exit 124; fi; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
+        "$(suite_timed_command "$setup" '$SL')" "$secs" "$secs" "$REMOTE_SETUP_FAILED"
+    else
       printf '%s || { rc=$?; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
-        "$(suite_timed_command "$setup" "$secs")" "$secs" "$REMOTE_SETUP_FAILED")
-    body="$body
-"
+        "$(suite_timed_command "$setup" "$secs")" "$secs" "$REMOTE_SETUP_FAILED"
+    fi
   fi
-  body="$body$cmd"
-  case "$limit" in ''|*[!0-9]*) printf '%s\n' "$body"; return ;; esac
-  printf 'R=$((%s - $(date +%%s) + ${T0:-$(date +%%s)})); [ "$R" -gt 0 ] || R=1\n' "$limit"
-  printf '%s\n' "$(suite_timed_command "$body" '$R')"
+  if [ -z "$limit" ]; then printf '%s\n' "$cmd"; return; fi
+  printf '%s\n%s\n' "$left" "$(suite_timed_command "$cmd" '$R')"
 }
 
 # shellcheck source=capabilities-lib.sh
