@@ -1,6 +1,7 @@
-# Static check: no shell file in the plugin pipes echo or printf into grep -q.
-# grep -q exits on its first match; a writer still writing takes SIGPIPE, and
-# under pipefail the pipeline fails though grep matched (#737, #742). Read the
+# Static check: no shell file in the plugin (scripts/, tests/ and the rest)
+# pipes echo or printf into grep -q, straight or through middle stages. grep -q
+# exits on its first match; a stage still writing takes SIGPIPE, and under
+# pipefail the pipeline fails though grep matched (#737, #742, #762). Read the
 # text with a here-string instead: grep -q PATTERN <<<"$text".
 
 LINT="$TESTS_DIR/helpers/pipe-grep-q.awk"
@@ -73,6 +74,44 @@ $f:7
 $f:8
 $f:9
 $f:10" "$out"
+}
+
+# A writer piped into grep -q through middle stages, or across a line
+# continuation, takes the same SIGPIPE when the middle stage is cut off (#762).
+# A continued line is reported at its first line.
+test_the_lint_flags_middle_stages_and_line_continuations() {
+  local f="$TEST_TMPDIR/middle.sh" p='|' out=
+  {
+    echo "ok=1"
+    echo "printf '%s\\n' \"\$x\" $p grep -v ROOT= $p grep -q y || exit 1"
+    echo "  if echo \"\$x\" $p sed -n 2p $p tr a b $p grep -Eq z; then :; fi"
+    echo "printf '%s\\n' \"\$x\" \\"
+    echo "  $p grep -q y"
+    echo "echo \"\$x\" $p sed 1p \\"
+    echo "  $p grep --quiet y"
+    echo "echo \"\$x\" $p grep -e pat -q"
+    echo "printf x $p grep --regexp=pat -q"
+  } > "$f"
+  out=$(awk -f "$LINT" "$f" | cut -d: -f1,2)
+  assert_eq "$f:2
+$f:3
+$f:4
+$f:6
+$f:8
+$f:9" "$out"
+}
+
+test_the_lint_passes_an_or_list_and_a_continued_line_into_grep_c() {
+  local f="$TEST_TMPDIR/good2.sh" p='|' out=
+  {
+    echo "echo x $p$p grep -q y"
+    echo "printf x $p sed 1p $p$p grep -q y"
+    echo "printf '%s\\n' \"\$x\" \\"
+    echo "  $p grep -c y"
+    echo "grep -q y <<<\"\$x\""
+  } > "$f"
+  out=$(awk -f "$LINT" "$f")
+  assert_eq "" "$out"
 }
 
 test_the_lint_passes_here_strings_comments_and_other_writers() {
