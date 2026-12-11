@@ -79,7 +79,7 @@ Each ticket gets its own worker spec, designed from the ticket body, not a templ
 
 Open with the ADR and guardrail check, as `${CLAUDE_PLUGIN_ROOT}/references/adr-check.md` describes it: it is part of this approval, and it is run here when the route skipped `/artisan-agent:to-plan` (a Small change, a Bug, or a Feature without chunks), including a one-ticket run. It also holds the ADR adjustment loop.
 
-**If the run lock is held** (the precondition's `run-lock.sh check` exited 3) the plan waits as a `plan` issue, and the Artisan's approval of this envelope is recorded on it with `${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh approve-envelope --repo <owner/name> <plan issue>`; a plan that starts at once never calls it. When a sweep later prints `ACTION start-plan <issue> envelope-approved`, don't ask for the approval again. See `${CLAUDE_PLUGIN_ROOT}/skills/implement-plan/references/labels-and-envelope.md`.
+**If the run lock is held** (the precondition's `run-lock.sh check` exited 3) the plan waits as a `plan` issue, and the Artisan's approval of this envelope is recorded on it with `${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh approve-envelope --repo <owner/name> <plan issue>`; a plan that starts at once never calls it. When a sweep later prints `ACTION start-plan <issue> envelope-approved`, don't ask for the approval again. After queuing the plan, ring the doorbell as step 7 says (look up the other chat; message the plan number only when exactly one live session has the name; else say you couldn't ring). See `${CLAUDE_PLUGIN_ROOT}/skills/implement-plan/references/labels-and-envelope.md`.
 
 The plan step sets the run's envelope in one approval: scope, waves, a model per ticket, the estimate per ticket and in total, Max Agents, gates and every config number. Proposing the waves is yours (job 11); the rest is the Artisan's to approve or change.
 
@@ -114,6 +114,8 @@ You learn what happened from files alone. Whenever you are woken (the Artisan wr
 ```bash
 ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh status <run folder>
 ```
+
+Every wave report lists the tickets filed during the wave, number and title (see step 7).
 
 **Findings first.** When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line before anything else, whatever `next:` says: who found it, its title and why, a question naming its ticket for the Decision chat. Ask the Artisan nothing about it: relaying pauses nothing, and the wave carries on.
 

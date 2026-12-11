@@ -174,7 +174,7 @@ With an `agent_standards_repo`, a key left out or left empty takes the value in 
 | Setting (ticket #55) | Key | Default |
 |---|---|---|
 | Max Agents | `max_agents` | 5 |
-| sweep | `sweep_minutes` | 5 |
+| sweep (minutes before `chats.sh due` says sweep again; no recurring wake-up) | `sweep_minutes` | 5 |
 | context drain | `context.drain_percent` | 30 |
 | context review | `context.review_percent` | 50 |
 | chat warning | `chat_context.warn_percent` | 30 |
