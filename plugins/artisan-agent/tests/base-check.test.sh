@@ -119,6 +119,22 @@ test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_a
   assert_eq "" "$(state_get '.base_park // empty')"
 }
 
+# #807: an urgent sync's merge returns through ship_urgent, which used to skip note_flaky.
+test_bc_a_flaky_gate_on_an_urgent_sync_still_files_the_flaky_finding() {
+  setup_ci
+  verified_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true | .tickets["1"].ci_retry = {pre: null, sha: null}'
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged flaky" "$(state_get '.tickets["1"] | "\(.status) \(.suite.base_check.verdict)"')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "urgent-shipped")] | length')" "it took the urgent branch"
+  assert_eq 1 "$(state_get '[.findings[] | select(.title | startswith("Flaky"))] | length')"
+  assert_contains "$(state_get '[.findings[] | select(.title | startswith("Flaky"))][0].title')" "tests/save.spec.ts:48 Save v3 › loads a v2 save"
+}
+
 # #791: with ci_gate.quarantine_file set, a flaky verdict quarantines each
 # failing test on the integration branch and files one fix ticket per test.
 flaky_with_quarantine() {
@@ -157,6 +173,17 @@ test_bc_a_flaky_gate_quarantines_each_failing_test_with_its_run_ticket_and_ci_ur
   assert_eq 1 "$(state_get '.quarantined | length')"
   assert_eq "$RUNSH_TEST #$n 1 $CI_URL" \
     "$(jq -r --arg t "$RUNSH_TEST" '.quarantined[] | select(.test == $t) | "\(.test) #\(.issue) \(.ticket) \(.url)"' "$RUN_DIR/state.json")"
+}
+
+test_bc_a_flaky_gate_on_an_urgent_sync_quarantines_the_failing_test() {
+  flaky_with_quarantine
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true | .tickets["1"].ci_retry = {pre: null, sha: null}'
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "urgent-shipped")] | length')" "it took the urgent branch"
+  assert_contains "$(git -C "$PROJECT" show run/r1:tests/quarantine.txt)" "$RUNSH_TEST #"
+  assert_eq 1 "$(state_get '.quarantined | length')"
 }
 
 test_bc_a_second_flake_of_a_test_comments_on_its_open_fix_ticket() {
