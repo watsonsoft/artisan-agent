@@ -9,8 +9,11 @@
 # (workers/<ticket>.<attempt>/runner.pid) was launched by a dispatch stopped
 # before it recorded the launch: it is recorded now, as dispatched (#190).
 # For each ticket whose status is in_flight, in this order:
-#   1. a result file results/<ticket>.<attempt>.result.json -> the result is recorded
+#   1. a result file results/<ticket>.<attempt>.result.json, once the worker
+#      has ended (its exit record exists, its pid is gone, or it is past its
+#      deadline, where it is stopped first; #760) -> the result is recorded
 #        (status "complete" -> returned, "blocked" -> blocked, "failed" -> failed attempt)
+#      Until then the worker may still rewrite it, so it stays in flight.
 #   2. an exit record results/<ticket>.<attempt>.exit.json and no result -> failed attempt
 #   3. past its deadline -> the worker is stopped, failed attempt
 #   4. its worker pid is no longer alive -> failed attempt
@@ -226,9 +229,18 @@ sweep() {
     [ -n "$t" ] || continue
     result="$RESULTS/$t.$attempt.result.json"
     exit_record="$RESULTS/$t.$attempt.exit.json"
-    local ended=1 record=/dev/null ended_record=/dev/null
+    local ended=1 record=/dev/null ended_record=/dev/null final=""
+    # A result is final once the worker has ended (#760): its exit record
+    # exists, its pid is gone, or it is past its deadline, where it is
+    # stopped first. Before that the worker may still rewrite it.
+    if [ -f "$exit_record" ] || ! state_pid_alive "$pid"; then
+      final=1
+    elif [ -f "$result" ] && [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
+      [ -n "$pid" ] && stop_worker "$pid"
+      final=1
+    fi
     # The result's status comes with the check that it is an object.
-    if [ -f "$result" ] && state_fields "$result" result_status -- \
+    if [ -n "$final" ] && [ -f "$result" ] && state_fields "$result" result_status -- \
       'if type == "object" then [.status // "complete"] else error end' 2>/dev/null; then
       record=$result
       # The worker does not write its cost; its session's JSON output does.
