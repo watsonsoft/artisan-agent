@@ -2,6 +2,16 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.20.0 (2026-12-11)
+
+Merge gates and tests that hold up under load, from run p567-1210.
+
+- **Merge gates land only when green:** a batch's merge is built on a detached HEAD and its `ci/*` branch, and the integration branch fast-forwards to it once the gate is green. A red gate leaves the integration branch untouched, so a worker that merged the branch during the gate is no longer blocked (#788). The urgent main sync follows the same rule.
+- **Flaky tests quarantined automatically:** when a gate goes red and passes on its rerun, each failing test is added to the quarantine file with its run, ticket and CI run, and gets one fix ticket; a second flake comments on it. Quarantined tests still run and report but can't fail a gate, and the end gate packet lists them. Opt in with `ci_gate.quarantine_file` (#791).
+- **Workers judged by their session:** the sweep keeps a ticket in flight while any process of its session's group lives, not only while its runner pid does (#792).
+- **Flaky tests fixed:** the ci-fallbacks poll test uses a fake `sleep` (#790), verify's concurrent-start test passes under a loaded suite (#798), and main-checkout's lock holder lives as long as its test (#574).
+- **Fixes:** `machine-setup.sh merge-gate` and `merge-batch` write the `host.json` the gate reads (#585); the evidence checker accepts a lone check that ran on CI (#781); `gate-plan.sh render` no longer prints "the slice null" (#779); the end gate reads the team `CODING_STANDARDS.md` at the fetched commit (#569); the bare-local and pipe-grep-q guards share one `shell_files` helper (#780).
+
 ## 0.19.0 (2026-12-11)
 
 A run you can see into: where each ticket is and what it waits on, findings as they happen, and the bookkeeping fixes run p717-1210 turned up.
