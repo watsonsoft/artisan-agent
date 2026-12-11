@@ -95,7 +95,7 @@ Job 17, "Set PR boundaries", is approved until a guardrail covers it, then auton
 | Level | Where |
 |---|---|
 | product | `CODING_STANDARDS.md` in the main checkout's `HEAD`, the line `` - `pr-boundaries`: one PR per <slice\|plan\|ticket\|run> `` |
-| team | the same line in `CODING_STANDARDS.md` of the Agent standards repo (`agent_standards_repo`), as cloned in `ARTISAN_TEAM_CACHE` by `guardrails.sh` |
+| team | the same line in `CODING_STANDARDS.md` of the Agent standards repo (`agent_standards_repo`), read at the fetched `origin/main` of its clone in `ARTISAN_TEAM_CACHE` (the clone `guardrails.sh` fetches; its working tree is never read) |
 | individual | the same line in `CODING_STANDARDS.md` in the individual home (`ARTISAN_HOME`) |
 
 **With a guardrail**, the boundary is applied without asking. **With none**, the end gate proposes one PR per slice (each reviewable end to end) as an approved step: `approve` is refused without `--boundary`, and the Artisan's choice is recorded as a `pr-boundary` decision (job 17, `changed` when it differs from the proposal). A `--boundary` given over a guardrail is the Artisan's override, recorded the same way. After approval and before the first PR is cut, `end-gate.sh boundary <run> --set slice|plan|ticket|run [--why W]` changes it, recorded the same way with event `pr-boundary-changed` (#614). `prs` warns on stderr when one PR per slice gives one PR per ticket, naming that command.
