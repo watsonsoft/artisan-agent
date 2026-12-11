@@ -2661,11 +2661,62 @@ base_red_line() {
   get -r '.base_park | "\(.label // "#\(.ticket)")'"'"'s merge gate failed tests the base fails too: the base is red: \(.tests), run \(.run_id)\(if .url then " (\(.url))" else "" end)"'
 }
 
+# quarantine_flaky record from label (#791): with ci_gate.quarantine_file set
+# (a path in the repo, in tests/run.sh's "<file>: <test> #<issue> <why>"
+# format), each test a flaky gate named goes into that file on the
+# integration branch, as one commit, naming the run, the ticket and the CI
+# run. Each test gets one needs-triage fix ticket: an open one (named by the
+# file's line for the test, else titled "Flaky test: <test>") gets a comment
+# instead. Each is recorded in the state file's quarantined list, for the end
+# gate packet. 1 when it quarantined nothing (no file set, no test named, the
+# integration worktree off its branch), so note_flaky logs its finding.
+quarantine_flaky() {
+  local r="$1" from="$2" label="$3" qf= wt= ib= repo= url= run= name= n= body= open= new= done=0
+  qf=$(ci_setting quarantine_file)
+  [ -n "$qf" ] || return 1
+  [ "$(jq '[(.failing_tests.tests // [])[] | select(.name != null)] | length' <<<"$r")" -gt 0 ] || return 1
+  wt=$(integration_worktree); ib=$(integration_branch)
+  if [ "$(git -C "$wt" symbolic-ref -q HEAD)" != "refs/heads/$ib" ]; then
+    echo "wave.sh: the integration worktree is off $ib, so the flaky tests are not quarantined" >&2
+    return 1
+  fi
+  repo=$(run_repo); url=$(jq -r '.url // ""' <<<"$r"); run=$(jq -r '.run_id // ""' <<<"$r")
+  open=$(gh issue list -R "$repo" --state open --limit 1000 --json number,title 2>/dev/null) || open='[]'
+  mkdir -p "$(dirname "$wt/$qf")"; touch "$wt/$qf"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    n=$(awk -v p="$name #" 'index($0, p) == 1 { s = substr($0, length(p) + 1); sub(/ .*/, "", s); print s; exit }' "$wt/$qf")
+    [ -n "$n" ] || n=$(jq -r --arg t "Flaky test: $name" 'first(.[] | select(.title == $t) | .number) // empty' <<<"$open")
+    body="\`$name\` failed the merge gate for $label on CI run $run ($url) and passed when it was rerun, in run $RUN_ID. It is quarantined in \`$qf\`: it still runs and reports, but can't fail a gate. Make it reliable, then close this ticket and take its quarantine line out."
+    if [ -n "$n" ]; then
+      gh issue comment "$n" -R "$repo" --body-file - <<<"$body" >/dev/null \
+        || echo "wave.sh: could not comment on #$n for flaky $name" >&2
+    else
+      new=$("$SCRIPT_DIR/tracker.sh" new-issue --kind finding --from "$from" --run-dir "$RUN_DIR" \
+        -- -R "$repo" --title "Flaky test: $name" --label needs-triage --body-file - <<<"$body") \
+        || { echo "wave.sh: could not file a fix ticket for flaky $name" >&2; continue; }
+      n=${new##*/}
+    fi
+    grep -qF "$name #$n " "$wt/$qf" \
+      || printf '%s #%s flaky in run %s, ticket %s, CI %s\n' "$name" "$n" "$RUN_ID" "$label" "$url" >>"$wt/$qf"
+    apply '.quarantined = ((.quarantined // []) + [{test: $t, issue: ($n | tonumber), ticket: $k, label: $l, run_id: $run, url: $u, at: $now}])' \
+      --arg t "$name" --arg n "$n" --arg k "$from" --arg l "$label" --arg run "$run" --arg u "$url"
+    done=1
+  done < <(jq -r '[(.failing_tests.tests // [])[] | select(.name != null) | [.where, .name] | map(select(. != null)) | join(" ")] | unique[]' <<<"$r")
+  [ "$done" = 1 ] || return 1
+  if [ -n "$(git -C "$wt" status --porcelain -- "$qf")" ]; then
+    git -C "$wt" add -- "$qf"
+    git -C "$wt" commit -q -m "Quarantine the tests that flaked on $label's merge gate (run $RUN_ID)" -- "$qf" \
+      || echo "wave.sh: could not commit $qf on $ib" >&2
+  fi
+}
+
 # note_flaky record from label: a gate that went red and passed on its
 # rerun merged as flaky (#195): a finding for triage names the tests and runs.
 note_flaky() {
   local r="$1" from="$2" label="$3" names= title= why=
   [ "$(jq -r '.base_check.verdict // ""' <<<"$r")" = flaky ] || return 0
+  ! quarantine_flaky "$r" "$from" "$label" || return 0
   names=$(test_names "$(jq -c '.failing_tests // {}' <<<"$r")")
   if [ -n "$names" ]; then title="Flaky test: $names"
   else title="Flaky merge gate: $(jq -r '"\(.workflow) run \(.run_id)"' <<<"$r")"; fi
