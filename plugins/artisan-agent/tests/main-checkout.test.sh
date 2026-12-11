@@ -58,14 +58,19 @@ hold_lock() {
 # Killed outright (no EXIT trap), the test's shell still takes the holder with it.
 test_hold_lock_holds_until_the_tests_shell_ends_and_no_longer() {
   make_repo
-  local pid=""
-  # Run it in a subshell, so the "Killed" notice goes to /dev/null too.
-  ( bash -c 'source "$1"; REPO=$2; hold_lock; echo "$HOLDER_PID" >"$3"; kill -KILL $$' \
-    _ "$TESTS_DIR/main-checkout.test.sh" "$REPO" "$TEST_TMPDIR/holder" || true ) >/dev/null 2>&1
+  local pid="" i=0
+  # Run it in a subshell, so the "Killed" notice goes to /dev/null too. The
+  # shell outlives a holder poll (1s) and records whether the holder was alive.
+  ( bash -c 'source "$1"; REPO=$2; hold_lock; echo "$HOLDER_PID" >"$3"; sleep 1.5
+             kill -0 "$HOLDER_PID" && echo alive >"$3.alive"; kill -KILL $$' \
+    _ "${BASH_SOURCE[0]}" "$REPO" "$TEST_TMPDIR/holder" || true ) >/dev/null 2>&1
   pid=$(cat "$TEST_TMPDIR/holder")
-  local i=0
-  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  if kill -0 "$pid" 2>/dev/null; then
+  assert_eq alive "$(cat "$TEST_TMPDIR/holder.alive" 2>/dev/null)" "the holder lives while the test's shell does"
+  # Gone, or a zombie its new parent has not reaped yet. A generous wait: a
+  # loaded runner stretches the holder's 1s poll.
+  holder_alive() { case "$(ps -o stat= -p "$pid" 2>/dev/null)" in "" | Z*) return 1 ;; esac; }
+  while holder_alive && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  if holder_alive; then
     kill "$pid" 2>/dev/null || true
     fail "the lock holder outlived the test's shell"
   fi
