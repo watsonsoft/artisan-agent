@@ -122,6 +122,30 @@ test_a_running_merge_gate_makes_the_run_not_idle_and_out_pushes_nothing() {
   assert_eq "moved host" "$(laptop "$SCRIPTS/move.sh" where "$RUN_DIR" | sed 's/^moved .*/moved host/')"
 }
 
+# A runner killed by SIGKILL leaves its session's group running (#805): the
+# run is not idle while any process of it lives.
+test_a_session_group_outliving_its_runner_keeps_the_run_busy() {
+  two_machines
+  local dead= grp=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  set -m
+  sleep 347 >/dev/null 2>&1 &
+  grp=$!
+  set +m
+  mkdir -p "$RUN_DIR/workers/10.1"
+  echo "$dead" >"$RUN_DIR/workers/10.1/runner.pid"
+  echo "$grp" >"$RUN_DIR/workers/10.1/session.pgid"
+  local out= st=0
+  out=$("$SCRIPTS/move.sh" idle "$RUN_DIR") || st=$?
+  assert_eq 4 "$st"
+  assert_contains "$out" "session 10.1 is still running"
+  kill -KILL "-$grp" 2>/dev/null || true
+  wait "$grp" 2>/dev/null || true
+  "$SCRIPTS/move.sh" idle "$RUN_DIR"
+}
+
 test_a_live_runner_keeps_the_run_busy_even_when_no_ticket_is_in_flight() {
   two_machines
   sleep 30 &
