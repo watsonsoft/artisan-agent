@@ -236,7 +236,10 @@ merge_gate:
 # run (reason ci). provider (ADR 0007, #539) names the CI provider the merge
 # gate talks to through scripts/ci-provider.sh; a project that names none is
 # on github-actions, the one adapter so far. quarantine_file (#791): a path in
-# the repo, in tests/run.sh's "<file>: <test> #<issue> <why>" format. When it
+# the repo, in tests/run.sh's "<file>: <test> #<issue> <why>" format, or in
+# templates/ci/quarantine-check.sh's "<test> <ticket> expires <YYYY-MM-DD>
+# <why>" (#806: a file with a line naming an expiry, as ci.sh build seeds it;
+# its new lines expire in 30 days and take names with spaces). When it
 # is set, a gate that goes red and passes on its rerun adds each failing test
 # there on the integration branch, naming the run, ticket and CI run, and
 # files one needs-triage fix ticket per test (or comments on its open one);
