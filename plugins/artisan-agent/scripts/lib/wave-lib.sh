@@ -214,10 +214,51 @@ integration_branch() {
 run_repo() {
   if [ -n "$RUN_READ" ]; then printf '%s\n' "$RUN_REPO"; else get '.repo'; fi
 }
+# The integration branch moves only to a green commit (#788). A merge is built
+# and gated with the integration worktree's HEAD detached from the branch (on
+# CI the commit also sits on the gate's ci/* branch), so the branch, which
+# workers merge before hand-in, never holds a merge its gate has not passed,
+# and a red gate leaves it untouched. Between gates the worktree is back on
+# the branch, at its tip.
+#
+# integration_detach worktree: detach HEAD where it is. It works with a merge
+# in progress, which `git checkout --detach` refuses.
+integration_detach() {
+  git -C "$1" update-ref --no-deref HEAD "$(git -C "$1" rev-parse HEAD)"
+}
+
+# integration_at worktree commit: put the integration worktree at commit,
+# never moving the branch: on the branch when commit is its tip, detached
+# otherwise.
+integration_at() {
+  local wt="$1" c= ib= tip=
+  c=$(git -C "$wt" rev-parse --verify "$2^{commit}") || return 1
+  ib=$(integration_branch)
+  tip=$(git -C "$wt" rev-parse -q --verify "refs/heads/$ib")
+  integration_detach "$wt"
+  git -C "$wt" reset -q --hard "$c"
+  [ "$c" != "$tip" ] || git -C "$wt" symbolic-ref HEAD "refs/heads/$ib"
+}
+
+# integration_advance worktree commit: a gate passed on commit: fast-forward
+# the integration branch to it and put the worktree on the branch. 1 when the
+# branch is not an ancestor of commit (nothing moves).
+integration_advance() {
+  local wt="$1" c= ib= tip=
+  c=$(git -C "$wt" rev-parse --verify "$2^{commit}") || return 1
+  ib=$(integration_branch)
+  tip=$(git -C "$wt" rev-parse -q --verify "refs/heads/$ib")
+  if [ "$tip" != "$c" ]; then
+    git -C "$wt" merge-base --is-ancestor "$tip" "$c" || return 1
+    git -C "$wt" update-ref -m "merge gate green" "refs/heads/$ib" "$c" "$tip" || return 1
+  fi
+  integration_at "$wt" "$c"
+}
+
 # The integration branch's gated tip: while a merge gate runs (wave.sh merge,
-# merge_gate in the state file) the branch already holds the merge commit the
-# gate is judging, so new work branches from the commit before it; while a
-# merge batch is settling (merge_batch), from its last green commit.
+# merge_gate in the state file) new work branches from the commit before the
+# merge it judges; while a merge batch is settling (merge_batch), from its
+# last green commit. The branch itself sits at that commit too (#788).
 integration_tip() {
   local pre=""
   pre=$(get '.merge_gate.pre // .merge_batch.pre // ""')
