@@ -810,3 +810,14 @@ test_suite_host_fails_when_host_json_cannot_be_rewritten() {
   assert_status 1 "$s" suite-host --own-names rig
   assert_eq 'not json' "$(cat "$f")"
 }
+
+test_artisan_home_moves_the_individual_home_for_init_and_the_voice_line() {
+  seed_machine
+  local ah="$TEST_TMPDIR/elsewhere"
+  ARTISAN_HOME="$ah" "$SCRIPT" init >/dev/null
+  [ -d "$ah/.git" ] && [ -f "$ah/CODING_STANDARDS.md" ] || fail "init ignored ARTISAN_HOME"
+  [ ! -e "$CLAUDE_CONFIG_DIR/artisan-agent/CODING_STANDARDS.md" ] || fail "init also wrote the default home"
+  assert_eq "true due" "$(ARTISAN_HOME="$ah" "$SCRIPT" voice-import state | jq -r '"\(.due) \(.state)"')"
+  ARTISAN_HOME="$ah" "$SCRIPT" voice-import yes >/dev/null 2>&1 || true
+  grep -qs "^@$ah/VOICE_STANDARDS.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md" || fail "import line not under ARTISAN_HOME"
+}

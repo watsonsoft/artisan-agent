@@ -60,9 +60,9 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 PLUGINS=${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$CFG/plugins}
-HOME_DIR=$CFG/artisan-agent
-# host.json is the file merge-gate.sh reads, which ARTISAN_HOME moves (#542, #585).
-HOST_FILE=${ARTISAN_HOME:-$HOME_DIR}/host.json
+HOME_DIR=${ARTISAN_HOME:-$CFG/artisan-agent}
+# ARTISAN_HOME moves the individual home, host.json included (#542, #585, #803).
+HOST_FILE=$HOME_DIR/host.json
 TRASH=$CFG/skills/.trash
 CLAUDE_BIN=${ARTISAN_CLAUDE_BIN:-claude}
 PERSONAL_PLUGIN_SKILLS="implement-plan debate-me"
