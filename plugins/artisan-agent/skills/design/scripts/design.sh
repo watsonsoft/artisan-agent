@@ -379,7 +379,7 @@ put_step_file() {
 
 # Each changed step captured from the prototype branch, one commit on the feature branch.
 cmd_capture() {
-  local slug= steps=() s= root= wt= src= out= dest= sha= wip= st=0 files=() dests=()
+  local slug= steps=() s= root= src= out= dest= sha= wip= st=0 files=() dests=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --design) [ $# -ge 2 ] || usage; slug=$2; shift 2 ;;
@@ -450,13 +450,11 @@ cmd_screenshot() {
   case "$image:$ext" in *.*:*[!A-Za-z0-9]* | *:) die "the image file needs an extension (png, jpg, ...): $image" ;; esac
   [ "${image##*/}" != "$ext" ] || die "the image file needs an extension (png, jpg, ...): $image"
   has_branch "feature/$slug" || die "no feature branch feature/$slug: start the design first"
-  dest="docs/journeys/screenshots/$step.$ext"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/artisan-design.XXXXXX")
   trap 'git worktree remove --force "$tmp/feature" >/dev/null 2>&1 || true; rm -rf "$tmp"; git worktree prune >/dev/null 2>&1 || true' EXIT
   wt="$tmp/feature"
   git worktree add -q "$wt" "feature/$slug" || die "could not check out feature/$slug (is it checked out elsewhere?)"
-  put_step_file "$wt" "$step" "$image" >/dev/null
-  git -C "$wt" add -- "$dest"
+  dest=$(put_step_file "$wt" "$step" "$image")
   if ! git -C "$wt" diff --cached --quiet; then
     git -C "$wt" commit -q -m "Screenshot: $step (design $slug)" || die "committing $dest on feature/$slug failed"
   fi
