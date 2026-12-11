@@ -229,11 +229,14 @@ sweep() {
     [ -n "$t" ] || continue
     result="$RESULTS/$t.$attempt.result.json"
     exit_record="$RESULTS/$t.$attempt.exit.json"
-    local ended=1 record=/dev/null ended_record=/dev/null final=""
+    local ended=1 record=/dev/null ended_record=/dev/null final="" exited=""
     # A result is final once the worker has ended (#760): its exit record
     # exists, its pid is gone, or it is past its deadline, where it is
-    # stopped first. Before that the worker may still rewrite it.
-    if [ -f "$exit_record" ] || ! state_pid_alive "$pid"; then
+    # stopped first. Before that the worker may still rewrite it. The exit
+    # record is looked for once: one written after this look must not turn
+    # a result not yet taken into "exited without a result".
+    [ ! -f "$exit_record" ] || exited=1
+    if [ -n "$exited" ] || ! state_pid_alive "$pid"; then
       final=1
     elif [ -f "$result" ] && [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
       [ -n "$pid" ] && stop_worker "$pid"
@@ -259,7 +262,7 @@ sweep() {
           step "$FAIL_FILTER" --arg t "$t" --arg reason "worker reported failed" --argjson now "$now"
         fi
       fi
-    elif [ -f "$exit_record" ]; then
+    elif [ -n "$exited" ]; then
       session_cost=$(jq -c '.total_cost_usd // null' "$RUN_DIR/workers/$t.$attempt/output.json" 2>/dev/null || echo null)
       [ -n "$session_cost" ] || session_cost=null
       step "$STATE_JQ_DEFS"'attempt_cost($t; .tickets[$t].attempts; $usd)' --arg t "$t" --argjson usd "$session_cost"
