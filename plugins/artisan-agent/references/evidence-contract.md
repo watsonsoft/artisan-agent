@@ -65,6 +65,10 @@ A criterion about CI, the merge gate or the PR ("CI's `check` job is green on th
 - The slice gate's packet shows each one as "checked by the merge gate (run <id>)" with the gate's result (green, with the CI run when there is one; red; or not run yet), from `tickets.<t>.suite`; the ticket's comment says "checked by the merge gate" with it.
 - Ticket-writing guidance doesn't write them: a criterion a run can check says what the work leaves behind, such as "review notes committed at docs/review/<n>/" instead of "the PR shows the review notes", and there is no line about CI on the PR (`references/human-checks.md`, "Writing an agent ticket").
 
+## Page-script check
+
+When the ticket's diff changes an HTML page (#268), `verify.sh start` runs `page-check.sh` in the verifier's checkout before the verifier starts: each changed page's scripts are loaded in node against a stub document and window, or the project's `page_check_command` runs instead. The result is the verification's `page_check`. A red one makes `judge` mark every criterion unmet, with the page and the error as its evidence; a clean one lists the pages checked in the verifier's prompt. A diff with no HTML runs nothing.
+
 ## Process checks
 
 `judge` also checks two claims the worker's evidence record makes about how it worked (#453). Both are mechanical, and a failure of either fails the attempt as an unmet criterion does: a fresh worker gets the reason in its retry notes (`the record fails the process checks, first: …`), and the judge's line, the evidence comment (`Process`) and `process_failures` carry it.

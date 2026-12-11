@@ -338,3 +338,13 @@ main_checkout_runtime: []
 # nothing: the Artisan merges the PRs by hand.
 end_gate:
   auto_merge: false
+
+# The page-script check for a ticket whose diff changes an HTML page (#268). Empty
+# runs the built-in check: the verifier loads each changed page's scripts in node
+# against a stub document and window and fails on a syntax or top-level error
+# (a duplicate const). A command here runs instead, with bash in the verifier's
+# checkout and the changed pages, one per line, in ARTISAN_PAGE_FILES; a non-zero
+# exit fails the ticket. Tickets that change no HTML run no page check.
+# Example:
+#   page_check_command: npx playwright test e2e/pages.spec.ts
+page_check_command:
