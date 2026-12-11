@@ -632,38 +632,52 @@ limited() {
 }
 
 # run_advisory n skill: runs one advisory skill and writes <n>.json:
-# {skill, status: done|timeout|budget|failed, why?, cost_usd, text?}. A record
-# already there for the same skill (open again after a crash) is kept.
+# {skill, status: done|not-run, why?, cost_usd, text?}. A record already there
+# for the same skill (open again after a crash) is kept. Its cap is
+# advisory_budget_usd or what is left of the run's budget, whichever is less;
+# with nothing left it is not run. Its cost is added to the run's
+# costs.orchestrator_usd, as state.sh cost adds a headless session's.
 run_advisory() {
-  local n=$1 skill=$2 dir= budget= minutes= secs= wt= range= prompt= rc=0 sess= err= status= why= text= cost=
+  local n=$1 skill=$2 dir= budget= left= minutes= secs= wt= range= prompt= rc=0 sess= err= rec='{}' status=not-run why= text= cost=0
   dir=$(advisory_dir); mkdir -p "$dir"
   [ "$(jq -r '.skill // ""' "$dir/$n.json" 2>/dev/null)" != "$skill" ] || return 0
   budget=$(advisory_conf advisory_budget_usd 2>/dev/null | jq -r '. // 1') || budget=1
   minutes=$(advisory_conf advisory_timeout_minutes 2>/dev/null | jq -r '. // 10') || minutes=10
-  secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }')
-  wt=$(get -r '.integration.worktree // empty'); [ -d "$wt" ] || wt=$MAIN
-  range=$(advisory_range)
-  prompt="/$skill Advisory review of run $RUN_ID's integration diff: \`git diff $range\`, in this checkout. Change no file and commit nothing. Reply with only the review: a numbered Markdown list, one item per finding, or \"No findings.\""
-  sess="$dir/$n.session.json"; err="$dir/$n.err"
-  headless_args "$ADVISORY_TOOLS"
-  ( cd "$wt" && ARTISAN_ROLE=advisory limited "$secs" "${ARTISAN_CLAUDE_BIN:-claude}" -p "$prompt" "${HEADLESS_ARGS[@]}" \
-      --model "${ARTISAN_ADVISORY_MODEL:-claude-sonnet-5-5}" --max-budget-usd "$budget" \
-      --output-format json ) >"$sess" 2>"$err" </dev/null || rc=$?
-  cost=$(jq -r '(if type == "array" then .[-1] else . end) | .total_cost_usd // 0' "$sess" 2>/dev/null || echo 0)
-  if [ "$rc" -eq 124 ]; then
-    status=timeout; why="stopped at its $minutes-minute limit"
-  elif [ "$(jq -r '(if type == "array" then .[-1] else . end) | .subtype // ""' "$sess" 2>/dev/null)" = error_max_budget_usd ]; then
-    status=budget; why="hit its \$$budget budget"
-  elif [ "$rc" -ne 0 ] || [ "$(jq -r '(if type == "array" then .[-1] else . end) | .is_error // false' "$sess" 2>/dev/null)" != false ]; then
-    status=failed; why="exited $rc: $(tail -n 3 "$err" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+  left=$(get -r 'if .plan.budget_usd == null then "" else (.plan.budget_usd - (.costs.total_usd // 0)) | . * 100 | floor / 100 end')
+  if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then
+    why="the run's budget has \$$left left"
   else
-    status=done; text=$(jq -r '(if type == "array" then .[-1] else . end) | .result // ""' "$sess")
+    if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi
+    secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }')
+    wt=$(get -r '.integration.worktree // empty'); [ -d "$wt" ] || wt=$MAIN
+    range=$(advisory_range)
+    prompt="/$skill Advisory review of run $RUN_ID's integration diff: \`git diff $range\`, in this checkout. The run folder, $RUN_DIR, is there to read. Change no file and commit nothing. Reply with only the review: a numbered Markdown list, one item per finding, or \"No findings.\""
+    sess="$dir/$n.session.json"; err="$dir/$n.err"
+    headless_args "$ADVISORY_TOOLS"
+    ( cd "$wt" && ARTISAN_ROLE=advisory ARTISAN_RUN_DIR="$RUN_DIR" limited "$secs" "${ARTISAN_CLAUDE_BIN:-claude}" -p "$prompt" \
+        "${HEADLESS_ARGS[@]}" --add-dir "$RUN_DIR" \
+        --model "${ARTISAN_ADVISORY_MODEL:-claude-sonnet-5-5}" --max-budget-usd "$budget" \
+        --output-format json ) >"$sess" 2>"$err" </dev/null || rc=$?
+    rec=$(jq -c 'if type == "array" then .[-1] else . end | if type == "object" then . else {} end' "$sess" 2>/dev/null) || rec='{}'
+    [ -n "$rec" ] || rec='{}'
+    cost=$(jq -r '.total_cost_usd // 0 | numbers' <<<"$rec"); cost=${cost:-0}
+    if [ "$rc" -eq 124 ]; then
+      why="stopped at its $minutes-minute limit"
+    elif [ "$(jq -r '.subtype // ""' <<<"$rec")" = error_max_budget_usd ]; then
+      why="hit its \$$budget budget"
+    elif [ "$rc" -ne 0 ] || [ "$(jq -r '.is_error // false' <<<"$rec")" != false ]; then
+      why="exited $rc: $(tail -n 3 "$err" 2>/dev/null | tr '\n' ' ' | cut -c1-300 | sed 's/ *$//')"
+    else
+      status=done; text=$(jq -r '.result // ""' <<<"$rec")
+    fi
   fi
-  jq -n --arg skill "$skill" --arg status "$status" --arg why "$why" --arg text "$text" --argjson cost "${cost:-0}" \
+  jq -n --arg skill "$skill" --arg status "$status" --arg why "$why" --arg text "$text" --argjson cost "$cost" \
     '{skill: $skill, status: $status, cost_usd: $cost} + (if $why == "" then {} else {why: $why} end)
      + (if $status == "done" then {text: $text} else {} end)' >"$dir/$n.json"
-  apply 'event({event: "advisory-review", n: $n, skill: $skill, status: $status, cost_usd: $cost}; $now)' \
-    --argjson n "$n" --arg skill "$skill" --arg status "$status" --argjson cost "${cost:-0}"
+  apply '.costs.orchestrator_usd = ((.costs.orchestrator_usd // 0) + $cost)
+    | .costs.total_usd = ((.costs.workers_usd // 0) + .costs.orchestrator_usd)
+    | event({event: "advisory-review", n: $n, skill: $skill, status: $status, cost_usd: $cost}; $now)' \
+    --argjson n "$n" --arg skill "$skill" --arg status "$status" --argjson cost "$cost"
 }
 
 run_advisories() {
@@ -692,8 +706,8 @@ advisory_section() {
     status=$(jq -r 'select(.skill == $s) | .status' --arg s "$skill" "$f" 2>/dev/null || true)
     case "$status" in
       done) jq -r '.text | if . == "" then "No findings." else . end' "$f" ;;
-      "") echo "_Not run yet: it runs when the end gate opens._" ;;
-      *) echo "_Didn't finish, so it has no findings here: $(jq -r .why "$f")._" ;;
+      "") echo "_It runs when the end gate opens._" ;;
+      *) echo "_Not run: $(jq -r .why "$f")._" ;;
     esac
     echo
   done < <(advisory_skills)

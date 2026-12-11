@@ -341,10 +341,12 @@ main_checkout_runtime: []
 # (#320). end-gate.sh open runs each one as a headless session in the
 # integration worktree, over git diff <integration base>...<integration branch>,
 # and puts its reply in the packet as a numbered advisory section, which triage
-# can turn into tickets. Each run is capped at advisory_budget_usd dollars and
-# advisory_timeout_minutes minutes. An advisory review never holds the gate and
-# records no check: one that fails, overruns or hits its budget is named in its
-# section and the gate opens all the same. Empty runs none.
+# can turn into tickets. Each run is capped at advisory_budget_usd dollars (or
+# what is left of the run's budget, when less; its cost counts in the run's
+# spend) and advisory_timeout_minutes minutes. An advisory review never holds
+# the gate and records no check: one that fails, overruns or hits its budget
+# shows as not run in its section, and the gate opens all the same. Empty runs
+# none.
 # Example:
 #   advisory_skills: [codezempic:thicc-check]
 end_gate:

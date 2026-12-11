@@ -118,3 +118,69 @@ test_reopening_after_a_crash_does_not_run_a_finished_advisory_again() {
   "$E" open "$RUN_DIR" >/dev/null
   assert_eq 1 "$(grep -c '^CALL$' "$TEST_TMPDIR/claude-calls.log")"
 }
+
+test_an_advisory_skills_cost_is_counted_in_the_runs_spend() {
+  setup_end
+  advisory_config '  advisory_skills: [codezempic:thicc-check]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.costs.workers_usd = 0.5 | .costs.total_usd = 0.5'
+  fake_claude "jq -n '{type: \"result\", subtype: \"success\", is_error: false, result: \"1. dup\", total_cost_usd: 0.12}'"
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_eq 0.62 "$(state_get '.costs.total_usd * 100 | round / 100')"
+  assert_eq 0.12 "$(state_get '.costs.orchestrator_usd * 100 | round / 100')"
+  assert_eq "done 0.12" "$(state_get '[.events[] | select(.event == "advisory-review")] | last | "\(.status) \(.cost_usd)"')"
+  # The sweep's recount of the run's spend keeps it.
+  "$SCRIPTS/state.sh" cost "$RUN_DIR" 0
+  assert_eq 0.62 "$(state_get '.costs.total_usd * 100 | round / 100')"
+}
+
+test_a_skill_the_runs_budget_cannot_cover_is_not_run_and_named() {
+  setup_end
+  advisory_config '  advisory_skills: [codezempic:thicc-check]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.costs.workers_usd = 1.25 | .costs.total_usd = 1.25'
+  fake_claude 'exit 9'
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_contains "$(cat "$RUN_DIR/gates/end.md")" "_Not run: the run's budget has \$0 left._"
+  [ ! -f "$TEST_TMPDIR/claude-calls.log" ] || fail "a skill ran with the run's budget spent"
+  assert_eq open "$("$E" status "$RUN_DIR")"
+}
+
+test_a_skill_is_capped_at_what_is_left_of_the_runs_budget() {
+  setup_end
+  advisory_config '  advisory_skills: [codezempic:thicc-check]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.costs.workers_usd = 1 | .costs.total_usd = 1'
+  fake_claude "jq -n '{type: \"result\", subtype: \"success\", is_error: false, result: \"1. dup\", total_cost_usd: 0.1}'"
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_contains "$(tr '\n' ' ' <"$TEST_TMPDIR/claude-calls.log")" "--max-budget-usd 0.25"
+}
+
+test_the_session_has_the_run_folder() {
+  setup_end
+  advisory_config '  advisory_skills: [codezempic:thicc-check]'
+  fake_claude "jq -n '{type: \"result\", subtype: \"success\", is_error: false, result: \"1. dup\", total_cost_usd: 0.1}'"
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_contains "$(tr '\n' ' ' <"$TEST_TMPDIR/claude-calls.log")" "--add-dir $RUN_DIR"
+}
+
+test_approving_the_end_gate_never_runs_or_reads_an_advisory_review() {
+  setup_end
+  advisory_config '  advisory_skills: [codezempic:thicc-check]'
+  fake_claude "jq -n '{type: \"result\", subtype: \"success\", is_error: false, result: \"1. dup\", total_cost_usd: 0.1}'"
+  "$E" open "$RUN_DIR" >/dev/null
+  # Its record gone or garbled, and the skill now hanging: approval goes on.
+  printf 'not json' >"$RUN_DIR/gates/advisory/1.json"
+  fake_claude 'exec sleep 30'
+  rm -f "$TEST_TMPDIR/claude-calls.log"
+  product_boundary slice
+  "$E" approve "$RUN_DIR" >/dev/null
+  assert_eq approved "$("$E" status "$RUN_DIR")"
+  [ ! -f "$TEST_TMPDIR/claude-calls.log" ] || fail "approve ran an advisory skill"
+}
+
+test_the_end_gate_reference_documents_the_advisory_key_and_section() {
+  local doc="$PLUGIN_ROOT/references/end-gate.md"
+  local key=
+  for key in end_gate.advisory_skills end_gate.advisory_budget_usd end_gate.advisory_timeout_minutes advisory-review; do
+    grep -qF -- "$key" "$doc" || fail "references/end-gate.md does not name $key"
+  done
+  grep -qF -- "Advisory <n>: <skill>" "$doc" || fail "references/end-gate.md does not name the advisory section"
+}
