@@ -221,6 +221,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `findings[].wave` | absent: the finding is listed in the run's table but in no wave's |
 | `relays` | `[]` |
 | `tickets.<n>.auto_retry` | absent: the ticket has had no automatic retry (#464) |
+| `tickets.<n>.requeues` | absent: no attempt of the ticket was lost with its orchestrator (#824) |
 | `pushed` | `{}`: no ticket branch pushed, nothing to delete |
 | `lessons` | `[]` |
 | `review_gates` | `[]` |
@@ -420,7 +421,7 @@ The retro's balance (`retro.py facts`, `rubber_stamp`, `leverage` and `open_deci
 1. A result file, once the worker has ended (above, under `result`): recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
 2. An exit record and no result file: a failed attempt.
 3. Past `deadline_at`: the worker, every process descended from it and its session's process group are stopped (TERM, then KILL after `ARTISAN_STOP_GRACE` seconds, default 5) and it is a failed attempt.
-4. The runner pid is not alive and no process of the session's group is (#792): a failed attempt (a crash that wrote nothing).
+4. The runner pid is not alive and no process of the session's group is (#792): a failed attempt (a crash that wrote nothing), unless the run's latest orchestrator is `vanished` or `crashed` too (a host restart, #824): the ticket is requeued, no attempt used, with a `requeued` event (`reason: host-restart`) and the lost attempt kept in `requeues`.
 
 A failed attempt appends to `failures` and sends the ticket back to `queued`, or, once `attempts` reaches `attempts_per_ticket`, to `blocked` with an `exception` decision queued for the Artisan. The sweep then logs new complete lines of every findings file and recomputes `costs`.
 
