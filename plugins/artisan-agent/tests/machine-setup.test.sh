@@ -598,7 +598,6 @@ test_init_drafts_a_starter_agent_standards_repo_and_prints_where() {
   assert_contains "$(cat "$d/CODING_STANDARDS.md")" "Fork pull requests never run on self-hosted runners"
   # the GitHub Actions starter, where ci.sh build looks for it
   assert_eq "$(cat "$PLUGIN_ROOT/templates/ci/github-actions/ci.yml")" "$(cat "$d/ci/github-actions/ci.yml")"
-  # team config defaults that config.sh can read
   # team config defaults: offered, readable by config.sh, and pinning nothing until the team sets a key
   local cfg="$d/.artisan-agent/config.yml"
   assert_contains "$(cat "$cfg")" "# merge_gate_minutes_limit: 6"
