@@ -9,7 +9,7 @@ How issues the plugin opens follow a project's board convention (#146): which on
 ```yaml
 tracker:
   board:
-    owner: arathianevasion      # the project's owner (github.com/users/<owner>/projects/<number>)
+    owner: your-login           # the project's owner (github.com/users/<owner>/projects/<number>)
     number: 1                   # the project number
     fields_at_filing: [Area]    # the fields whoever files an issue sets
 ```

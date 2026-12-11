@@ -287,27 +287,27 @@ test_the_worker_brief_with_no_suite_host_names_none() {
   setup_wave
   start_and_launch
   wait_for "$ORCH_EXIT" 60
-  if grep -qiE 'suite host is|home-wsl' "$RUN_DIR/prompts/1.1.md"; then fail "the brief names a suite host with none set"; fi
+  if grep -qiE 'suite host is|suite-box' "$RUN_DIR/prompts/1.1.md"; then fail "the brief names a suite host with none set"; fi
 }
 
 test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
   setup_wave
-  suite_host_is home-wsl
-  ARTISAN_SUITE_HOST_NAMES=home-wsl start_and_launch
+  suite_host_is suite-box
+  ARTISAN_SUITE_HOST_NAMES=suite-box start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
   me=$(hostname -s 2>/dev/null || hostname)
-  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me, which is the suite host (home-wsl). There is no ssh hop"
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me, which is the suite host (suite-box). There is no ssh hop"
 }
 
 test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
   setup_wave
-  suite_host_is home-wsl
+  suite_host_is suite-box
   ARTISAN_SUITE_HOST_NAMES=not-it start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
   me=$(hostname -s 2>/dev/null || hostname)
-  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is home-wsl, reached over ssh"
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is suite-box, reached over ssh"
 }
 
 # #476: the brief forbids merging and pushing, except worker-ci.sh for a check
@@ -1555,7 +1555,7 @@ test_launch_with_no_suite_host_skips_the_preflight() {
 
 test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   setup_wave
-  suite_host_is home-wsl
+  suite_host_is suite-box
   with_recorded_suite_and_fake_ssh up
   touch "$PROJECT/BROKEN"
   git_quiet -C "$PROJECT" add -A
@@ -1564,7 +1564,7 @@ test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   local rc=0
   "$SCRIPTS/wave.sh" launch "$RUN_DIR" >"$TEST_TMPDIR/launch.out" 2>"$TEST_TMPDIR/launch.err" || rc=$?
   assert_eq 24 "$rc" "$(cat "$TEST_TMPDIR/launch.err")"
-  assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "failed within 10 seconds on home-wsl"
+  assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "failed within 10 seconds on suite-box"
   assert_eq 0 "$(jq '.orchestrators // [] | length' "$RUN_DIR/state.json")" "nothing launched"
   assert_eq "preflight-failed" "$(jq -r '.events[-1].event' "$RUN_DIR/state.json")"
 }
@@ -1582,7 +1582,7 @@ test_launch_preflight_prints_the_gh_version() {
 
 test_launch_goes_ahead_when_the_suite_host_does_not_answer() {
   setup_wave
-  suite_host_is home-wsl
+  suite_host_is suite-box
   with_recorded_suite_and_fake_ssh down
   start_and_launch
   assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"

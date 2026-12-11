@@ -123,7 +123,7 @@ The worktree is removed afterwards whatever happens; the main checkout is never 
   "capture_command": "npx playwright test --grep \"$ARTISAN_CAPTURE_STEP\"",
   "design_pointers": ["docs/ART_BIBLE.md"],
   "adr_subjects": { "0001": { "terms": ["run lock", "run-lock.sh"], "paths": ["scripts/run-lock.sh"] } },
-  "tracker_board": { "owner": "arathianevasion", "number": 1, "fields_at_filing": ["Area"] }
+  "tracker_board": { "owner": "your-login", "number": 1, "fields_at_filing": ["Area"] }
 }
 ```
 

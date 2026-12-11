@@ -152,7 +152,7 @@ test_the_skill_runs_the_full_suite_on_the_pc_and_never_ends_a_turn_to_wait() {
 
 test_the_skill_runs_worker_suite_as_a_background_task_and_waits_for_it() {
   # The full suite outlasts the 600 s foreground Bash limit on the suite host
-  # (882 s on home-wsl, #746), so the worker runs it in the background.
+  # (882 s on one suite host, #746), so the worker runs it in the background.
   local body=
   body=$(tr '\n' ' ' < "$SKILL")
   assert_contains "$body" 'worker-suite.sh run --timeout-minutes 30` as a background task'
