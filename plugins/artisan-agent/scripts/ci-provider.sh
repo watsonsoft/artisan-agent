@@ -81,6 +81,33 @@
 #                              script it runs]}]; exit 1 when it can't be read
 #   checklist DIR              the CI checklist's table (references/ci.md)
 #
+# Setup operations for changes outside the repo (#558), called by
+# project-setup.sh outside. Reads print JSON; a write runs only on the
+# Artisan's approval in the setup answers. SLUG is owner/name, as repo-id
+# prints it:
+#   repo-settings SLUG         {owner, visibility, merge_commits,
+#                              delete_branch_on_merge, auto_merge}
+#   apply-repo-settings SLUG JSON
+#                              set the settings JSON names, in those names
+#   branch-ruleset SLUG        the default-branch ruleset setup keeps, as
+#                              {pull_request, required_approvals,
+#                              required_checks, block_force_push,
+#                              block_deletion}; null when there is none
+#   apply-ruleset SLUG JSON    make that ruleset what JSON says
+#   create-repo DIR SLUG VISIBILITY
+#                              create SLUG (private or public) from DIR as
+#                              its origin
+#   transfer-command SLUG OWNER
+#                              print the command moving SLUG to OWNER; never
+#                              runs it
+#   secrets DIR SLUG           the secrets the workflows read, [{name,
+#                              command}]; no value is read
+#   runner-flags DIR [SLUG]    jobs breaking a runner rule, [{file, job, rule,
+#                              why}]: fork-prs-on-self-hosted,
+#                              deploy-on-self-hosted,
+#                              deploy-without-environment, and with SLUG
+#                              deploy-environment-unprotected
+#
 # Provider features (optional, GLOSSARY.md): a provider without one exits 64,
 # and the merge gate takes its safe path (#541): a new full run in place of a
 # failed-only rerun, test names from the log alone, no infrastructure verdict,
