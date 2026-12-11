@@ -110,7 +110,7 @@ cmd_steer() {
       sleep 0.1
       i=$((i + 1))
     done
-    kill -KILL "-$pgid" 2>/dev/null || true
+    [ -z "$(state_session_pids "$wdir")" ] || kill -KILL "-$pgid" 2>/dev/null || true
   fi
   i=0
   while [ ! -f "$RUN_DIR/results/$t.$n.exit.json" ] && state_session_alive "$wdir" && [ "$i" -lt $((wait_s * 10)) ]; do
