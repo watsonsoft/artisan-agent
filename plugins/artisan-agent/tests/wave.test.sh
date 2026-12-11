@@ -1012,20 +1012,36 @@ test_the_restart_cap_comes_from_the_config() {
   assert_one_exit_decision nonzero-exit
 }
 
-test_a_restart_waits_while_the_run_is_parked_and_asks_nothing() {
+# #823: parked on CI with one returned ticket still without a verifier, the
+# orchestrator exits cleanly (naming the park), counts no restart and leaves
+# the ticket returned for the next orchestrator.
+test_an_orchestrator_parked_on_ci_exits_cleanly_without_a_restart() {
   setup_wave
   export ORCH_STOP=returned ORCH_PARK_CI=1
   RESTARTS=2 exit_wave
-  # Parked on CI: no launch, and no decision either; the restart waits.
   assert_contains "$STATUS_OUT" "next: parked"
   assert_not_contains "$STATUS_OUT" "orchestrator-restart:"
   assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "orchestrator-exit")] | length')"
-  assert_eq 1 "$(state_get '.restart_pending.restart')"
-  # The park lifted, the restart goes ahead.
+  assert_eq null "$(state_get '.restart_pending')"
+  assert_eq "true ci" "$(state_get '.orchestrators | last | "\(.exit.clean) \(.exit.parked)"')"
+  assert_eq returned "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
+  # Cleared, the returned ticket is picked up by the next launch.
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.ci_park = null' >/dev/null
-  STATUS_OUT=$("$SCRIPTS/wave.sh" status "$RUN_DIR")
-  assert_contains "$STATUS_OUT" "next: launch"
-  assert_contains "$STATUS_OUT" "orchestrator-restart: no-verdict in wave 1 (#1): restart 1 of 2"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "next: launch"
+}
+
+test_park_idle_names_the_returned_tickets_to_verify_once_parked() {
+  setup_wave
+  export ORCH_STOP=returned
+  exit_wave
+  assert_status 1 "$SCRIPTS/wave.sh" park-idle "$RUN_DIR"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.ci_park = {ticket: "1", why: "test park"}' >/dev/null
+  local out=
+  out=$("$SCRIPTS/wave.sh" park-idle "$RUN_DIR")
+  assert_contains "$out" "idle: parked on CI (test park); verify #1"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "in_flight"' >/dev/null
+  assert_status 1 "$SCRIPTS/wave.sh" park-idle "$RUN_DIR"
 }
 
 # The deadline comes once the orchestrator has reported and hangs: ALRM brings

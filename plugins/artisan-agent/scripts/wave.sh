@@ -229,6 +229,12 @@
 #   wave.sh unpark-ci <run-dir> [--by NAME]
 #       the Artisan clears a park on CI: the parked ticket's next merge
 #       retries the gate on the same merge commit. 6: not parked on CI.
+#   wave.sh park-idle <run-dir>
+#       the orchestrator asks whether it may finish (#823): 0 when the run is
+#       parked on CI and no worker is in flight and no merge gate runs; prints
+#       the returned tickets still to verify. It then verifies them and exits;
+#       the exit is clean (exit.parked "ci"), counts no restart and frees the
+#       lock for unpark-ci. 1: not idle.
 #   wave.sh block <run-dir> <ticket> <reason>
 #       block a returned ticket the orchestrator won't merge (its diff misses
 #       the expected output): queues an exception decision, logs the event.
@@ -446,6 +452,7 @@ check_orchestrator_exit() { # id attempt wave classification
      | ($k | verified_pass) as $passed
      | if $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
        elif $k.status != "returned" then empty
+       elif ($passed | not) and $s.ci_park != null then empty   # parked on CI: left returned for the next orchestrator (#823)
        elif ($passed | not) then {ticket: $t, why: "returned, no verdict", cause: "no-verdict"}
        elif $s.ci_park == null and $s.base_park == null then {ticket: $t, why: "verified, not merged", cause: "unmerged"}
        else empty end] as $u
@@ -455,7 +462,7 @@ check_orchestrator_exit() { # id attempt wave classification
        else "" end) as $c
     | (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | ([.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length) as $restarts
-    | if $c == "" then .orchestrators[$i].exit = {clean: true, at: $now}
+    | if $c == "" then .orchestrators[$i].exit = ({clean: true, at: $now} + (if $s.ci_park != null then {parked: "ci", why: $s.ci_park.why} else {} end))
       else
         ($u | map(.ticket)) as $ts
         | ("\($id) attempt \($a) ended \($cls) (exit code \($code))"
@@ -3020,6 +3027,23 @@ cmd_unpark_ci() {
       else "unparked: #\(.ticket) merges next with the gate retried" end'
 }
 
+# ------------------------------------------------------------- park-idle
+
+# #823: a run parked on CI with nothing in flight can make no progress, so its
+# orchestrator finishes (verifies what returned) and exits, freeing the state
+# lock for `unpark-ci`. Exit 0: idle; prints the returned tickets still without
+# a passing verdict (verify them, then report and exit). Exit 1: not idle (not
+# parked on CI, a worker in flight, or a merge gate running).
+cmd_park_idle() {
+  open_run "${1:-}"
+  local idle="" toverify=""
+  idle=$(get '.ci_park != null and .merge_gate == null
+    and ([.tickets[] | select(.status == "in_flight")] | length) == 0')
+  [ "$idle" = true ] || { echo "not idle"; return 1; }
+  toverify=$(get -r "$STATE_JQ_DEFS"'[.tickets | to_entries[] | select(.value.status == "returned" and (.value | verified_pass | not)) | "#" + .key] | join(", ")')
+  echo "idle: parked on CI ($(get -r '.ci_park.why')); verify ${toverify:-nothing}, then report and exit"
+}
+
 # ------------------------------------------------------------ unpark-base
 
 # The Artisan has fixed the base: merging carries on, and the parked tickets
@@ -3156,6 +3180,7 @@ case "$cmd" in
   dispatch) cmd_dispatch "$@" ;;
   merge) cmd_merge "$@" ;;
   resolved) cmd_resolved "$@" ;;
+  park-idle) cmd_park_idle "$@" ;;
   unpark-ci) cmd_unpark_ci "$@" ;;
   unpark-base) cmd_unpark_base "$@" ;;
   close) cmd_close "$@" ;;
