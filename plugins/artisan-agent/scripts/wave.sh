@@ -2245,6 +2245,7 @@ finish_gate() {
   if is_urgent_sync "$t"; then
     apply '.merge_gate = null'
     ship_urgent "$t" "$sha" "$record"
+    note_flaky "$record" "$t" "#$t"
     printf '%s\n' "$sha"
     return 0
   fi
