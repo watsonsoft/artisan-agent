@@ -190,7 +190,9 @@ test_stopping_a_worker_also_stops_its_descendants() {
   init_run
   local tree= grandchild=
   # A worker whose child starts a grandchild, like run-ticket.sh -> claude -> a tool.
-  bash -c 'bash -c "sleep 347 & echo \$! >\"$1/grandchild\"; wait" _ "$1" & wait' _ "$TEST_TMPDIR" >/dev/null 2>&1 &
+  # The grandchild is a holder (helpers/holder.sh), so kill_workers ends it.
+  bash -c 'bash -c "\"\$BASH\" -c \"\$2\" artisan-holder \"\$3\" & echo \$! >\"\$1/grandchild\"; wait" _ "$@" & wait' \
+    _ "$TEST_TMPDIR" "$HOLDER_LOOP" "$$" >/dev/null 2>&1 &
   tree=$!
   printf '%s\n' "$tree" >>"$TEST_TMPDIR/.workers"
   while [ ! -s "$TEST_TMPDIR/grandchild" ]; do sleep 0.1; done
