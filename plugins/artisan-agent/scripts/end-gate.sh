@@ -180,9 +180,11 @@ guardrail_boundary() { # -> {value, level, source} or nothing
   v=$(git -C "$MAIN" show HEAD:CODING_STANDARDS.md 2>/dev/null | boundary_in)
   if [ -n "$v" ]; then jq -nc --arg v "$v" '{value: $v, level: "product", source: "guardrail"}'; return; fi
   repo=$(team_repo)
-  tf="$TEAM_CACHE/$(printf %s "$repo" | tr / _)/CODING_STANDARDS.md"
-  if [ -n "$repo" ] && [ -f "$tf" ]; then
-    v=$(boundary_in <"$tf")
+  # The team clone's working tree stays at clone time; guardrails.sh
+  # fetch_team only fetches, so read the file at the fetched main (#569).
+  tf="$TEAM_CACHE/$(printf %s "$repo" | tr / _)"
+  if [ -n "$repo" ] && [ -d "$tf/.git" ]; then
+    v=$(git -C "$tf" show refs/remotes/origin/main:CODING_STANDARDS.md 2>/dev/null | boundary_in)
     if [ -n "$v" ]; then jq -nc --arg v "$v" '{value: $v, level: "team", source: "guardrail"}'; return; fi
   fi
   if [ -f "$HOME_DIR/CODING_STANDARDS.md" ]; then
