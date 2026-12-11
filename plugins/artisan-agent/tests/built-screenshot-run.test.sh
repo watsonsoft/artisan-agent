@@ -65,3 +65,41 @@ test_bs_without_a_stored_built_screenshot_its_criterion_is_unmet() {
   assert_contains "$JUDGE_OUT" "fail 1/2"
   assert_contains "$(state_get '.tickets["1"].evidence.acceptance[1].evidence.why')" "no built screenshot stored in the run folder for Checkout: pick-plan"
 }
+
+DIFF='[{"step": "Checkout: pick-plan", "difference": "the plan cards stack instead of sitting side by side"}]'
+
+test_bs_differences_from_the_design_arrive_as_unsure_items_in_the_human_check() {
+  export WORKER_BUILT_SCREENSHOT="Checkout: pick-plan" VERIFIER_DIFFERENCES="$DIFF"
+  judge_journey
+  assert_eq 0 "$JUDGE_STATUS"
+  assert_eq "pass 2/2, 1 screenshot difference to Human check #3" "$JUDGE_OUT"
+  assert_contains "$(state_get '.tickets["1"].evidence.unsure | join("\n")')" \
+    "Built screenshot of Checkout: pick-plan differs from its design screenshot: the plan cards stack instead of sitting side by side"
+  assert_eq 3 "$(state_get '.tickets["1"].evidence.human_check')"
+  local hc="$FAKE_GH_DIR/issue-3.json"
+  [ -f "$hc" ] || fail "no Human check ticket"
+  assert_contains "$(jq -r .body "$hc")" \
+    "- [ ] Built screenshot of Checkout: pick-plan matches its design screenshot by eye (the verifier saw: the plan cards stack instead of sitting side by side)"
+  # The agent ticket keeps its own criteria: nothing was taken off it.
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-1.json")" "- [ ] A built screenshot of pick-plan is in the evidence"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-1.md")" "Human check #3"
+}
+
+test_bs_differences_on_a_failed_attempt_stay_unsure_and_open_no_human_check() {
+  export VERIFIER_DIFFERENCES="$DIFF"
+  unset WORKER_BUILT_SCREENSHOT
+  judge_journey
+  assert_contains "$JUDGE_OUT" "fail 1/2"
+  assert_contains "$(state_get '.tickets["1"].evidence.unsure | join("\n")')" "differs from its design screenshot"
+  [ ! -f "$FAKE_GH_DIR/issue-3.json" ] || fail "a failed attempt opened a Human check"
+}
+
+test_bs_the_verifier_is_told_to_list_differences_from_the_design_screenshot() {
+  export WORKER_BUILT_SCREENSHOT="Checkout: pick-plan"
+  judge_journey
+  local p=
+  p=$(cat "$RUN_DIR/prompts/verify-1.1.md")
+  assert_contains "$p" "screenshot_differences"
+  assert_contains "$p" "Checkout: pick-plan: screenshots/1.1/pick-plan.png"
+  assert_contains "$p" "design screenshot"
+}
