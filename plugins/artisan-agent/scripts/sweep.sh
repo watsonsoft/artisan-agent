@@ -10,13 +10,14 @@
 # before it recorded the launch: it is recorded now, as dispatched (#190).
 # For each ticket whose status is in_flight, in this order:
 #   1. a result file results/<ticket>.<attempt>.result.json, once the worker
-#      has ended (its exit record exists, its pid is gone, or it is past its
-#      deadline, where it is stopped first; #760) -> the result is recorded
+#      has ended (its exit record exists, its runner pid and its session's
+#      process group are gone (#792), or it is past its deadline, where both
+#      are stopped first; #760) -> the result is recorded
 #        (status "complete" -> returned, "blocked" -> blocked, "failed" -> failed attempt)
 #      Until then the worker may still rewrite it, so it stays in flight.
 #   2. an exit record results/<ticket>.<attempt>.exit.json and no result -> failed attempt
 #   3. past its deadline -> the worker is stopped, failed attempt
-#   4. its worker pid is no longer alive -> failed attempt
+#   4. its runner pid and its session's process group are gone -> failed attempt
 # Two requests are read from files the chat leaves while a wave holds the
 # lock (scripts/lever.sh): an attempt the Artisan stopped
 # (steering/<ticket>.<attempt>.json) is steering, not a failed attempt, and
@@ -111,6 +112,48 @@ stop_worker() {
     waited=$((waited + 1))
   done
   for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
+}
+
+# The session's process group (#792): run-ticket.sh starts the session in a
+# group of its own and keeps its id in workers/<t>.<n>/session.pgid. A runner
+# killed by SIGKILL or the OOM killer leaves that group running, and the
+# session may still rewrite its result.
+session_group() { # ticket attempt -> the group id, or nothing
+  local pgid=
+  pgid=$(cat "$RUN_DIR/workers/$1.$2/session.pgid" 2>/dev/null) || return 1
+  state_is_uint "$pgid" || return 1
+  printf '%s\n' "$pgid"
+}
+
+# The live (not zombie) processes of a session's group.
+session_group_pids() { # ticket attempt
+  local pgid= p=
+  pgid=$(session_group "$1" "$2") || return 0
+  for p in $(pgrep -g "$pgid" 2>/dev/null || true); do
+    state_pid_alive "$p" && printf '%s\n' "$p"
+  done
+  return 0
+}
+
+# A worker lives while its runner or any process of its session's group does.
+worker_alive() { # pid ticket attempt
+  state_pid_alive "$1" && return 0
+  [ -n "$(session_group_pids "$2" "$3")" ]
+}
+
+# Stop a worker's runner tree and its session's group.
+stop_worker_and_group() { # pid ticket attempt
+  local pgid= waited=0
+  [ -z "$1" ] || stop_worker "$1"
+  pgid=$(session_group "$2" "$3") || return 0
+  [ -n "$(session_group_pids "$2" "$3")" ] || return 0
+  kill -TERM "-$pgid" 2>/dev/null || true
+  while [ "$waited" -lt "${ARTISAN_STOP_GRACE:-5}" ]; do
+    [ -n "$(session_group_pids "$2" "$3")" ] || return 0
+    sleep 1
+    waited=$((waited + 1))
+  done
+  kill -KILL "-$pgid" 2>/dev/null || true
 }
 
 # A failed attempt for ticket $t; jq args: --arg t, --arg reason, --argjson now.
@@ -231,15 +274,18 @@ sweep() {
     exit_record="$RESULTS/$t.$attempt.exit.json"
     local ended=1 record=/dev/null ended_record=/dev/null final="" exited=""
     # A result is final once the worker has ended (#760): its exit record
-    # exists, its pid is gone, or it is past its deadline, where it is
-    # stopped first. Before that the worker may still rewrite it. The exit
+    # exists, its runner pid and every process of its session's group are
+    # gone (#792), or it is past its deadline, where it is stopped first.
+    # Before that the worker may still rewrite it. The exit
     # record is looked for once: one written after this look must not turn
     # a result not yet taken into "exited without a result".
     [ ! -f "$exit_record" ] || exited=1
-    if [ -n "$exited" ] || ! state_pid_alive "$pid"; then
+    local alive=""
+    worker_alive "$pid" "$t" "$attempt" && alive=1
+    if [ -n "$exited" ] || [ -z "$alive" ]; then
       final=1
     elif [ -f "$result" ] && [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
-      [ -n "$pid" ] && stop_worker "$pid"
+      stop_worker_and_group "$pid" "$t" "$attempt"
       final=1
     fi
     # The result's status comes with the check that it is an object.
@@ -277,9 +323,9 @@ sweep() {
         esac
       fi
     elif [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
-      [ -n "$pid" ] && stop_worker "$pid"
+      stop_worker_and_group "$pid" "$t" "$attempt"
       step "$FAIL_FILTER" --arg t "$t" --arg reason "past deadline; stopped" --argjson now "$now"
-    elif ! state_pid_alive "$pid" && [ ! -f "$exit_record" ] && [ ! -f "$result" ]; then
+    elif ! worker_alive "$pid" "$t" "$attempt" && [ ! -f "$exit_record" ] && [ ! -f "$result" ]; then
       # Gone, and still no record on a second look (the runner writes its
       # exit record and then exits, so a first look can be too early).
       step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
