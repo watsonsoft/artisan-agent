@@ -263,6 +263,13 @@ test_worker_is_told_its_files_and_not_to_leave_background_commands() {
   assert_contains "$args" "Never end a turn"
   assert_contains "$args" "ends the session"
   assert_contains "$args" "ARTISAN-WORKER: complete"
+  # Since #746 the implement skill runs the full suite as a background task it
+  # waits for; the brief names that one exception rather than contradict it (#758).
+  assert_contains "$args" "except the full suite at hand-in"
+  assert_contains "$args" "worker-suite.sh run"
+  case "$args" in *"Don't run the whole test suite;"*)
+    fail "the brief still tells a worker not to run the whole test suite at all" ;;
+  esac
   assert_contains "$env" "PWD=$WORKTREE"
   assert_contains "$env" "ARTISAN_RESULT_FILE=$RUN/results/46.1.result.json"
   assert_contains "$env" "ARTISAN_FINDINGS_FILE=$RUN/results/findings/46.jsonl"
