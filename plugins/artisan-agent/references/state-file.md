@@ -16,7 +16,7 @@ The state file is the record of a run's plan, progress and evidence that lets an
         <ticket>.<n>.exit.json     attempt n's exit record: the worker ended (written by run-ticket.sh, even on a crash); an orchestrator's or verifier's also has its session `name` (#189)
         orchestrator-w<w>.<n>.*    the same two files for wave w's orchestrator; its result file is the wave report
         findings/<ticket>.jsonl    the worker's findings, one JSON object per line
-      workers/<id>.<n>/            per session: runner.pid, prompt.md, output.json, logs (scripts/README.md)
+      workers/<id>.<n>/            per session: runner.pid, session.pgid, prompt.md, output.json, logs (scripts/README.md)
       prompts/<id>.<n>.md          the prompt wave.sh or verify.sh wrote for each session (verify-<t>.<v>.criteria.json: a verifier's criteria)
       prompts/<ticket>.<n>.failure.md  a retry's failure evidence from attempt n-1, also in its prompt
       verify/<ticket>.<n>.evidence.json  the evidence contract verify.sh judge built for attempt n; <ticket>.<n>.comment.md, posted on a fail

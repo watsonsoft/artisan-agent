@@ -35,7 +35,8 @@
 #   results/<t>.<n>.exit.json     exit record, written last and atomically
 #   results/<t>.<n>.result.json   the worker's result file (it writes this)
 #   results/findings/<t>.jsonl    the worker's findings file (it appends)
-#   workers/<t>.<n>/              runner.pid, prompt.md, output.json (claude's
+#   workers/<t>.<n>/              runner.pid, session.pgid (the session's
+#                                 process group), prompt.md, output.json (claude's
 #                                 final result event), stream.jsonl (its whole
 #                                 stream), usage.json (latest rate-limit
 #                                 reading, or no plan windows), stderr.log,
@@ -343,6 +344,10 @@ set -m
 ) <"/dev/null" >"$worker_dir/stream.jsonl" 2>"$worker_dir/stderr.log" &
 child=$!
 set +m
+# The session's group id (its leader's pid): a runner killed by SIGKILL can
+# leave the group running, and the sweep keeps the ticket in flight while it
+# lives (#792).
+echo "$child" >"$worker_dir/session.pgid"
 
 # record_usage: the latest rate_limit_event in the stream becomes usage.json,
 # stamped with the time the runner saw it (the event has none of its own, and

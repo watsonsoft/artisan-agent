@@ -351,3 +351,77 @@ test_a_worker_hung_after_its_result_is_stopped_at_its_deadline_and_its_result_ta
   ! kill -0 "$pid" 2>/dev/null || fail "worker still running past its deadline"
   assert_eq returned "$(state_get '.tickets["10"].status')"
 }
+
+# A runner killed by SIGKILL or the OOM killer leaves its session's process
+# group running (#792): the session may still rewrite its result, so the
+# ticket stays in flight until no process of that group lives.
+start_session_group() { # a stand-in session in its own process group; prints its pgid
+  local grp=
+  set -m
+  sleep 347 >/dev/null 2>&1 &
+  grp=$!
+  set +m
+  printf '%s\n' "$grp" >>"$TEST_TMPDIR/.workers"
+  printf '%s\n' "$grp"
+}
+
+dead_runner() {
+  local dead=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  printf '%s\n' "$dead"
+}
+
+test_a_result_waits_while_the_session_group_outlives_its_runner() {
+  trap kill_workers EXIT
+  init_run
+  local dead= grp=
+  dead=$(dead_runner)
+  grp=$(start_session_group)
+  "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead"
+  mkdir -p "$RUN_DIR/workers/10.1"
+  printf '%s\n' "$grp" >"$RUN_DIR/workers/10.1/session.pgid"
+  printf '{"ticket":"10","status":"blocked","notes":"first look"}' >"$RUN_DIR/results/10.1.result.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq in_flight "$(state_get '.tickets["10"].status')"
+  printf '{"ticket":"10","status":"complete","commit":"def"}' >"$RUN_DIR/results/10.1.result.json"
+  kill -KILL "-$grp" 2>/dev/null
+  wait "$grp" 2>/dev/null || true
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq returned "$(state_get '.tickets["10"].status')"
+  assert_eq def "$(state_get '.tickets["10"].result.commit')"
+}
+
+test_a_session_group_alive_without_a_result_is_not_a_vanished_worker() {
+  trap kill_workers EXIT
+  init_run
+  local dead= grp=
+  dead=$(dead_runner)
+  grp=$(start_session_group)
+  "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead"
+  mkdir -p "$RUN_DIR/workers/10.1"
+  printf '%s\n' "$grp" >"$RUN_DIR/workers/10.1/session.pgid"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq in_flight "$(state_get '.tickets["10"].status')"
+  kill -KILL "-$grp" 2>/dev/null
+  wait "$grp" 2>/dev/null || true
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 1 "$(state_get '.tickets["10"].failures | length')"
+}
+
+test_a_session_group_past_its_deadline_is_stopped_with_its_runner_gone() {
+  trap kill_workers EXIT
+  init_run
+  local dead= grp=
+  dead=$(dead_runner)
+  grp=$(start_session_group)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 1600
+  mkdir -p "$RUN_DIR/workers/10.1"
+  printf '%s\n' "$grp" >"$RUN_DIR/workers/10.1/session.pgid"
+  ARTISAN_NOW=1601 ARTISAN_STOP_GRACE=2 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  case "$(ps -o stat= -p "$grp" 2>/dev/null)" in ""|Z*) ;; *) fail "session group still running past its deadline" ;; esac
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_contains "$(state_get '.tickets["10"].failures[0].reason')" deadline
+}
