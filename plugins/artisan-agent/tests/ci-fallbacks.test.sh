@@ -12,6 +12,13 @@ unset _f
 # setup_weak: setup_ci, on the weak provider.
 setup_weak() {
   setup_ci
+  weak_plugin
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate += {provider: "weak", runner_wait_minutes: [0]}'
+}
+
+# weak_plugin: a copy of the plugin with the weak adapter beside the real one;
+# SCRIPTS points at its scripts.
+weak_plugin() {
   local d="$TEST_TMPDIR/plugin" e=""
   mkdir -p "$d"
   for e in "$PLUGIN_ROOT"/* "$PLUGIN_ROOT"/.claude-plugin; do
@@ -20,7 +27,6 @@ setup_weak() {
   cp -R "$PLUGIN_ROOT/scripts" "$d/scripts"
   cp "$TESTS_DIR/fixtures/ci-provider-weak/ci-provider-weak.sh" "$d/scripts/lib/"
   SCRIPTS="$d/scripts"
-  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate += {provider: "weak", runner_wait_minutes: [0]}'
 }
 
 fb_log() { cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"; }
@@ -130,36 +136,50 @@ test_fb_with_no_runner_signals_a_base_that_never_ran_is_unjudged() {
 
 }
 
-# The seconds the gate slept between polls of a run, one line each. A fake
-# sleep returns at once and records its argument; its third call concludes the
-# run, so the gate ends after three polls. The deadline lies an hour out and
-# never fires, so the wall clock plays no part (#790; #761 raced it). A gate
-# still polling at the tenth call is stopped, so a broken gate fails fast.
-fb_polls() { # provider
-  mkdir -p "$TEST_TMPDIR/bin"
+# fb_polls: the seconds the gate slept between polls of a run, one line each.
+# It runs on weak-files, the weak provider with its branch, run and view
+# operations answered from files rather than the fake gh, so the gate's work
+# costs a fraction of a second (#790). A fake sleep returns at once and records
+# its argument; its third call concludes the run, so the gate ends after three
+# polls. The deadline lies an hour out and never fires, so the wall clock plays
+# no part (#761 raced it). A gate still polling at the tenth call is stopped,
+# so a broken gate fails fast.
+fb_polls() {
+  local f="$TEST_TMPDIR/ci"
+  mkdir -p "$TEST_TMPDIR/bin" "$f"
+  cat >"$SCRIPTS/lib/ci-provider-weak-files.sh" <<EOF
+source "\$(dirname "\${BASH_SOURCE[0]}")/ci-provider-weak.sh"
+op_push_branch() { echo "\$3" >"$f/sha"; }
+op_delete_branch() { :; }
+op_find_run() { :; }
+op_start() { echo 9001; }
+op_cancel() { :; }
+op_view() {
+  local s=in_progress c=null
+  [ ! -e "$f/concluded" ] || s=completed c='"success"'
+  printf '{"id":9001,"sha":"%s","status":"%s","conclusion":%s,"url":"u","jobs":[{"id":1,"name":"test","status":"%s","conclusion":%s}]}\n' \
+    "\$(cat "$f/sha")" "\$s" "\$c" "\$s" "\$c"
+}
+EOF
   cat >"$TEST_TMPDIR/bin/sleep" <<EOF
 #!/bin/sh
-echo "\$1" >>"$TEST_TMPDIR/sleeps"
-n=\$(wc -l <"$TEST_TMPDIR/sleeps")
-if [ "\$n" -eq 3 ]; then
-  for f in "$FAKE_GH_DIR"/run-*.json; do
-    jq '.status = "completed" | .conclusion = "success" | .jobs |= map(.status = "completed" | .conclusion = "success")' "\$f" >"\$f.new" && mv "\$f.new" "\$f"
-  done
-elif [ "\$n" -ge 10 ]; then
-  kill "\$PPID"
+echo "\$1" >>"$f/sleeps"
+n=\$(wc -l <"$f/sleeps")
+if [ "\$n" -eq 3 ]; then touch "$f/concluded"
+elif [ "\$n" -ge 10 ]; then kill "\$PPID"
 fi
 EOF
   chmod +x "$TEST_TMPDIR/bin/sleep"
-  echo never >"$FAKE_GH_DIR/ci-outcome"
   MG="$SCRIPTS/merge-gate.sh"
-  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_CI_POLL_SECONDS=4 mg_ci --provider "$1" --deadline "$(($(date +%s) + 3600))"
-  tr '\n' ' ' <"$TEST_TMPDIR/sleeps"
+  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_CI_POLL_SECONDS=4 mg_ci --provider weak-files --deadline "$(($(date +%s) + 3600))"
+  tr '\n' ' ' <"$f/sleeps"
 }
 
 test_fb_with_no_api_budget_the_gate_polls_at_a_fixed_interval() {
-  setup_weak
+  make_project
+  weak_plugin
   local polls=""
-  fb_polls weak >"$TEST_TMPDIR/polls"
+  fb_polls >"$TEST_TMPDIR/polls"
   polls=$(cat "$TEST_TMPDIR/polls")
   assert_eq 0 "$MG_STATUS" "the run concludes after the third poll: $MG_OUT $(cat "$TEST_TMPDIR/mg.err")"
   assert_eq "4 4 4 " "$polls" "three polls, each 4 seconds apart"
