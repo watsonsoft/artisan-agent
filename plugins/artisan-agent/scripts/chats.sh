@@ -27,8 +27,8 @@
 #       --role keeps one role's gates (a pair splitting the roles by convention).
 #   chats.sh sweep --repo R [--chat run|decision] [--role ROLE] [--idle]
 #                  [--no-fetch] [--project DIR]
-#       The cheap check each chat makes on every wake and at least every
-#       sweep_minutes: gates (above), gates closed by hand, guardrail changes,
+#       The cheap check each chat makes on the wakes that already happen
+#       (never a recurring wake-up): gates (above), gates closed by hand, guardrail changes,
 #       a new plugin version, board adds that failed (tracker.sh board-retry,
 #       #146), and (Run chat) the plan to start now
 #       when the run lock is free. Prints Markdown, then `ACTION <verb> ...`

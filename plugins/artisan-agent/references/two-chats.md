@@ -1,6 +1,8 @@
 # Two chats through the tracker
 
-The **Run chat** drives runs. The **Decision chat** runs triage and holds requirements discussion and writing. They share nothing but the tracker: a direct message is only a **doorbell** naming an issue, and never carries content. `${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh` does the work; `tests/chats.test.sh` and `tests/gate.test.sh` test it against the fake `gh`. Skills cite this file rather than copying it.
+One chat is the default (ADR 0002, amended 2026-11-21). A chat that holds both decisions and runs needs no second chat: the tickets filed during a run (findings, `needs-triage`) are listed in each wave report and in the run report, and the chat offers triage. A wave report that arrives during a grill waits until the grill pauses.
+
+A second chat is optional, for an Artisan who wants to decide while a run goes on. Then the **Run chat** drives runs and the **Decision chat** runs triage and holds requirements discussion and writing. They share nothing but the tracker: a direct message is only a **doorbell** naming an issue or plan, and never carries content. `${CLAUDE_PLUGIN_ROOT}/scripts/chats.sh` does the work; `tests/chats.test.sh` and `tests/gate.test.sh` test it against the fake `gh`. Skills cite this file rather than copying it.
 
 ## Who writes what
 
@@ -25,11 +27,15 @@ A ticket leaves the run by its own rules (`deferred`, closed); the label is not 
 
 ## Sending work to the Run chat
 
-"Send #345 and #346 to engineering" in the Decision chat: `chats.sh send --repo R 345 346`. It creates a `plan` issue (title `Plan: send #345, #346 to engineering`) with those tickets as sub-issues and nothing else: no models, estimate or gates, because the plan step is the Run chat's. It refuses (6) a ticket that is `in-run`, closed or missing, and reuses the open plan with the same title. Tell the Artisan the plan's number and ring the doorbell if the Run chat is awake ("plan #347 waits for you").
+"Send #345 and #346 to engineering" in the Decision chat: `chats.sh send --repo R 345 346`. It creates a `plan` issue (title `Plan: send #345, #346 to engineering`) with those tickets as sub-issues and nothing else: no models, estimate or gates, because the plan step is the Run chat's. It refuses (6) a ticket that is `in-run`, closed or missing, and reuses the open plan with the same title. Tell the Artisan the plan's number and ring the doorbell as in [The doorbell](#the-doorbell) ("plan #347 waits for you").
+
+## The doorbell
+
+Only with a second chat. After filing a ticket, or queuing a plan, a chat looks up the other chat by its name (**Run chat** or **Decision chat**) among the live sessions on this machine (`ListAgents`). It messages the ticket or plan number (`SendMessage`, number only, no content) only when exactly one live session has that name. With none, or with two or more (a name two sessions share can't be told apart), it says in one line that it couldn't ring, for example `Couldn't ring the Run chat (2 sessions share the name); #412 is on the tracker`, and goes on: the tracker stays the record. A chat never rings itself, and with one chat there is no one to ring.
 
 ## The sweep
 
-Each chat runs `chats.sh sweep --repo R --chat run|decision` (the names from before the rename, `engineering` and `product`, still work) on every wake and at least every `sweep_minutes` (default 5; `chats.sh due` says when). It is a few `gh` queries and local files, never a transcript. A chat with no wake of its own sets a recurring wake-up for `sweep_minutes` when it starts. A wake that came from the clock, not the Artisan typing, passes `--idle`.
+Each chat runs `chats.sh sweep --repo R --chat run|decision` (the names from before the rename, `engineering` and `product`, still work) on the wakes that already happen: the Artisan typing, a wave's background wait ending, a resume. No chat sets a recurring wake-up for it; a chat that is idle is not woken to sweep. `chats.sh due` says whether the last sweep is older than `sweep_minutes` (default 5), for a chat that wants to skip a sweep made moments ago. It is a few `gh` queries and local files, never a transcript. A wake that came from a clock or a notice, not the Artisan typing, passes `--idle`.
 
 It prints, in order:
 

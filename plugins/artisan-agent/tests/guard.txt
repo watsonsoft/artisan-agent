@@ -15,6 +15,7 @@ guard bare-local
 guard jq-args
 guard headless-args
 guard skill-names
+guard one-chat
 guard script-lookup
 guard design
 guard version

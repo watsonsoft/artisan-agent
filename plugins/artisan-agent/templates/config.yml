@@ -13,7 +13,8 @@
 # Workers in flight at once. Review capacity comes from this and the gates.
 max_agents: 5
 
-# How often the chats sweep, in minutes. The orchestrator sweeps on every
+# How old a chat's last sweep must be, in minutes, before `chats.sh due` says
+# to sweep again. No chat sets a recurring wake-up. The orchestrator sweeps on every
 # wake, at least every ten minutes (one wait-any.sh call, #175).
 sweep_minutes: 5
 
