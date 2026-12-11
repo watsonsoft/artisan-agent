@@ -183,7 +183,7 @@ test_assert_not_contains_fails_when_the_needle_is_present() {
 
 test_the_negated_grep_detector_flags_a_negated_piped_grep() {
   # Fixtures are built with $not and $p so no file trips its own guard, nor
-  # piped-grep.test.sh's.
+  # piped-grep.test.sh's or pipe-grep-q's.
   local not='!' p='|'
   printf '%s\n' "  $not printf x $p grep -qF -- x || fail y" >"$TEST_TMPDIR/bad.sh"
   assert_contains "$(negated_piped_greps "$TEST_TMPDIR/bad.sh")" "bad.sh:1:"

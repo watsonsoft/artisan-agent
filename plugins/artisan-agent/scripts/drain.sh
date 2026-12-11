@@ -143,7 +143,7 @@ cmd_percent() {
     esac
   done
   [ -n "$transcript" ] || usage
-  [ -z "$window" ] || printf '%s' "$window" | grep -Eq '^[1-9][0-9]*$' || usage
+  [ -z "$window" ] || grep -Eq '^[1-9][0-9]*$' <<<"$window" || usage
   percent_of "$transcript" "$window"
 }
 
@@ -176,7 +176,7 @@ decide() { # tier percent outstanding marker drain review
   fi
 }
 
-is_percent() { printf '%s' "$1" | grep -Eq '^[0-9]+$'; }
+is_percent() { grep -Eq '^[0-9]+$' <<<"$1"; }
 
 cmd_decide() {
   local tier= pct= outstanding= marker=0 drain= review=

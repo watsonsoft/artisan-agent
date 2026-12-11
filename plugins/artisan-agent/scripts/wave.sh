@@ -1746,7 +1746,7 @@ ship_urgent() {
 DEFAULT_GATE_WAIT_SECONDS=60
 
 gate_wait_arg() { # value -> validated seconds
-  printf '%s' "$1" | grep -Eq '^[0-9]+$' || usage
+  grep -Eq '^[0-9]+$' <<<"$1" || usage
   printf '%s\n' "$1"
 }
 

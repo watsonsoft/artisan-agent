@@ -177,7 +177,7 @@ case "$mode" in
     # The request must name a ticket (#45 or 45): "add login page" is a new plan.
     case "$words" in
       add\ * | add-work\ * | urgent\ * | --urgent\ *)
-        if printf '%s' "$resume" | grep -Eq '(^|[^[:alnum:]])#?[0-9]+([^[:alnum:]]|$)'; then exit 0; fi ;;
+        if grep -Eq '(^|[^[:alnum:]])#?[0-9]+([^[:alnum:]]|$)' <<<"$resume"; then exit 0; fi ;;
     esac
     msg="Blocked by the artisan-agent run lock: run $run_id (pid $pid) holds the lock, and a repo has one run at a time."
     # A request naming the running run ("run <id>" or "#<id>") is about that

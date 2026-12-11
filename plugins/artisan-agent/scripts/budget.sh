@@ -501,7 +501,7 @@ parse_by() { # sets BY WHY ACTION from the remaining args; ARGS gets the rest
   done
 }
 
-is_usd() { printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; }
+is_usd() { grep -Eq '^[0-9]+(\.[0-9]+)?$' <<<"$1"; }
 
 cmd_overrun() {
   open_run "${1:-}"

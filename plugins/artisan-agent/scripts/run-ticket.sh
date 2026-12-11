@@ -131,10 +131,10 @@ for pair in "run-dir:$run_dir" "ticket:$ticket" "prompt-file:$prompt_file" \
   [ -n "${pair#*:}" ] || die_usage "--${pair%%:*} is required"
 done
 
-is_number() { printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; }
-is_count() { printf '%s' "$1" | grep -Eq '^[1-9][0-9]*$'; }
+is_number() { grep -Eq '^[0-9]+(\.[0-9]+)?$' <<<"$1"; }
+is_count() { grep -Eq '^[1-9][0-9]*$' <<<"$1"; }
 
-printf '%s' "$ticket" | grep -Eq '^[A-Za-z0-9_-]+$' || die_usage "ticket ids are letters, digits, _ and -"
+grep -Eq '^[A-Za-z0-9_-]+$' <<<"$ticket" || die_usage "ticket ids are letters, digits, _ and -"
 is_count "$attempt" || die_usage "--attempt must be a positive whole number"
 is_number "$estimate" || die_usage "--estimate-usd must be a number"
 is_number "$expected_minutes" || die_usage "--expected-minutes must be a number"

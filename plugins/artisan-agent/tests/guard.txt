@@ -31,4 +31,5 @@ guard main-checkout
 guard guard-list
 guard piped-grep
 guard merge-gate-criteria
+guard pipe-grep-q
 exclude project-setup one static grep for the old block text; the file's tests are otherwise single-seam setup tests
