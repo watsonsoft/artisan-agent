@@ -295,3 +295,18 @@ test_the_review_seeds_record_a_check_beside_an_unrecorded_one() {
   (cd wd/repo && "$PLUGIN_ROOT/scripts/checks.sh" run >/dev/null) || fail "the recorded check is red before the worker starts"
   grep -q '^lint:' wd/repo/Makefile || fail "the unrecorded make lint is missing"
 }
+
+# The worker's CI backstop finding (#562, spec #538 story 79): advisory, filed for triage.
+test_the_skill_files_the_ci_backstop_finding_when_the_change_adds_what_the_sketch_lacks() {
+  local line=; line=$(grep -F '**CI backstop.**' "$SKILL" || true)
+  [ -n "$line" ] || fail "implement has no CI backstop rule"
+  assert_contains "$line" '.artisan-agent/ci.md'
+  assert_contains "$line" 'architecture sketch'
+  assert_contains "$line" '$ARTISAN_FINDINGS_FILE'
+  assert_contains "$line" '"blocks": []'
+  assert_contains "$line" 'needs-triage'
+  assert_contains "$line" 'deploy target'
+  assert_contains "$line" 'not into your diff'
+  assert_contains "$line" 'holds no architecture sketch'
+  assert_contains "$line" 'the why names the sketch row it is missing from, the checks it needs, and that the ticket must update `.artisan-agent/ci.md`'
+}
