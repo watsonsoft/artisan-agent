@@ -718,3 +718,69 @@ test_ws_checks_that_cannot_be_read_run_nothing() {
   assert_eq 1 "$RC" "$OUT"
   [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran without knowing the needs"
 }
+
+# #763: --timeout-minutes caps a suite-host run as it caps a CI run, counting
+# the clone and the setup. ARTISAN_SUITE_TIMEOUT_SECONDS stands in for the
+# minutes in a test. A run stopped at the limit is no verdict (19), never passed.
+slow_suite() {
+  printf '#!/bin/sh\nsleep %s\necho "10 passed, 0 failed"\n' "$1" >"$W/suite.sh"
+  git -C "$W" commit -q -am "a slow suite"
+}
+
+test_ws_on_the_suite_host_a_suite_past_timeout_minutes_is_stopped_as_a_timeout() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  slow_suite 30
+  local t0=$SECONDS
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true null true" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.timed_out)"' <<<"$OUT")"
+  assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 2 seconds"
+  assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
+}
+
+test_ws_the_timeout_counts_the_setup_too() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup 'sleep 30'
+  local t0=$SECONDS
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 15 ] || fail "the setup was not stopped at the run's limit"
+  assert_eq 19 "$RC" "$OUT"
+  assert_eq "true null" "$(jq -r '"\(.timed_out) \(.reason)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran after the limit"
+}
+
+test_ws_over_ssh_a_suite_past_timeout_minutes_is_stopped_too() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  slow_suite 30
+  local t0=$SECONDS
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
+  assert_eq 19 "$RC" "$OUT"
+  assert_eq true "$(jq -r .timed_out <<<"$OUT")"
+}
+
+test_ws_a_suite_within_timeout_minutes_is_unchanged() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  ws_run --timeout-minutes 9
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "home-wsl true true 10 null" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
+test_ws_a_setup_stopped_at_the_run_limit_does_not_keep_running() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  set_setup "sleep 4; touch '$TEST_TMPDIR/setup-finished'"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=1 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT"
+  sleep 5
+  [ ! -e "$TEST_TMPDIR/setup-finished" ] || fail "the setup kept running after the run was stopped"
+}
+
+test_ws_a_suite_that_exits_124_itself_within_the_limit_is_red_not_a_timeout() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  printf '#!/bin/sh\necho "9 passed, 1 failed"\nexit 124\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite whose own timeout fired"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "false null" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
+}
