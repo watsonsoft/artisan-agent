@@ -330,6 +330,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - and `gate-approved` (`gate`, `issue`, `by`)
 - and for gate actions and exception gates (`scripts/gate-action.sh`)
 - `gate-opened` with `kind: "exception"` (or `"end"`)
+- the end gate's `advisory-review` (`n`, `skill`, `status`: done, timeout, budget or failed, `cost_usd`), one per advisory skill `end-gate.sh open` ran (#320)
 - the end gate's `end-gate-approved`, and `kept-cards-filed` (`issue`, `cards`, `left_out`) when approving it filed the run's kept-cards ticket (#426; also `end_gate.kept_cards`: `{issue, cards, left_out, at}`)
 - `pr-boundary-changed` (`from`, `to`, `by`; `end-gate.sh boundary --set`, #614), `pr-cut` and `run-ended` (`references/end-gate.md`)
 - `end-gate-setup-failed` (`n`, `branch`, `command`, `exit`, `stderr`, `decision`: a PR's `worktree_setup` failed at the end gate, #182)
