@@ -122,7 +122,8 @@ cmd_render() {
             elif $folds[$ids[$k]] then "; folded into \($folds[$ids[$k]])"
             elif $g.kind == "risk" and $g.own then "; kept as its own gate" else "" end)
          + " | "
-         + (if $g.kind == "slice" then "the slice \($g.slice // $ts[0] | tostring) is reviewable end to end"
+         + (if $g.kind == "slice" then ($g.slice // $ts[0]
+              | if . == null then "the slice has no ticket in scope" else "the slice \(tostring) is reviewable end to end" end)
             elif $g.kind == "risk" then ($g.tests // [] | map(test_label) | join(", "))
             elif $g.doubles_as_slice then "the end gate, doubling as the slice gate" + (if $g.bug then "; it leads with the failing test" else "" end)
             else "the end gate, before the PRs to main" end)

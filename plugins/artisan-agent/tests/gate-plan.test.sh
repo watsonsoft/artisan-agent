@@ -55,6 +55,13 @@ test_a_slice_gate_with_no_ticket_in_scope_says_so_in_opens_after() { # #759
   assert_contains "$(cat out.md)" "| slice-1 | slice | no ticket in scope | the slice export is reviewable end to end | yes |"
 }
 
+test_a_slice_gate_with_no_slice_key_and_no_ticket_in_scope_renders_without_null() { # #779
+  jq -n '{run_id: "r1", route: "feature", scope: [], tickets: {}, gates: [{kind: "slice"}]}' >draft.json
+  "$GP" render draft.json >out.md
+  assert_contains "$(cat out.md)" "| slice-1 | slice | no ticket in scope | the slice has no ticket in scope | yes |"
+  assert_not_contains "$(cat out.md)" "null"
+}
+
 test_the_plan_step_proposes_gates_before_it_builds_and_rebuilds_after_a_gate_change() { # #732
   local skill="$PLUGIN_ROOT/skills/implement-plan/SKILL.md" propose= build=
   # Byte offsets, not line numbers: both commands sit in one step's paragraph.
