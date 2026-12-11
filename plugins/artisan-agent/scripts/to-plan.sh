@@ -44,7 +44,7 @@
 #                                  plan (human_check_overrides, merge_gate_overrides).
 #   to-plan.sh render  <plans.json> --graph FILE      the approval view (Markdown): a table of plans,
 #                                  then each plan's tickets with their acceptance criteria
-#   to-plan.sh split-human-check --repo owner/name [--graph FILE [--plans FILE]] <ticket> "<criterion>"
+#   to-plan.sh split-human-check --repo owner/name [--graph FILE [--plans FILE]] [--add] <ticket> "<criterion>"
 #                                  move the criterion off the agent ticket (its body, or the
 #                                  triage comment its criteria are in, edited in place) into its Human check
 #                                  ticket (references/human-checks.md): title "Human check: <the
@@ -52,6 +52,9 @@
 #                                  ready-for-human, blocked by the ticket. Creates it, or adds to the
 #                                  open one for that ticket; a repeat changes nothing. The graph and
 #                                  --plans (the agent ticket's plan), when given, follow.
+#                                  --add puts an item that is not one of the agent ticket's criteria
+#                                  (a built screenshot's difference from its design, #333) into the
+#                                  Human check as written, and takes nothing off the agent ticket.
 #   to-plan.sh publish <plans.json> --graph FILE --repo owner/name --approved [--replace-parent]
 #                      [--override-human-check|--override-merge-gate <ticket> "<criterion>" --why TEXT]...
 #                                  create one `plan` issue per plan, each ticket a sub-issue of
@@ -84,7 +87,7 @@ need jq; need python3
 py() { python3 -I "$PY" "$@"; }
 
 # Common options, parsed from anywhere after the subcommand.
-RULINGS=() GRAPH= REPO= SPEC= BUDGET= APPROVED= REPLACE_PARENT= POS= PLANS= CONFIG= OVERRIDES='[]'
+RULINGS=() GRAPH= REPO= SPEC= BUDGET= APPROVED= REPLACE_PARENT= ADD= POS= PLANS= CONFIG= OVERRIDES='[]'
 parse() {
   POS=()
   while [ $# -gt 0 ]; do
@@ -107,6 +110,7 @@ parse() {
       --budget) [ $# -ge 2 ] || usage; BUDGET=$2; shift 2 ;;
       --approved) APPROVED=1; shift ;;
       --replace-parent) REPLACE_PARENT=1; shift ;;
+      --add) ADD=1; shift ;;
       -*) usage ;;
       *) POS+=("$1"); shift ;;
     esac
@@ -236,9 +240,9 @@ case "$cmd" in
     hc=$(jq -r --arg m "$marker" '[.[] | select((.body // "") | contains($m))] | sort_by(.number) | .[0].number // empty' <<<"$open")
     hc_body=null
     [ -z "$hc" ] || hc_body=$(jq --argjson n "$hc" '.[] | select(.number == $n) | .body // ""' <<<"$open")
-    req=$(printf '%s\n%s\n' "$issue" "$hc_body" | jq -n --arg c "${POS[1]}" --rawfile ab "$agent_text" \
+    req=$(printf '%s\n%s\n' "$issue" "$hc_body" | jq -n --arg c "${POS[1]}" --arg add "$ADD" --rawfile ab "$agent_text" \
       'input as $i | input as $hb | {agent: ($i.number | tostring), agent_title: $i.title, agent_body: $ab,
-        criterion: $c, hc_body: $hb}')
+        criterion: $c, hc_body: $hb, add: ($add == "1")}')
     plan=$(py split-text <<<"$req") || exit 1
     crit=$(jq -r .criterion <<<"$plan")
     title=$(jq -r .title <<<"$plan")
@@ -266,7 +270,7 @@ case "$cmd" in
       criteria_write "$REPO" "$agent" "$where" "$agent_text" \
         || die "could not take the criterion off #$agent (Human check #$hc has it); run split-human-check again"
     fi
-    [ -z "$GRAPH" ] || py split-files "$GRAPH" "$PLANS" "$agent" "$hc" "$crit" "$title"
+    [ -z "$GRAPH" ] || [ -n "$ADD" ] || py split-files "$GRAPH" "$PLANS" "$agent" "$hc" "$crit" "$title"
     printf 'Human check #%s for #%s: %s\n' "$hc" "$agent" "$crit" ;;
 
   publish)

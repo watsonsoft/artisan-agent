@@ -71,6 +71,8 @@ Each ticket gets its own worker spec, designed from the ticket body, not a templ
 
 **Expected files.** The paths the ticket will touch (`expected_files` in the draft); they set how wide each wave can be (`references/parallel-waves.md`).
 
+**Journey steps.** A ticket with a `Steps:` line changes those journey steps: copy them into its `steps` in the draft, as `to-plan.sh graph` reads them (#333). The worker's brief then names the ticket's built-screenshot criterion, and the judge requires a built screenshot of each step in the run folder.
+
 **Expected output.** What "done" looks like for this ticket in one or two lines, from its acceptance criteria. The orchestrator checks the worker's diff against it before merging. If you can't write a concrete one, the ticket is underspecified and goes back to `/to-tickets`.
 
 ### 3. Get the plan approved
