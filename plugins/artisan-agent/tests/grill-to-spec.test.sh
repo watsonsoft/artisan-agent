@@ -189,5 +189,6 @@ test_to_spec_adds_a_ci_impact_section_when_a_sketch_exists() {
   assert_contains "$sec" 'second stack'
   assert_contains "$sec" 'also update `.artisan-agent/ci.md`'
   assert_contains "$sec" 'advisory'
+  grep -q '^- \*\*The checks it needs\*\*.*update `.artisan-agent/ci.md`' <<<"$sec" || fail "the published checks bullet does not say the CI tickets update ci.md"
   grep -q 'plus a CI impact section' "$TOSPEC" || fail "the draft step does not name the CI impact section"
 }

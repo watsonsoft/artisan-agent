@@ -78,7 +78,7 @@ Write it only when `.artisan-agent/ci.md` holds an architecture sketch (`/artisa
 Compare the spec's decisions against the sketch and put the section after "Implementation Decisions", with:
 
 - **What's new**: each thing the change adds that the sketch lacks: a component, a stack, I/O a component owns, a user journey a component serves, or a deploy target. Name the sketch row it changes, or say it is a new row.
-- **The checks it needs**: for each, the checks the CI plan in `.artisan-agent/ci.md` would give it (unit tests always, integration tests where a component owns I/O, end-to-end tests where it serves a user journey), and whether the plan already has them.
+- **The checks it needs**: for each, the checks the CI plan in `.artisan-agent/ci.md` would give it (unit tests always, integration tests where a component owns I/O, end-to-end tests where it serves a user journey), and whether the plan already has them. The tickets that add them also update `.artisan-agent/ci.md`, so the sketch stays current.
 - **Rerun `/artisan-agent:ci`?** Recommend a rerun only for a big shift, such as a new deploy target or a second stack. Otherwise say no rerun is needed: the CI work is sliced with the rest of the spec.
 
 When nothing is new against the sketch, the section is one line saying so. CI work found here arrives as ordinary tickets, sliced by `/mattpocock-skills:to-tickets` like any other, and those tickets also update `.artisan-agent/ci.md` so the sketch stays current. The section is advisory: it adds tickets and acceptance criteria, and nothing waits on it.

@@ -307,4 +307,6 @@ test_the_skill_files_the_ci_backstop_finding_when_the_change_adds_what_the_sketc
   assert_contains "$line" 'needs-triage'
   assert_contains "$line" 'deploy target'
   assert_contains "$line" 'not into your diff'
+  assert_contains "$line" 'holds no architecture sketch'
+  assert_contains "$line" 'the why names the sketch row it is missing from, the checks it needs, and that the ticket must update `.artisan-agent/ci.md`'
 }

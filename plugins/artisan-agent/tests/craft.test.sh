@@ -82,6 +82,8 @@ test_craft_route_proposal_asks_the_ci_question_beside_the_design_question() {
   c=$(printf '%s\n' "$body" | grep -n '\*\*CI question\*\*' | head -1 | cut -d: -f1 || true)
   [ -n "$d" ] && [ -n "$c" ] || fail "design or CI question missing"
   [ $((c - d)) -eq 1 ] || fail "the CI question is not the item beside the design question"
+  assert_contains "$body" 'advisory'
+  assert_contains "$body" 'holds no architecture sketch'
   for w in component stack 'I/O' journey 'deploy target'; do
     assert_contains "$body" "$w"
   done
