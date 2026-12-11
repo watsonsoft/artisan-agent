@@ -119,6 +119,22 @@ test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_a
   assert_eq "" "$(state_get '.base_park // empty')"
 }
 
+# #807: an urgent sync's merge returns through ship_urgent, which used to skip note_flaky.
+test_bc_a_flaky_gate_on_an_urgent_sync_still_files_the_flaky_finding() {
+  setup_ci
+  verified_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true | .tickets["1"].ci_retry = {pre: null, sha: null}'
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged flaky" "$(state_get '.tickets["1"] | "\(.status) \(.suite.base_check.verdict)"')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "urgent-shipped")] | length')" "it took the urgent branch"
+  assert_eq 1 "$(state_get '[.findings[] | select(.title | startswith("Flaky"))] | length')"
+  assert_contains "$(state_get '[.findings[] | select(.title | startswith("Flaky"))][0].title')" "tests/save.spec.ts:48 Save v3 › loads a v2 save"
+}
+
 # #791: with ci_gate.quarantine_file set, a flaky verdict quarantines each
 # failing test on the integration branch and files one fix ticket per test.
 flaky_with_quarantine() {
