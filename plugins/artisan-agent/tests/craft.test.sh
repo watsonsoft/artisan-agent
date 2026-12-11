@@ -71,3 +71,25 @@ test_craft_small_change_names_light_stage_and_bug_names_skip_and_exception() {
 test_craft_says_design_can_start_any_time() {
   assert_contains "$(cat "$CRAFT")" 'at any time'
 }
+
+# The CI question beside the design question (#562, spec #538 story 78).
+test_craft_route_proposal_asks_the_ci_question_beside_the_design_question() {
+  local body=; body=$(sed -n '/^## 2\./,/^## 3\./p' "$CRAFT")
+  assert_contains "$body" '**CI question**'
+  assert_contains "$body" '.artisan-agent/ci.md'
+  local d= c=
+  d=$(printf '%s\n' "$body" | grep -n '\*\*design question\*\*' | head -1 | cut -d: -f1 || true)
+  c=$(printf '%s\n' "$body" | grep -n '\*\*CI question\*\*' | head -1 | cut -d: -f1 || true)
+  [ -n "$d" ] && [ -n "$c" ] || fail "design or CI question missing"
+  [ $((c - d)) -eq 1 ] || fail "the CI question is not the item beside the design question"
+  for w in component stack 'I/O' journey 'deploy target'; do
+    assert_contains "$body" "$w"
+  done
+}
+
+test_craft_puts_a_ci_acceptance_criterion_in_the_ticket_on_a_yes() {
+  local s4=; s4=$(sed -n '/^## 4\./,/^## /p' "$CRAFT")
+  assert_contains "$s4" 'CI question'
+  assert_contains "$s4" 'CI acceptance criterion'
+  assert_contains "$s4" 'also updates `.artisan-agent/ci.md`'
+}
