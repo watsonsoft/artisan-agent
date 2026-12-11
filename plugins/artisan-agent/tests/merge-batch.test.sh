@@ -233,10 +233,15 @@ test_mb_a_red_gate_overrides_a_merge_the_reconciler_recorded_while_the_gate_ran(
   MERGE_STATUS=0
   "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2 3 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
   assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
-  # A resumed orchestrator's reconcile sees both merge commits on the
-  # integration branch while the gate runs, and records them merged.
+  # Since #788 the integration branch holds no merge while its gate runs, so
+  # reconcile records none; a run from before it could have (#443), as here.
   "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
-  assert_eq "merged merged merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')" "reconcile recorded the merges"
+  assert_eq "returned returned returned" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')" "reconcile sees no merge mid-gate"
+  local c=
+  for c in 0 1 2; do
+    "$SCRIPTS/state.sh" merge "$RUN_DIR" "$((c + 1))" "$(state_get ".merge_batch.commits[$c]")" >/dev/null
+  done
+  assert_eq "merged merged merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
   local i=0
   MERGE_STATUS=20
   while [ "$MERGE_STATUS" -eq 20 ]; do
@@ -260,8 +265,9 @@ test_mb_a_red_gate_overrides_a_merge_the_reconciler_recorded_for_a_single_ticket
   MERGE_STATUS=0
   "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
   assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
-  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
-  assert_eq merged "$(state_get '.tickets["1"].status')" "reconcile recorded the merge"
+  # Recorded merged mid-gate, as a reconcile before #788 could (#443).
+  "$SCRIPTS/state.sh" merge "$RUN_DIR" 1 "$(state_get '.merge_gate.sha')" >/dev/null
+  assert_eq merged "$(state_get '.tickets["1"].status')"
   local i=0
   MERGE_STATUS=20
   while [ "$MERGE_STATUS" -eq 20 ]; do
@@ -432,4 +438,94 @@ test_mb_a_ticket_carrying_an_undone_merge_is_left_out_of_the_batch_with_a_decisi
   assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "#2 not merged"
   git -C "$PROJECT" merge-base --is-ancestor "$undone" run/r1 && fail "#3's undone merge came back"
   true
+}
+
+# #788: a merge being gated lives off the integration branch (detached in the
+# integration worktree, on its ci/* branch on CI). The branch fast-forwards
+# only to a green commit, so a worker that merges it mid-gate never takes an
+# ungated merge, and a red gate leaves it untouched.
+ib_held() { # commit: 0 when the integration branch ever pointed at it
+  git -C "$PROJECT" reflog show --format=%H run/r1 | grep -qx "$1"
+}
+
+settle() { # ticket...: merge again until the gate is no longer running
+  local i=0
+  MERGE_STATUS=20
+  while [ "$MERGE_STATUS" -eq 20 ]; do
+    i=$((i + 1)); [ "$i" -le 30 ] || fail "the gate never settled"
+    merge_batch "$@"
+  done
+}
+
+test_mb_a_batch_being_gated_stays_off_the_integration_branch_and_a_red_gate_leaves_it_untouched() {
+  setup_batch
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  local pre= tip=
+  pre=$(git -C "$PROJECT" rev-parse run/r1)
+  ready 1 a.txt
+  ready 2 BROKEN
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
+  tip=$(state_get '.merge_gate.sha')
+  assert_eq "$pre" "$(git -C "$PROJECT" rev-parse run/r1)" "the integration branch holds no merge while its gate runs"
+  # A worker that merges the integration branch now takes none of the batch.
+  WORKER_CARRY=run/r1 ready 3 c.txt
+  git -C "$PROJECT" merge-base --is-ancestor "$tip" agent/3 && fail "#3's branch took the batch's ungated merge"
+  settle 1 2
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged queued" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq "$(state_get '.tickets["1"].merge_commit')" "$(git -C "$PROJECT" rev-parse run/r1)" "the green prefix fast-forwarded the branch"
+  ib_held "$tip" && fail "the integration branch held the red batch tip"
+  # Split-and-retest still finds #2; #3 merges, not blocked for an undone merge.
+  merge_batch 3
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq merged "$(state_get '.tickets["3"].status')"
+  assert_eq "$(git -C "$PROJECT" rev-parse run/r1)" "$(git -C "$(state_get '.integration.worktree')" rev-parse HEAD)"
+  assert_eq "refs/heads/run/r1" "$(git -C "$(state_get '.integration.worktree')" symbolic-ref -q HEAD)" \
+    "the integration worktree is back on the branch between gates"
+}
+
+test_mb_a_single_merge_red_on_ci_never_moves_the_integration_branch() {
+  setup_batch
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  local pre= sha=
+  pre=$(git -C "$PROJECT" rev-parse run/r1)
+  ready 1 BROKEN
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 --wait 0 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 20 "$MERGE_STATUS" "$(cat "$TEST_TMPDIR/merge.err")"
+  sha=$(state_get '.merge_gate.sha')
+  assert_eq "$pre" "$(git -C "$PROJECT" rev-parse run/r1)" "the branch holds no merge while its gate runs"
+  "$SCRIPTS/reconcile.sh" "$RUN_DIR" >/dev/null
+  assert_eq returned "$(state_get '.tickets["1"].status')" "reconcile sees no merge on the branch mid-gate"
+  settle 1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "$pre" "$(git -C "$PROJECT" rev-parse run/r1)"
+  ib_held "$sha" && fail "the integration branch held the red merge"
+  assert_eq "refs/heads/run/r1" "$(git -C "$(state_get '.integration.worktree')" symbolic-ref -q HEAD)"
+}
+
+# A conflict whose merge was aborted by hand before `wave.sh resolved`: the
+# ticket is blocked with the reason, and the worktree is back on the branch.
+test_mb_a_resolution_whose_merge_is_gone_blocks_the_ticket_and_puts_the_worktree_back_on_the_branch() {
+  setup_batch
+  local iwt=
+  iwt=$(state_get '.integration.worktree')
+  ready 1 a.txt one
+  ready 2 a.txt two
+  merge_batch 1 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  merge_batch 2
+  assert_eq 11 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  git -C "$iwt" merge --abort
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" resolved "$RUN_DIR" 2 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 6 "$MERGE_STATUS" "resolved: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq blocked "$(state_get '.tickets["2"].status')"
+  assert_contains "$(state_get '.tickets["2"].blocked_reason')" "the merge is no longer in progress"
+  assert_eq "refs/heads/run/r1" "$(git -C "$iwt" symbolic-ref -q HEAD)"
+  assert_eq "$(state_get '.tickets["1"].merge_commit')" "$(git -C "$PROJECT" rev-parse run/r1)"
 }
