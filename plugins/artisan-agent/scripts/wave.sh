@@ -205,7 +205,10 @@
 #       verified, no attempt used, dispatch carries on) until unpark-base;
 #       only failures new against the base are charged (7, as above). Each
 #       CI gate logs a ci-wait event (minutes from its start to its outcome).
-#       While a gate runs, new work branches from the commit before its merge.
+#       While a gate runs, new work branches from the commit before its merge,
+#       and the integration branch stays there too (#788): the merge is built
+#       and gated with the integration worktree detached (on CI, on its ci/*
+#       branch), and only a green gate fast-forwards the branch to it.
 #       An attempt that did not complete is a failed attempt: queued for a
 #       fresh worker, or blocked once it has used its attempts (6).
 #   wave.sh resolved <run-dir> <ticket> [--gave-up REASON] [--wait SECONDS]
@@ -1917,24 +1920,28 @@ merge_one() {
     || state_die 19 "wave.sh: #$t not merged: merging is parked: $(base_red_line); clear it once the base is fixed (wave.sh unpark-base)"
   abandon_pending_resolution "$wt"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
-  pre=$(git -C "$wt" rev-parse HEAD)
+  # The worktree starts at the branch tip: a merge a crash left ungated is dropped (#788).
+  pre=$(git -C "$wt" rev-parse "refs/heads/$ib")
+  integration_at "$wt" "$pre"
   # A gate to retry (a cleared CI park, or a gate that died with no outcome):
   # the same merge commit, if nothing has merged since; otherwise merged afresh.
   if [ "$retry" = true ]; then
     apply '.tickets[$t].ci_retry = null' --arg t "$t"
-    if [ "$rpre" = "$pre" ] && git -C "$wt" reset -q --hard "$rsha" 2>/dev/null; then
+    if [ "$rpre" = "$pre" ] && integration_at "$wt" "$rsha" 2>/dev/null; then
       finish_merge "$t" "$n" "$wt" "$pre" "$wait"
       return 0
     fi
   fi
   refuse_undone "$t" "$wt" "$branch" \
     || state_die 6 "wave.sh: #$t not merged: $(get -r --arg t "$t" '.tickets[$t].blocked_reason')"
+  # Built and gated off the branch: it moves only when the gate is green (#788).
+  integration_detach "$wt"
   if ! git -C "$wt" merge --no-ff --no-edit -m "Merge #$t ($title) into $ib" "$branch" >/dev/null 2>&1; then
     local paths= pjson=
     pjson=$(unmerged_json "$wt")
     paths=$(join_paths "$pjson")
     if [ "$(get --arg t "$t" '.tickets[$t].resolve != null')" = true ] || [ -z "$paths" ]; then
-      git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset -q --hard "$pre"
+      integration_abort "$wt" "$pre"
       block "$t" "merge conflict in ${paths:-unknown paths}; its one /artisan-agent:resolve-conflicts try is used"
       state_die 6 "wave.sh: #$t not merged: conflict in ${paths:-unknown paths}"
     fi
@@ -1964,13 +1971,13 @@ local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else 
 finish_merge() {
   local t="$1" n="$2" wt="$3" pre="$4" wait="$5" mode= sha= k= key= ci='{}'
   mode=$(run_gate_mode) || {
-    git -C "$wt" reset -q --hard "$pre"
+    integration_at "$wt" "$pre"
     die "could not tell this machine's merge gate mode (merge-gate.sh show); #$t not merged"
   }
   sha=$(git -C "$wt" rev-parse HEAD)
   if [ "$mode" = ci ]; then
     ci=$(gate_ci_json "$t-$n") || {
-      git -C "$wt" reset -q --hard "$pre"
+      integration_at "$wt" "$pre"
       die "#$t not merged: $NO_GATE_WORKFLOW"
     }
     # The worker's green run on its branch is offered for reuse (#194): the
@@ -1998,7 +2005,7 @@ finish_merge() {
     --arg t "$t" --argjson n "$n" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
     --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci"
   if ! launch_gate; then
-    git -C "$wt" reset -q --hard "$pre"
+    integration_at "$wt" "$pre"
     apply '.merge_gate = null'
     die "#$t not merged: its merge gate did not start; see $RUN_DIR/merges/$key.gate.log"
   fi
@@ -2146,19 +2153,20 @@ finish_gate() {
   # A red outcome never counts: the reconciler may have recorded the merge
   # while the gate ran, and red overrides it (#443).
   if [ "$finished" = true ] && { [ "$rc" -eq 0 ] || is_urgent_sync "$t"; }; then
+    gate_land "$wt" "$sha" "$t"
     apply '.merge_gate = null'
     printf '%s\n' "$sha"
     return 0
   fi
   [ "$finished" != true ] || unrecord_merge "$t"
   # Not green, and already undone by a call cut off before it cleared the record.
-  [ "$rc" -eq 0 ] || [ "$(git -C "$wt" rev-parse HEAD)" != "$pre" ] || git -C "$wt" reset -q --hard "$sha"
+  [ "$rc" -eq 0 ] || [ "$(git -C "$wt" rev-parse HEAD)" != "$pre" ] || integration_at "$wt" "$sha"
   [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] \
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the merge commit #$t's gate judged ($sha); left as it is for the Artisan"
   log="merges/$t.$n.suite.log"
   if [ "$mode" = local ]; then
     if [ "$rc" -ne 0 ]; then
-      git -C "$wt" reset -q --hard "$pre"
+      integration_at "$wt" "$pre"
       apply '.tickets[$t].suite = {command: $c, passed: false, log: $l, mode: "local"} | .merge_gate = null' \
         --arg t "$t" --arg c "$suite" --arg l "$log"
       gate_failed "$t" "the suite failed after merging ($log); the merge was undone"
@@ -2171,7 +2179,7 @@ finish_gate() {
       || GATE_JSON=$no_record
     note_ci_wait "$rc" "$(jq -nc --arg t "$t" '{ticket: $t}')"
     if [ "$rc" -ne 0 ]; then
-      git -C "$wt" reset -q --hard "$pre"
+      integration_at "$wt" "$pre"
       apply '.merge_gate = null'
       url=$(jq -r '.url // "no run"' <<<"$GATE_JSON")
       # The base failed the same tests (#195): park, charge no one.
@@ -2216,6 +2224,7 @@ finish_gate() {
       + {tier: (.tier // "ci")}
       + (if .base_check then {base_check, failing_tests} else {} end)' <<<"$GATE_JSON")
   fi
+  gate_land "$wt" "$sha" "$t"
   if is_urgent_sync "$t"; then
     apply '.merge_gate = null'
     ship_urgent "$t" "$sha" "$record"
@@ -2232,6 +2241,13 @@ finish_gate() {
       || echo "wave.sh: left $worker_wt in place (it has changes); the merge stands" >&2
   fi
   printf '%s\n' "$sha"
+}
+
+# gate_land worktree sha ticket: the gate passed on sha: the integration
+# branch fast-forwards to it (#788), else the run stops for the Artisan.
+gate_land() {
+  integration_advance "$1" "$2" \
+    || die "the integration branch $(integration_branch) cannot fast-forward to #$3's green merge commit ($2); left as it is for the Artisan"
 }
 
 # ------------------------------------------------------------- merge batch
@@ -2285,7 +2301,8 @@ batch_start() {
     attempts=$(jq -c --arg t "$t" 'del(.[$t])' <<<"$attempts")
   done
   [ "$list" != '[]' ] || state_die 6 "wave.sh: nothing merged: every ticket named carries an undone merge"
-  pre=$(git -C "$wt" rev-parse HEAD)
+  pre=$(git -C "$wt" rev-parse "refs/heads/$(integration_branch)")
+  integration_at "$wt" "$pre"
   id=$(( $(get '[.events[] | select(.event == "merge-batch")] | length') + 1 ))
   # Recorded before anything is merged, to be built (rebuild) by batch_run:
   # a crash mid-build leaves a merge batch whose next call builds it again on pre,
@@ -2306,17 +2323,17 @@ batch_build() {
   local pre="$1" list="$2" wt= ib= t= branch= title= pjson= order='[]' commits='[]' left='[]'
   wt=$(integration_worktree)
   ib=$(integration_branch)
-  git -C "$wt" reset -q --hard "$pre"
+  integration_at "$wt" "$pre"
   for t in $(jq -r '.[]' <<<"$list"); do
     branch=$(get --arg t "$t" '.tickets[$t].branch')
     title=$(get --arg t "$t" '.plan.tickets[$t].title // "untitled"')
+    integration_detach "$wt"
     if git -C "$wt" merge --no-ff --no-edit -m "Merge #$t ($title) into $ib" "$branch" >/dev/null 2>&1; then
       order=$(jq -c --arg t "$t" '. + [$t]' <<<"$order")
       commits=$(jq -c --arg c "$(git -C "$wt" rev-parse HEAD)" '. + [$c]' <<<"$commits")
     else
       pjson=$(unmerged_json "$wt")
-      git -C "$wt" merge --abort >/dev/null 2>&1 || true
-      git -C "$wt" reset -q --hard "$(jq -r --arg p "$pre" 'last // $p' <<<"$commits")"
+      integration_abort "$wt" "$(jq -r --arg p "$pre" 'last // $p' <<<"$commits")"
       left=$(jq -c --arg t "$t" --argjson p "$pjson" '. + [{ticket: $t, paths: $p}]' <<<"$left")
     fi
   done
@@ -2364,15 +2381,15 @@ batch_gate() {
   id=$(get '.merge_batch.id')
   sha=$(get --argjson p "$p" '.merge_batch.commits[$p - 1]')
   tickets=$(get -c --argjson p "$p" '.merge_batch.order[:$p]')
-  git -C "$wt" reset -q --hard "$sha"
+  integration_at "$wt" "$sha"
   mode=$(run_gate_mode) || {
-    git -C "$wt" reset -q --hard "$pre"
+    integration_at "$wt" "$pre"
     die "could not tell this machine's merge gate mode (merge-gate.sh show); merge batch $id not gated"
   }
   k=$(( $(get '.merge_batch.gates') + 1 ))
   if [ "$mode" = ci ]; then
     ci=$(gate_ci_json "b$id-g$k") || {
-      git -C "$wt" reset -q --hard "$pre"
+      integration_at "$wt" "$pre"
       die "merge batch $id not merged: $NO_GATE_WORKFLOW"
     }
   fi
@@ -2387,7 +2404,7 @@ batch_gate() {
     --argjson id "$id" --argjson ts "$tickets" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
     --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci"
   if ! launch_gate; then
-    git -C "$wt" reset -q --hard "$pre"
+    integration_at "$wt" "$pre"
     apply '.merge_gate = null'
     die "merge batch $id not merged: its merge gate did not start; see $RUN_DIR/merges/$key.gate.log"
   fi
@@ -2452,13 +2469,13 @@ batch_outcome() {
        note_flaky "$record" "$(jq -r '.tickets[0]' <<<"$who")" \
          "merge batch $(jq -r .batch <<<"$who") ($(jq -r '.tickets | map("#" + .) | join(", ")' <<<"$who"))" ;;
     7)
-      git -C "$wt" reset -q --hard "$pre"
+      integration_at "$wt" "$pre"
       if [ "$(jq -r '.base_check.verdict // ""' <<<"$record")" = base-red ]; then
         batch_base_park
       fi
       apply '.merge_batch |= (.red = $p | .red_record = $r) | .merge_gate = null' --argjson p "$p" --argjson r "$record" ;;
     *)
-      git -C "$wt" reset -q --hard "$pre"
+      integration_at "$wt" "$pre"
       batch_park ;;
   esac
 }
@@ -2469,7 +2486,9 @@ batch_outcome() {
 batch_merge_prefix() {
   local p="$1" record="$2" wt= i=0 t= c= worker_wt=
   wt=$(integration_worktree)
-  git -C "$wt" reset -q --hard "$(get --argjson p "$p" '.merge_batch.commits[$p - 1]')"
+  # Green: the integration branch fast-forwards to the prefix's tip (#788).
+  integration_advance "$wt" "$(get --argjson p "$p" '.merge_batch.commits[$p - 1]')" \
+    || die "the integration branch $(integration_branch) cannot fast-forward to merge batch $(get '.merge_batch.id')'s green commit; left as it is for the Artisan"
   while [ "$i" -lt "$p" ]; do
     t=$(get --argjson i "$i" '.merge_batch.order[$i]')
     c=$(get --argjson i "$i" '.merge_batch.commits[$i]')
@@ -2788,7 +2807,7 @@ abandon_gate() {
   if state_is_uint "$pid" && ! state_pid_alive "$pid"; then kill -KILL "-$pid" 2>/dev/null || true; fi
   note_gate_seconds
   sha=$(get '.merge_gate.sha')
-  if [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ]; then git -C "$wt" reset -q --hard "$(get '.merge_gate.pre')"; fi
+  if [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ]; then integration_at "$wt" "$(get '.merge_gate.pre')"; fi
   # A merge batch's gate is gated again by the merge batch itself (batch_run), on its
   # own recorded commits: no ticket keeps a retry.
   apply '.merge_gate as $g
@@ -2806,7 +2825,7 @@ abandon_pending_resolution() { # integration worktree
   local wt="$1" t=
   t=$(get '[.tickets | to_entries[] | select(.value.resolve.outcome? == "pending") | .key] | first // ""')
   [ -n "$t" ] || return 0
-  git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset -q --hard "$(get --arg t "$t" '.tickets[$t].resolve.pre')"
+  integration_abort "$wt" "$(get --arg t "$t" '.tickets[$t].resolve.pre')"
   apply '.tickets[$t].resolve.outcome = "abandoned"' --arg t "$t"
   if is_urgent_sync "$t"; then
     queue_sync_decision "$t" "main's conflict in $(join_paths "$(get --arg t "$t" '.tickets[$t].resolve.paths')") was never resolved (the merge was aborted); its one /artisan-agent:resolve-conflicts try is used"
@@ -2866,7 +2885,7 @@ cmd_resolved() {
     fi
   fi
   if [ -n "$why" ]; then
-    git -C "$wt" merge --abort >/dev/null 2>&1 || git -C "$wt" reset -q --hard "$pre"
+    integration_abort "$wt" "$pre"
     # The integration worktree holds nothing but the integration branch.
     git -C "$wt" clean -q -fd >/dev/null 2>&1 || true
     apply '.tickets[$t].resolve |= (.outcome = "unresolved" | .why = $w)
