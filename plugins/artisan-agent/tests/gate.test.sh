@@ -924,3 +924,14 @@ test_a_slice_with_no_journey_step_tickets_renders_as_before() {
   "$G" approve "$RUN_DIR" "$num" >/dev/null
   assert_eq closed "$(jq -r .state "$FAKE_GH_DIR/issue-$num.json")"
 }
+
+test_a_journey_step_section_that_cannot_be_built_says_so_in_the_packet() {
+  setup_gate
+  with_journey_step
+  printf 'not json' >"$RUN_DIR/results/1.1.result.json"
+  local num= body=
+  num=$("$G" open "$RUN_DIR" slice-1 2>/dev/null)
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$num.json")
+  assert_contains "$body" "## Journey steps"
+  assert_contains "$body" "could not be read"
+}

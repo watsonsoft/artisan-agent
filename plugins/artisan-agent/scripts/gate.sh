@@ -257,7 +257,7 @@ without_left() { # def
 cmd_open() {
   [ $# -eq 2 ] || usage
   open_run "$1"
-  local id="$2" def= rec= dir= view= body= title= repo= num= url= d= gid= hcv= deps= into= screens=
+  local id="$2" def= rec= dir= view= body= title= repo= num= url= d= gid= hcv= deps= into=
   rec=$(recorded "$id")
   # A folded risk gate (#241) has no issue: it is answered with its gate.
   if [ -n "$rec" ]; then [ "$(jq -r .status <<<"$rec")" = folded ] || jq -r .issue <<<"$rec"; return 0; fi
@@ -296,13 +296,14 @@ cmd_open() {
     # The Human checks carry their issues' bodies: they reach jq on stdin (#208).
     hcv=$(human_checks_view "$(jq -sc 'add' <(checks_for_gate "$def") <(waiting_checks_for_gate "$def"))") || exit $?
     # The slice's journey steps (#334): design beside built, the built ones
-    # uploaded for the issue. A failure leaves the section out, said on stderr.
+    # uploaded for the issue. A failure is said in the packet and on stderr.
     # shellcheck disable=SC2046
-    screens=$("$SCRIPT_DIR/gate-screens.sh" build "$RUN_DIR" $(jq -r '.tickets[] | tostring' <<<"$def") --upload) || screens='[]'
-    jq --slurpfile cards "$view.cards" --slurpfile unsure "$view.unsure" --slurpfile hc /dev/stdin --argjson screens "$screens" \
-      '.gate.cards = $cards[0] | .gate.uncertainties = $unsure[0] | .screens = $screens | . + $hc[0]' "$view.tmp" <<<"$hcv" >"$view.tmp2"
+    "$SCRIPT_DIR/gate-screens.sh" build "$RUN_DIR" $(jq -r '.tickets[] | tostring' <<<"$def") --upload >"$view.screens" \
+      || echo '"unreadable"' >"$view.screens"
+    jq --slurpfile cards "$view.cards" --slurpfile unsure "$view.unsure" --slurpfile hc /dev/stdin --slurpfile screens "$view.screens" \
+      '.gate.cards = $cards[0] | .gate.uncertainties = $unsure[0] | .screens = $screens[0] | . + $hc[0]' "$view.tmp" <<<"$hcv" >"$view.tmp2"
     mv "$view.tmp2" "$view"
-    rm -f "$view.tmp" "$view.cards" "$view.unsure"
+    rm -f "$view.tmp" "$view.cards" "$view.unsure" "$view.screens"
   fi
   body="$dir/$id.md"
   PACKET body <"$view" >"$body"

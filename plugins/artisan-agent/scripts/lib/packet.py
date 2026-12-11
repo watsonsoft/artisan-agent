@@ -415,6 +415,9 @@ def screens_section(view):
     """A slice gate's journey steps (#334): each step's design screenshot
     beside the built one, with the differences the verifier listed."""
     screens = view.get("screens") or []
+    if screens == "unreadable":
+        return ["## Journey steps", "",
+                "The design and built screenshots of this slice could not be read (gate-screens.sh failed; see the run's log). Look at the built screenshots in the run folder.", ""]
     if not screens:
         return []
     rows = []
