@@ -15,6 +15,7 @@
 #                                          commit; ANSWERS is a JSON file (see PROJECT.md)
 #   project-setup.sh migrate WT            rewrite the old keys (#561): team_guardrails_repo to agent_standards_repo,
 #                                          ci_gate.fallback_host to suite_host in host.json, runs_locally to needs;
+#                                          with an Agent standards repo named, drops keys equal to the plugin default (#568);
 #                                          apply runs it, and so can a /artisan-agent:ci rerun before its PR
 #   project-setup.sh labels WT             create the eleven labels missing from the GitHub tracker
 #   project-setup.sh pre-commit [REPO]     install guard/pre-commit.sh (main-checkout fallback)
@@ -439,7 +440,8 @@ cmd_apply() {
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
 
-  # Config: a copy of the template, which holds every default.
+  # Config: a copy of the template, which holds every default; with a standards repo named, those
+  # defaults are commented out so only the keys the Artisan sets count as the project's.
   f=$wt/.artisan-agent/config.yml
   team=$(jq -r '.team_repo // ""' "$answers")
   case "$team" in ''|[A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*) ;; *) die "team_repo must be owner/name, got: $team" ;; esac
@@ -447,7 +449,8 @@ cmd_apply() {
   if [ ! -e "$f" ]; then
     mkdir -p "$(dirname "$f")"
     if [ -n "$team" ]; then
-      sed "s|^agent_standards_repo:\$|agent_standards_repo: $team|" "$ROOT/templates/config.yml" >"$f"
+      # Every default commented out: a key set here would mask the standards repo's value (#568).
+      awk '/^agent_standards_repo:[[:space:]]*$/ { print "agent_standards_repo: " t; next } /^[^#[:space:]]/ { print "# " $0; next } /^[[:space:]]+[^#[:space:]]/ { print "# " $0; next } { print }' t="$team" "$ROOT/templates/config.yml" >"$f"
     else
       cp "$ROOT/templates/config.yml" "$f"
     fi
@@ -715,7 +718,7 @@ EOT
 }
 
 cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561); old keys read until then
-  local wt=${1:-} f= cs= host= cur= n= tmp= want= have=
+  local wt=${1:-} f= cs= host= cur= n= tmp= want= have= drop=
   [ -d "$wt" ] || die "usage: project-setup.sh migrate WT"
   wt=$(cd "$wt" && pwd); f=$wt/.artisan-agent/config.yml; cs=$wt/CODING_STANDARDS.md
   tmp=$(mktemp "${TMPDIR:-/tmp}/artisan-migrate.XXXXXX")
@@ -744,6 +747,20 @@ cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561);
       awk '/^ci_gate:[[:space:]]*$/ { b = 1 } b && /^[^ #]/ && !/^ci_gate:/ { b = 0 } !(b && /^  fallback_host:/)' "$f" >"$tmp"
       cp "$tmp" "$f"; n=1
       echo "changed: removed ci_gate.fallback_host from .artisan-agent/config.yml"
+    fi
+    # With an Agent standards repo named, a top-level key equal to the plugin default masks the
+    # standards repo's value (#568): remove it, in the PR for the Artisan to accept or revert.
+    if [ -n "$(sed -n 's/^\(agent_standards_repo\|team_guardrails_repo\):[[:space:]]*\([^[:space:]#].*\)$/\2/p' "$f" | head -1 | tr -d "\"' ")" ]; then
+      drop=$(jq -nr --argjson d "$("$ROOT/scripts/config.sh" defaults)" --argjson p "$(python3 -I "$ROOT/scripts/lib/yaml-subset.py" "$f")" \
+        '$p | to_entries[] | select(.key != "agent_standards_repo" and .key != "team_guardrails_repo" and .value != null and .value == $d[.key]) | .key') || die "cannot read $f"
+      if [ -n "$drop" ]; then
+        awk -v keys="$drop" 'BEGIN { n = split(keys, a, "\n"); for (i = 1; i <= n; i++) k[a[i]] = 1 }
+          /^[^#[:space:]]/ { key = $0; sub(/:.*/, "", key); skip = (key in k); if (skip) next; print; next }
+          skip && /^[[:space:]]/ { next }
+          { skip = 0; print }' "$f" >"$tmp"
+        cp "$tmp" "$f"; n=1
+        echo "changed: removed keys equal to the plugin default from .artisan-agent/config.yml: $(tr '\n' ' ' <<<"$drop" | sed 's/ $//')"
+      fi
     fi
   fi
   if [ -f "$cs" ] && grep -Eq '\(runs_locally: *(always|mac|never)\)' "$cs"; then
@@ -899,7 +916,7 @@ cmd_finish() {
   url=$(open_pr "$wt")
   if [ -z "$url" ]; then
     url=$(cd "$wt" && "$GH" pr create --head "$BRANCH" --base "${base#origin/}" --title "Set up Artisan Agent" \
-      --body "Project setup by /artisan-agent:setup: settings (plugins enabled, marketplace, replaced-skill deny rules), config with every default, standards with \"Always ask\", the eleven labels in the triage-labels doc, who the Artisan is, the front-door pointer, and the product voice standards (VOICE_STANDARDS.md) imported beside it. Nothing existing was overwritten.") \
+      --body "Project setup by /artisan-agent:setup: settings (plugins enabled, marketplace, replaced-skill deny rules), config, standards with \"Always ask\", the eleven labels in the triage-labels doc, who the Artisan is, the front-door pointer, and the product voice standards (VOICE_STANDARDS.md) imported beside it. Nothing existing was overwritten.") \
       || die "gh pr create failed; the branch is pushed and the worktree kept at $wt"
     echo "pr: $url"
   else

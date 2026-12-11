@@ -1064,3 +1064,49 @@ test_a_config_holding_only_the_old_standards_key_is_renamed_not_emptied() {
   run_setup >/dev/null
   assert_eq "agent_standards_repo: acme/standards" "$(branch_file .artisan-agent/config.yml)"
 }
+
+# #568: a full copy of the defaults counts as set by the project and masks the Agent standards repo.
+test_a_fresh_setup_naming_a_standards_repo_leaves_unchosen_keys_unset() {
+  seed
+  answers '{"team_repo":"acme/standards","checks":[]}'
+  run_setup >/dev/null
+  local c=; c=$(branch_file .artisan-agent/config.yml)
+  assert_contains "$c" "agent_standards_repo: acme/standards"
+  branch_file .artisan-agent/config.yml >"$TEST_TMPDIR/config.yml"
+  assert_eq '{"agent_standards_repo":"acme/standards"}' "$(python3 -I "$PLUGIN_ROOT/scripts/lib/yaml-subset.py" "$TEST_TMPDIR/config.yml" | jq -c 'with_entries(select(.value != null))')" "only the standards repo is set"
+  assert_eq 5 "$("$PLUGIN_ROOT/scripts/config.sh" get max_agents --file "$TEST_TMPDIR/config.yml" --project-only)" "defaults still read"
+}
+
+test_a_rerun_trims_keys_equal_to_the_plugin_default_when_a_standards_repo_is_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  { cat "$PLUGIN_ROOT/templates/config.yml"; } | sed 's|^agent_standards_repo:$|agent_standards_repo: acme/standards|; s|^max_agents: 5|max_agents: 3|' >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m full && git -C "$P" push -q origin main
+  local out=; out=$(run_setup)
+  assert_contains "$out" "changed: removed keys equal to the plugin default from .artisan-agent/config.yml"
+  local c=; c=$(branch_file .artisan-agent/config.yml)
+  assert_contains "$c" "max_agents: 3"
+  assert_contains "$c" "agent_standards_repo: acme/standards"
+  assert_not_contains "$c" "attempts_per_ticket:"
+  assert_not_contains "$c" "chat_context:"
+  merge_setup_pr
+  assert_contains "$(run_setup)" "unchanged: no old config keys"
+}
+
+test_a_rerun_keeps_default_valued_keys_when_no_standards_repo_is_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  cp "$PLUGIN_ROOT/templates/config.yml" "$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m full && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket:"
+}
+
+test_a_rerun_does_not_take_an_empty_quoted_standards_repo_as_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  { printf 'agent_standards_repo: ""\n'; printf 'attempts_per_ticket: 2\n'; } >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m q && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket: 2"
+}
