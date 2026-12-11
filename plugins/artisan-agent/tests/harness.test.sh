@@ -514,7 +514,12 @@ test_kill_workers_ends_its_workers_and_spares_a_process_that_reused_a_recorded_p
   kill_workers
   local i=0
   while kill -0 "$w" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  kill -0 "$w" 2>/dev/null && fail "the worker outlived kill_workers"
-  kill -0 "$decoy" 2>/dev/null || fail "kill_workers killed a process it never started"
+  local worker_lived=no decoy_lived=no
+  kill -0 "$w" 2>/dev/null && worker_lived=yes
+  kill -0 "$decoy" 2>/dev/null && decoy_lived=yes
+  # Killed before any assertion, so a failing run leaves no decoy behind: the
+  # EXIT kill_workers skips it, as it isn't a stand-in.
   kill -KILL "$decoy" 2>/dev/null || true
+  assert_eq no "$worker_lived" "the worker outlived kill_workers"
+  assert_eq yes "$decoy_lived" "kill_workers killed a process it never started"
 }
