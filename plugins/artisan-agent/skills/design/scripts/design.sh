@@ -7,6 +7,7 @@
 #   design.sh status
 #   design.sh resume [#]N
 #   design.sh screenshot --design SLUG --step STEP --image FILE [--tool-link URL]
+#   design.sh capture --design SLUG --step STEP [--step STEP]...
 #   design.sh journey --design SLUG --name NAME --persona WHO --goal G --action A --next N [--goal G --action A --next N]...
 #   design.sh prototype --design SLUG --change WHAT [--model MODEL]
 #   design.sh approve --design SLUG --ticket [#]N [--tool-link URL] [--no-fetch]
@@ -41,6 +42,12 @@
 #   replaced). --tool-link URL records the link to the tool for that step, in
 #   <main checkout>/.artisan-agent/designs/<SLUG>/tool-links/<STEP>; approve
 #   lists it beside the step. Prints the screenshot's path in the repo and the commit.
+# capture: captures each STEP from the prototype with the recorded capture
+#   command (scripts/capture.sh), in the prototype worker's worktree when it
+#   has one, else a checkout of prototype/<SLUG>, and commits one file per step,
+#   docs/journeys/screenshots/<STEP>.<ext>, in one commit on feature/<SLUG>
+#   (made in a temporary checkout). A step that fails to capture commits
+#   nothing; a rerun replaces the step's file. approve reads them from there.
 # status: lists the open design tickets, "#<n> <title>", one per line.
 # resume: prints design ticket N's branches, links, designer, steps and
 #   screenshots' folder, one "<field>: <value>" per line.
@@ -355,6 +362,73 @@ cmd_prototype() {
   printf 'worktree: %s\nprototype branch: %s\nbrief: %s\nworker pid: %s\nlog: %s\n' "$wt" "$branch" "$brief" "$pid" "$log"
 }
 
+# Puts SRC at docs/journeys/screenshots/<step>.<ext> in checkout WT, replacing
+# the step's own files (approve's rule: "<step>.<ext>" with no further dot, so
+# not "<step>.v2.png"). Prints the path in the repo.
+put_step_file() {
+  local wt=$1 step=$2 src=$3 dest=
+  dest="docs/journeys/screenshots/$step.${src##*.}"
+  git -C "$wt" ls-files -- docs/journeys/screenshots \
+    | awk -v s="docs/journeys/screenshots/$step." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0' \
+    | while IFS= read -r old; do git -C "$wt" rm -q -f -- "$old"; done
+  mkdir -p "$wt/docs/journeys/screenshots"
+  cp "$src" "$wt/$dest"
+  git -C "$wt" add -- "$dest"
+  printf '%s\n' "$dest"
+}
+
+# Each changed step captured from the prototype branch, one commit on the feature branch.
+cmd_capture() {
+  local slug= steps=() s= root= src= out= dest= sha= wip= st=0 files=() dests=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --design) [ $# -ge 2 ] || usage; slug=$2; shift 2 ;;
+      --step) [ $# -ge 2 ] || usage; steps+=("$2"); shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$slug" ] && [ "${#steps[@]}" -gt 0 ] || usage
+  for s in "${steps[@]}"; do
+    case "$s" in
+      '' | .* | *[!A-Za-z0-9._-]*) printf 'design.sh: a step name must be a file name, got: %s\n' "$s" >&2; exit 2 ;;
+    esac
+  done
+  has_branch "feature/$slug" || die "no feature branch feature/$slug: start the design first"
+  has_branch "prototype/$slug" || die "no prototype branch prototype/$slug: start the design first"
+  root=$(main_root)
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/artisan-design.XXXXXX")
+  trap 'git worktree remove --force "$tmp/proto" >/dev/null 2>&1 || true; git worktree remove --force "$tmp/feature" >/dev/null 2>&1 || true; rm -rf "$tmp"; git worktree prune >/dev/null 2>&1 || true' EXIT
+  # The prototype worker's own worktree when it has one (set up, with its work in progress); else its committed branch.
+  wip="$(dirname "$root")/$(basename "$root")-wt/prototype-$slug"
+  if [ -d "$wip" ] && [ "$(git -C "$wip" symbolic-ref -q --short HEAD 2>/dev/null)" = "prototype/$slug" ]; then
+    src=$wip
+  else
+    git worktree add -q --detach "$tmp/proto" "prototype/$slug" || die "could not check out prototype/$slug"
+    src="$tmp/proto"
+  fi
+  # Into a scratch folder first: one failed step commits nothing.
+  for s in "${steps[@]}"; do
+    out=$(cd "$src" && "$PLUGIN_ROOT/scripts/capture.sh" "$s" "$tmp/shots") || {
+      st=$?
+      printf 'design.sh: capturing step %s from prototype/%s failed (capture.sh exit %s); nothing committed\n' "$s" "$slug" "$st" >&2
+      exit "$st"
+    }
+    out=$(printf '%s\n' "$out" | head -n 1)
+    [ -f "$out" ] || die "capturing step $s produced no file; nothing committed"
+    files+=("$out")
+  done
+  git worktree add -q "$tmp/feature" "feature/$slug" || die "could not check out feature/$slug (is it checked out elsewhere?)"
+  for s in "${!steps[@]}"; do
+    dests+=("$(put_step_file "$tmp/feature" "${steps[$s]}" "${files[$s]}")")
+  done
+  if ! git -C "$tmp/feature" diff --cached --quiet; then
+    git -C "$tmp/feature" commit -q -m "Capture: ${steps[*]} (design $slug)" || die "committing the captures on feature/$slug failed"
+  fi
+  sha=$(git -C "$tmp/feature" rev-parse --short HEAD)
+  for dest in "${dests[@]}"; do printf 'screenshot: %s\n' "$dest"; done
+  printf 'feature branch: feature/%s\ncommit: %s\n' "$slug" "$sha"
+}
+
 # A step's screenshot from an image file, committed on the feature branch.
 cmd_screenshot() {
   local slug= step= image= tool= ext= dest= wt= sha= root=
@@ -376,18 +450,11 @@ cmd_screenshot() {
   case "$image:$ext" in *.*:*[!A-Za-z0-9]* | *:) die "the image file needs an extension (png, jpg, ...): $image" ;; esac
   [ "${image##*/}" != "$ext" ] || die "the image file needs an extension (png, jpg, ...): $image"
   has_branch "feature/$slug" || die "no feature branch feature/$slug: start the design first"
-  dest="docs/journeys/screenshots/$step.$ext"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/artisan-design.XXXXXX")
   trap 'git worktree remove --force "$tmp/feature" >/dev/null 2>&1 || true; rm -rf "$tmp"; git worktree prune >/dev/null 2>&1 || true' EXIT
   wt="$tmp/feature"
   git worktree add -q "$wt" "feature/$slug" || die "could not check out feature/$slug (is it checked out elsewhere?)"
-  mkdir -p "$wt/docs/journeys/screenshots"
-  # The step's own files only: "<step>.<ext>" with no further dot (approve's rule), not "<step>.v2.png".
-  git -C "$wt" ls-files -- docs/journeys/screenshots \
-    | awk -v s="docs/journeys/screenshots/$step." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0' \
-    | while IFS= read -r old; do git -C "$wt" rm -q -f -- "$old"; done
-  cp "$image" "$wt/$dest"
-  git -C "$wt" add -- "$dest"
+  dest=$(put_step_file "$wt" "$step" "$image")
   if ! git -C "$wt" diff --cached --quiet; then
     git -C "$wt" commit -q -m "Screenshot: $step (design $slug)" || die "committing $dest on feature/$slug failed"
   fi
@@ -547,6 +614,7 @@ case "$cmd" in
   start) cmd_start "$@" ;;
   status) cmd_status "$@" ;;
   screenshot) cmd_screenshot "$@" ;;
+  capture) cmd_capture "$@" ;;
   journey) cmd_journey "$@" ;;
   prototype) cmd_prototype "$@" ;;
   approve) cmd_approve "$@" ;;
