@@ -52,7 +52,8 @@
 #                                   Scan does not offer the aliases for removal. ARTISAN_REPLACED_SKILLS_LIST
 #                                   overrides the list (tests).
 #
-# Everything lives under CLAUDE_CONFIG_DIR (default $HOME/.claude). Nothing is deleted:
+# Everything lives under CLAUDE_CONFIG_DIR (default $HOME/.claude), except the individual home, which
+# ARTISAN_HOME moves (default $CFG/artisan-agent). Nothing is deleted:
 # skill copies move to $CFG/skills/.trash. ARTISAN_CLAUDE_BIN overrides the claude binary.
 # Portable to bash 3.2.
 set -euo pipefail
@@ -315,7 +316,8 @@ cmd_capabilities() {
 # repo on the machine. An existing line for the file, in any spelling of its path, means no offer.
 voice_import_line() { printf '@%s/VOICE_STANDARDS.md' "$HOME_DIR"; }
 voice_imported() {
-  grep -qsE '^@.*artisan-agent/VOICE_STANDARDS\.md[[:space:]]*$' "$CFG/CLAUDE.md"
+  grep -qsE '^@.*artisan-agent/VOICE_STANDARDS\.md[[:space:]]*$' "$CFG/CLAUDE.md" ||
+    grep -qsxF "$(voice_import_line)" "$CFG/CLAUDE.md"
 }
 voice_declined() {
   [ -f "$HOST_FILE" ] && [ "$(jq -r '.voice_import_declined // false' "$HOST_FILE")" = true ]
