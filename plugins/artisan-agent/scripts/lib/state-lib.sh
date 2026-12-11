@@ -62,6 +62,43 @@ state_pid_alive() {
   return 0
 }
 
+# A worker's session (#792, #805): run-ticket.sh starts the session in a
+# process group of its own and keeps its id in <worker-dir>/session.pgid. A
+# runner killed by SIGKILL or the OOM killer leaves that group running, and
+# the session may still rewrite its result, so a dead runner pid alone never
+# means the session ended.
+#
+# state_session_group worker-dir: prints the group id; fails when there is
+# none or it can't be read.
+state_session_group() {
+  local pgid=
+  pgid=$(cat "$1/session.pgid" 2>/dev/null) || return 1
+  state_is_uint "$pgid" || return 1
+  printf '%s\n' "$pgid"
+}
+
+# state_session_pids worker-dir: the live (not zombie) processes of the
+# session's group, one per line; nothing when there is no group.
+state_session_pids() {
+  local pgid= p=
+  pgid=$(state_session_group "$1") || return 0
+  for p in $(pgrep -g "$pgid" 2>/dev/null || true); do
+    state_pid_alive "$p" && printf '%s\n' "$p"
+  done
+  return 0
+}
+
+# state_session_alive worker-dir [runner-pid]: true while the runner (the
+# pid given, else the one in <worker-dir>/runner.pid) or any process of its
+# session's group lives. The one liveness check sweep, classify-worker,
+# budget, lever and move share.
+state_session_alive() {
+  local pid="${2-}"
+  [ $# -ge 2 ] || pid=$(cat "$1/runner.pid" 2>/dev/null) || pid=
+  state_pid_alive "$pid" && return 0
+  [ -n "$(state_session_pids "$1")" ]
+}
+
 # The run's waiter (#237): while `wave.sh wait` waits on an orchestrator it
 # keeps "<pid> <orchestrator-id> <attempt>" in the run folder's waiter.pid.
 state_waiter_path() { printf '%s/waiter.pid\n' "$1"; }

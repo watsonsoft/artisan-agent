@@ -115,12 +115,13 @@ project() { get "$PROJECTION_JQ projection"; }
 
 # ---------------------------------------------------------- the usage guard
 
-# running_workers pids...: how many of the in-flight tickets' runner pids are
-# still there. Nothing running means nothing is spending.
+# running_workers ticket.attempt:pid...: how many of the in-flight tickets'
+# sessions are still there: the runner pid or any process of the session's
+# group (#805; state_session_alive). Nothing running means nothing is spending.
 running_workers() {
-  local pid= n=0
-  for pid in "$@"; do
-    kill -0 "$pid" 2>/dev/null && n=$((n + 1))
+  local w= n=0
+  for w in "$@"; do
+    state_session_alive "$RUN_DIR/workers/${w%%:*}" "${w#*:}" && n=$((n + 1))
   done
   echo "$n"
 }
@@ -140,10 +141,12 @@ read_text() {
 # five-hour or seven-day reading but a fresh worker reading that saw no plan
 # windows (the account has none): ok, no_plan_windows: true, and the budget
 # cap limits spend.
-# What verdict reads of the state: the thresholds and the in-flight pids.
+# What verdict reads of the state: the thresholds and the in-flight workers
+# (ticket.attempt:pid).
 VERDICT_INPUTS_JQ='[.plan.config.usage_reserve.five_hour_reserve_percent // 20,
     .plan.config.usage_reserve.seven_day_ceiling_percent // 90, .plan.config.stale_usage_minutes // 10,
-    ([.tickets[] | select(.status == "in_flight") | .pid // empty | tostring] | join(" "))]'
+    ([.tickets | to_entries[] | select(.value.status == "in_flight")
+      | "\(.key).\(.value.attempts // 0):\(.value.pid // "")"] | join(" "))]'
 # Set by cmd_guard, which reads them with the run (GUARD_RESERVE ...).
 VERDICT_READ= GUARD_RESERVE= GUARD_CEILING= GUARD_STALE= GUARD_PIDS=
 verdict() {

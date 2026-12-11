@@ -78,7 +78,8 @@ idle_report() { # run-dir: prints what is still running, one line each
   for f in "$rd"/workers/*/runner.pid; do
     [ -f "$f" ] || continue
     pid=$(cat "$f")
-    state_pid_alive "$pid" && printf 'session %s is still running (pid %s)\n' "$(basename "$(dirname "$f")")" "$pid"
+    # Alive while the runner or any process of its session's group is (#805).
+    state_session_alive "$(dirname "$f")" "$pid" && printf 'session %s is still running (pid %s)\n' "$(basename "$(dirname "$f")")" "$pid"
   done
   # A merge gate in flight (#142): the integration branch holds a merge commit
   # that has not passed. Alive or dead, it counts until wave.sh merge resolves it.
