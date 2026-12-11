@@ -118,6 +118,7 @@ test_a_design_question_blocks_the_ticket_queues_it_and_notes_a_slicing_lesson() 
   jq -n '{ticket: "10", status: "blocked", notes: "stopped",
           design_question: {question: "Should Store.get() return a Result?", recommendation: "Yes, in a ticket that owns Store"}}' \
     >"$RUN_DIR/results/10.1.result.json"
+  printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq blocked "$(state_get '.tickets["10"].status')"
   assert_eq design "$(state_get '.decisions[-1].kind')"

@@ -1091,8 +1091,9 @@ test_v_the_verifier_brief_names_the_adrs_that_govern_the_ticket() {
   case "$prompt" in *0001-unrelated*) fail "an ADR the ticket doesn't touch was named" ;; esac
 }
 
-# #745: the sweep can take a result before the worker exits; the worker then
-# moves its branch and rewrites the result. Verification reads the final one.
+# #745: a worker can move its branch and rewrite the result after the sweep
+# took it (#760 narrows this to a runner that died early). Verification reads
+# the final one.
 move_worker_branch() {
   local tip=
   tip=$(git -C "$PROJECT" commit-tree -p agent/1 -m "merge the integration branch" "agent/1^{tree}")

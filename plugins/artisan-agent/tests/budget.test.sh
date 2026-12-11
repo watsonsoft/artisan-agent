@@ -86,6 +86,7 @@ test_projection_crossing_stops_dispatch_lets_in_flight_finish_and_raises_the_ove
   kill -0 "$WORKER2" || fail "the in-flight worker was stopped"
   mkdir -p "$RUN_DIR/results"
   jq -n '{status: "complete", commit: "def5678", cost_usd: 0.4}' >"$RUN_DIR/results/2.1.result.json"
+  printf '{"ticket":"2","exit_status":0}' >"$RUN_DIR/results/2.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
   assert_eq returned "$(state_get '.tickets["2"].status')" "in-flight work finishes under the gate"
 
