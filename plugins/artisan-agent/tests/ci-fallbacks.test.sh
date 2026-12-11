@@ -130,14 +130,16 @@ test_fb_with_no_runner_signals_a_base_that_never_ran_is_unjudged() {
 
 }
 
-# The seconds the gate slept between polls of a run that never concludes.
+# The seconds the gate slept between polls of a run that never concludes. The
+# deadline leaves room for three polls on a loaded CI runner, where a 4-second
+# window fitted only two (#761).
 fb_polls() { # provider
   mkdir -p "$TEST_TMPDIR/bin"
   printf '#!/bin/sh\necho "$1" >>"%s/sleeps"\nexec %s 1\n' "$TEST_TMPDIR" "$(command -v sleep)" >"$TEST_TMPDIR/bin/sleep"
   chmod +x "$TEST_TMPDIR/bin/sleep"
   echo never >"$FAKE_GH_DIR/ci-outcome"
   MG="$SCRIPTS/merge-gate.sh"
-  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_CI_POLL_SECONDS=4 mg_ci --provider "$1" --deadline "$(($(date +%s) + 4))"
+  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_CI_POLL_SECONDS=4 mg_ci --provider "$1" --deadline "$(($(date +%s) + 8))"
   head -n 3 "$TEST_TMPDIR/sleeps" | tr '\n' ' '
 }
 
