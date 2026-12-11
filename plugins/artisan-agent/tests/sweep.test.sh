@@ -387,7 +387,6 @@ test_a_result_waits_while_the_session_group_outlives_its_runner() {
   assert_eq in_flight "$(state_get '.tickets["10"].status')"
   printf '{"ticket":"10","status":"complete","commit":"def"}' >"$RUN_DIR/results/10.1.result.json"
   kill -KILL "-$grp" 2>/dev/null
-  wait "$grp" 2>/dev/null || true
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq returned "$(state_get '.tickets["10"].status')"
   assert_eq def "$(state_get '.tickets["10"].result.commit')"
@@ -405,7 +404,6 @@ test_a_session_group_alive_without_a_result_is_not_a_vanished_worker() {
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq in_flight "$(state_get '.tickets["10"].status')"
   kill -KILL "-$grp" 2>/dev/null
-  wait "$grp" 2>/dev/null || true
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
   assert_eq queued "$(state_get '.tickets["10"].status')"
   assert_eq 1 "$(state_get '.tickets["10"].failures | length')"

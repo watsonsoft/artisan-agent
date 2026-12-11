@@ -171,7 +171,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `pid` | the worker's pid while `in_flight`, else `null` |
 | `branch` | the ticket's branch |
 | `dispatched_at`, `deadline_at` | epoch seconds of the last dispatch and its wall-clock deadline |
-| `result` | from the current attempt's result file: `{status, commit, notes, file}`. The sweep takes it only once the worker has ended: its exit record exists, its pid is gone, or it is past its deadline and stopped (#760). `verify.sh start` and `wave.sh merge` read the final file too, and take its `commit` and `notes` (#745) |
+| `result` | from the current attempt's result file: `{status, commit, notes, file}`. The sweep takes it only once the worker has ended: its exit record exists, its runner pid and every process of its session's group (`workers/<t>.<n>/session.pgid`) are gone (#792), or it is past its deadline and stopped (#760). `verify.sh start` and `wave.sh merge` read the final file too, and take its `commit` and `notes` (#745) |
 | `evidence` | the ticket's evidence contract, written by `verify.sh judge` (`references/evidence-contract.md`); `wave.sh merge` needs its `verdict` to be `pass` for the current attempt and commit |
 | `verifications` | `[{attempt, worker_attempt, commit, base, model, worktree, name, started_at, seconds?, verdict, reason?, open_decisions?}]` (`name` the verifier's session name, `Verify #<t> · <repo> · Wave <n>`, #189), one per verifier started; `verdict` is `null` until judged, then `pass`, `fail` or `error`; `open_decisions` (#230), written by `verify.sh judge` when the verdict names any: `[{case, harm, recommendation, question}]`, `question` `null` until the sweep files it, then the question ticket's number |
 | `merge_commit` | the merge commit on the integration branch |
@@ -414,10 +414,10 @@ The retro's balance (`retro.py facts`, `rubber_stamp`, `leverage` and `open_deci
 
 `sweep.sh <run-dir>`, on every wake. The orchestrator wakes at least every ten minutes (`wait-any.sh --timeout 570`, one turn per wait, #175), so a worker past its deadline is stopped within that; the chats sweep at least every `plan.config.sweep_minutes` (default 5 minutes). For each `in_flight` ticket, reading only the current attempt's files (n = `attempts`), first match wins:
 
-1. A result file: recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
+1. A result file, once the worker has ended (above, under `result`): recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
 2. An exit record and no result file: a failed attempt.
-3. Past `deadline_at`: the worker and every process descended from it are stopped (TERM, then KILL after `ARTISAN_STOP_GRACE` seconds, default 5) and it is a failed attempt.
-4. The pid is not alive: a failed attempt (a crash that wrote nothing).
+3. Past `deadline_at`: the worker, every process descended from it and its session's process group are stopped (TERM, then KILL after `ARTISAN_STOP_GRACE` seconds, default 5) and it is a failed attempt.
+4. The runner pid is not alive and no process of the session's group is (#792): a failed attempt (a crash that wrote nothing).
 
 A failed attempt appends to `failures` and sends the ticket back to `queued`, or, once `attempts` reaches `attempts_per_ticket`, to `blocked` with an `exception` decision queued for the Artisan. The sweep then logs new complete lines of every findings file and recomputes `costs`.
 
