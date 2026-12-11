@@ -21,7 +21,6 @@ guard version
 guard state
 guard state-compat
 guard doc-layout
-
 guard capability-terms
 guard adr-check
 guard implement-plan

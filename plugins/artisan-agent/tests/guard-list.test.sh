@@ -12,7 +12,7 @@ listed() { awk -v k="$1" '$1 == k { print $2 }' "$GUARD_LIST"; }
 # walks it (a find or recursive grep from $PLUGIN_ROOT, a scan or shell_files
 # helper handed it, or a glob over its scripts or skills), or one that says so
 # on a "# whole-tree rule: <what>" line, for the rules that read a few named
-# files (version, doc layout, state fields, the CI workflow, hooks wiring).
+# files (version, doc layout, state fields, hooks wiring).
 scanning_tests() {
   local dir=${1:-$TESTS_DIR}
   {

@@ -56,7 +56,6 @@ test_workflow_comment_describes_the_shards() {
   head -n 20 "$WORKFLOW" | grep -qi 'shard' || fail "the comment at the top of the workflow must describe the shards"
 }
 
-
 # --- flaky tests and the quarantine (#198) ---
 
 linux_job() {
@@ -199,9 +198,12 @@ test_the_pool_is_picked_by_the_shared_picker_and_pick_final_never_picks_it_itsel
 # --- this repo's own tests run in CI, outside the plugin (#563) ---
 
 test_the_linux_job_runs_this_repos_own_tests_once() {
-  local job=
-  job=$(linux_job)
-  grep -q 'plugins/artisan-agent/tests/run.sh tests$' <<<"$job" || fail "the Linux job must run the repo-level tests/ through the plugin's harness"
-  grep -q 'if: matrix.shard == 1' <<<"$job" || fail "the repo-level tests run in one shard only"
+  local step=
+  # The step's block: from its "- name:" line to the next step.
+  step=$(linux_job | awk '/^      - name: Run this repo.s own tests/ {on=1; print; next} on && /^      - / {exit} on {print}')
+  [ -n "$step" ] || fail "the Linux job has no step running this repo's own tests"
+  grep -q 'plugins/artisan-agent/tests/run.sh tests$' <<<"$step" || fail "the step must run the repo-level tests/ through the plugin's harness"
+  # One shard only, and not skipped when that shard's plugin tests failed.
+  grep -qF 'if: ${{ !cancelled() && matrix.shard == 1 }}' <<<"$step" || fail "the step runs in shard 1 only, even after a red plugin test"
   assert_not_contains "$(macos_job)" "run.sh tests" "the macOS job need not run the static workflow tests"
 }

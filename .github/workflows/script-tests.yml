@@ -155,7 +155,8 @@ jobs:
       - name: Run this repo's own tests (workflow tests, first shard only)
         # tests/ at the repo root tests this repo's CI, not the plugin, so it isn't
         # shipped in the plugin or in its shards (#563). Static greps: one shard is enough.
-        if: matrix.shard == 1
+        # They run even when that shard's plugin tests failed, so a red one can't hide them.
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         run: sudo -u tester -H bash plugins/artisan-agent/tests/run.sh tests
       - name: List flaky and quarantined tests in the step summary
         if: always()

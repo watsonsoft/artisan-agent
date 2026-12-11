@@ -9,9 +9,10 @@
 # Built from parts so this file doesn't match itself.
 OWNER_TEXT="arathian""evasion|home""-wsl|swifter""zwift|the home ""PC|awa""ts"
 
+# plugin.json's author line is the one place the login belongs.
 owner_text_hits() {
-  (cd "$PLUGIN_ROOT" && grep -rnIiE "$OWNER_TEXT" . \
-    --exclude=CHANGELOG.md --exclude=plugin.json || true)
+  (cd "$PLUGIN_ROOT" && grep -rnIiE "$OWNER_TEXT" . --exclude=CHANGELOG.md || true) \
+    | grep -vE '^\./\.claude-plugin/plugin\.json:[0-9]+: +"name": "arathian''evasion"$' || true
 }
 
 test_no_plugin_file_names_the_owner_login_or_pc() {
