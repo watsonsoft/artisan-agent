@@ -681,6 +681,39 @@ test_capabilities_writes_the_host_json_it_reads_when_artisan_home_is_set() {
   assert_eq '["docker"]' "$(ARTISAN_HOME="$TEST_TMPDIR/ah" "$SCRIPT" capabilities | jq -c .declared)"
 }
 
+# #585: every subcommand that writes host.json writes the one merge-gate.sh reads.
+test_merge_gate_and_merge_batch_write_the_host_json_merge_gate_reads_when_artisan_home_is_set() {
+  seed_machine
+  export ARTISAN_HOME="$TEST_TMPDIR/ah"
+  "$SCRIPT" merge-gate ci >/dev/null
+  "$SCRIPT" merge-batch off >/dev/null
+  local show
+  show=$("$PLUGIN_ROOT/scripts/merge-gate.sh" show)
+  assert_eq ci "$(jq -r .merge_gate "$ARTISAN_HOME/host.json")"
+  assert_eq off "$(jq -r .merge_batch "$ARTISAN_HOME/host.json")"
+  assert_eq off "$(jq -r .batch <<<"$show")"
+  [ ! -e "$CLAUDE_CONFIG_DIR/artisan-agent/host.json" ] || fail "wrote the host.json under CLAUDE_CONFIG_DIR"
+}
+
+test_declines_go_to_the_host_json_merge_gate_reads_when_artisan_home_is_set() {
+  seed_machine
+  export ARTISAN_HOME="$TEST_TMPDIR/ah"
+  "$SCRIPT" voice-import no >/dev/null
+  "$SCRIPT" idle-compaction no >/dev/null
+  assert_eq true "$(jq -r .voice_import_declined "$ARTISAN_HOME/host.json")"
+  assert_eq true "$(jq -r .idle_compaction_declined "$ARTISAN_HOME/host.json")"
+  assert_eq '{"due":false,"state":"declined"}' "$("$SCRIPT" voice-import state)"
+  assert_eq '{"due":false,"state":"declined"}' "$("$SCRIPT" idle-compaction state)"
+  [ ! -e "$CLAUDE_CONFIG_DIR/artisan-agent/host.json" ] || fail "wrote the host.json under CLAUDE_CONFIG_DIR"
+}
+
+test_merge_gate_writes_under_claude_config_dir_without_artisan_home() {
+  seed_machine
+  unset ARTISAN_HOME
+  "$SCRIPT" merge-gate local >/dev/null
+  assert_eq local "$(jq -r .merge_gate "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
+}
+
 # #543: the suite host is a machine setting with no default.
 test_suite_host_is_unset_until_recorded_and_none_clears_it() {
   local s="$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" f="$CLAUDE_CONFIG_DIR/artisan-agent/host.json"
