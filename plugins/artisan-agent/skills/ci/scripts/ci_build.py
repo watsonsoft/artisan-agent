@@ -355,8 +355,8 @@ def pr(repo, gh):
     p = run(["bash", migrate, "migrate", repo], repo)
     if p.returncode:
         raise BuildError("migrating the old config keys failed: %s" % p.stderr.strip())
-    if git(repo, "status", "--porcelain"):
-        git(repo, "add", "-A")
+    if git(repo, "status", "--porcelain", "--", ".artisan-agent/config.yml", "CODING_STANDARDS.md"):
+        git(repo, "add", "--", ".artisan-agent/config.yml", "CODING_STANDARDS.md")
         git(repo, "commit", "-q", "-m", "Rewrite the old config keys")
     git(repo, "push", "-q", "-u", "origin", BRANCH)
     body = ("The CI harness from /artisan-agent:ci: the test runner and its smoke test, coverage at the floor, "

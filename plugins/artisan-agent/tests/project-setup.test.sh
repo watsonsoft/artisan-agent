@@ -1055,3 +1055,12 @@ test_a_rerun_keeps_a_suite_host_the_machine_already_names() {
   assert_not_contains "$(branch_file .artisan-agent/config.yml)" "fallback_host"
   assert_eq other-box "$(jq -r .suite_host "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
 }
+
+test_a_config_holding_only_the_old_standards_key_is_renamed_not_emptied() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  printf 'team_guardrails_repo: acme/standards\n' >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m old && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_eq "agent_standards_repo: acme/standards" "$(branch_file .artisan-agent/config.yml)"
+}

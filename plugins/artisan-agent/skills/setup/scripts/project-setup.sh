@@ -722,18 +722,18 @@ cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561);
   if [ -f "$f" ]; then
     # team_guardrails_repo -> agent_standards_repo: renamed, or dropped when the new key already has a value
     if grep -q '^team_guardrails_repo:' "$f"; then
-      have=$(sed -n 's/^agent_standards_repo:[[:space:]]*//p' "$f" | head -1)
+      have=$(sed -n 's/^agent_standards_repo:[[:space:]]*//p' "$f" | head -1 | tr -d "\"' ")
       if [ -n "$have" ]; then
-        grep -v '^team_guardrails_repo:' "$f" >"$tmp"
+        { grep -v '^team_guardrails_repo:' "$f" || true; } >"$tmp"
       else
-        grep -v '^agent_standards_repo:[[:space:]]*$' "$f" | sed 's/^team_guardrails_repo:/agent_standards_repo:/' >"$tmp"
+        { grep -Ev '^agent_standards_repo:[[:space:]]*(""|'"''"')?[[:space:]]*$' "$f" || true; } | sed 's/^team_guardrails_repo:/agent_standards_repo:/' >"$tmp"
       fi
       cp "$tmp" "$f"; n=1
       echo "changed: team_guardrails_repo is now agent_standards_repo in .artisan-agent/config.yml"
     fi
     # ci_gate.fallback_host -> this machine's host.json suite_host, when it names none
-    host=$(awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { sub(/^  fallback_host:[[:space:]]*/, ""); gsub(/["'"'"']/, ""); print; exit }' "$f")
-    if grep -q '^  fallback_host:' "$f"; then
+    host=$(awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { sub(/^  fallback_host:[[:space:]]*/, ""); sub(/[[:space:]]+#.*/, ""); gsub(/["'"'"']/, ""); print; exit }' "$f")
+    if [ -n "$host" ] || awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { f = 1 } END { exit !f }' "$f"; then
       want=$("$ROOT/skills/setup/scripts/machine-setup.sh" suite-host | jq -r '.suite_host // ""')
       if [ -n "$host" ] && [ -z "$want" ]; then
         "$ROOT/skills/setup/scripts/machine-setup.sh" suite-host "$host" >/dev/null
