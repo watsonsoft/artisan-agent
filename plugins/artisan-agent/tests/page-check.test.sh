@@ -3,8 +3,7 @@
 
 PAGE_CHECK="$PLUGIN_ROOT/scripts/page-check.sh"
 
-# repo_with_pages file...: a repo whose second commit adds the given pages
-# (contents from the files named PAGE_<name>), prints nothing; sets BASE.
+# new_repo: a repo with one commit; sets BASE to it.
 new_repo() {
   rm -rf "$TEST_TMPDIR/repo"
   git init -q "$TEST_TMPDIR/repo"
@@ -105,4 +104,16 @@ test_a_configured_command_does_not_run_when_the_diff_has_no_html() {
 
 test_page_check_command_defaults_to_empty() {
   assert_eq null "$("$PLUGIN_ROOT/scripts/config.sh" show --file "$TEST_TMPDIR/none.yml" | jq .page_check_command)"
+}
+
+test_a_changed_script_file_checks_the_page_that_loads_it() {
+  requires_node || return 0
+  new_repo
+  commit_file index.html '<script src="app.js"></script>'
+  BASE=$(git -C "$TEST_TMPDIR/repo" rev-parse HEAD)
+  commit_file app.js 'const a = 1; const a = 2;'
+  local rc=0 out=
+  out=$(check) || rc=$?
+  assert_eq 1 "$rc"
+  assert_eq index.html "$(jq -r '.errors[0].file' <<<"$out")"
 }

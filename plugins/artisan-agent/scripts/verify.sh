@@ -464,14 +464,14 @@ cmd_start() {
   fi
   apply '.tickets[$t].verifications[-1].page_check = ($pc[0])' --arg t "$t" --slurpfile pc "$pcfile" \
     || die "could not record #$t's page-script check"
-  {
-    if [ "$(jq -r .checked "$pcfile")" = true ]; then
+  if [ "$(jq -r .checked "$pcfile")" = true ]; then
+    {
       printf -- '- The page-script check (%s) ran on the changed page(s) %s: %s.%s It is judged for you: a red one fails every criterion.\n' \
         "$(jq -r .ran "$pcfile")" "$(jq -r '[.pages[].file] | join(", ")' "$pcfile")" \
         "$(jq -r 'if .passed then "passed" else "FAILED" end' "$pcfile")" \
         "$(jq -r '.errors[] | " \(.file): \(.message)"' "$pcfile")"
-    fi
-  } >>"$prompt"
+    } >>"$prompt"
+  fi
   read_extra_args
   headless_args "$VERIFIER_TOOLS"
   if ! pid=$("$SCRIPT_DIR/run-ticket.sh" --role verifier --run-dir "$RUN_DIR" --ticket "$id" --attempt "$v" \

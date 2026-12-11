@@ -17,6 +17,7 @@ function stub() {
     get(_, k) {
       if (k === Symbol.toPrimitive) return () => '';
       // A stub is a thenable that never settles, so .then() chains run and await waits.
+      // 'then' is a stub too, so a .then() chain runs and an await never settles.
       if (k === Symbol.iterator) return function* () {};
       return stub();
     },

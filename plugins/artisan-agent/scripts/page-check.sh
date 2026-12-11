@@ -7,7 +7,8 @@
 # Usage:
 #   page-check.sh run --repo DIR --base BASE --tip TIP [--file CONFIG] [--command CMD]
 #
-# Looks at `git diff BASE...TIP` in DIR for .html and .htm files. With none it
+# Looks at `git diff BASE...TIP` in DIR for .html and .htm files, and the pages
+# that name a changed .js or .mjs file. With none it
 # runs nothing and prints {"checked": false, ...}. Otherwise:
 #   - CMD, or page_check_command from the project config (.artisan-agent/
 #     config.yml, or CONFIG), is run instead of the built-in check, with bash
@@ -52,6 +53,11 @@ command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 # The pages the diff changes (a deleted one has nothing to load).
 pages=$(git -C "$repo" diff --name-only --diff-filter=d "$base...$tip" -- '*.html' '*.htm') \
   || die "could not diff $base...$tip in $repo"
+# And the pages that load a changed script, by its file name.
+for js in $(git -C "$repo" diff --name-only --diff-filter=d "$base...$tip" -- '*.js' '*.mjs'); do
+  pages=$(printf '%s\n%s\n' "$pages" "$(git -C "$repo" grep -lF -e "$(basename "$js")" -- '*.html' '*.htm' || true)")
+done
+pages=$(printf '%s\n' "$pages" | sed '/^$/d' | sort -u)
 if [ -z "$pages" ]; then
   echo '{"checked": false, "ran": null, "passed": true, "pages": [], "errors": [], "skipped": "no HTML page in the diff"}'
   exit 0
