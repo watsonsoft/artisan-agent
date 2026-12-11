@@ -240,6 +240,13 @@ integration_at() {
   [ "$c" != "$tip" ] || git -C "$wt" symbolic-ref HEAD "refs/heads/$ib"
 }
 
+# integration_abort worktree commit: abort any merge in progress (none is
+# fine) and put the worktree at commit, as integration_at does.
+integration_abort() {
+  git -C "$1" merge --abort >/dev/null 2>&1 || true
+  integration_at "$1" "$2"
+}
+
 # integration_advance worktree commit: a gate passed on commit: fast-forward
 # the integration branch to it and put the worktree on the branch. 1 when the
 # branch is not an ancestor of commit (nothing moves).

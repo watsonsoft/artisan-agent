@@ -1941,7 +1941,7 @@ merge_one() {
     pjson=$(unmerged_json "$wt")
     paths=$(join_paths "$pjson")
     if [ "$(get --arg t "$t" '.tickets[$t].resolve != null')" = true ] || [ -z "$paths" ]; then
-      git -C "$wt" merge --abort >/dev/null 2>&1; integration_at "$wt" "$pre"
+      integration_abort "$wt" "$pre"
       block "$t" "merge conflict in ${paths:-unknown paths}; its one /artisan-agent:resolve-conflicts try is used"
       state_die 6 "wave.sh: #$t not merged: conflict in ${paths:-unknown paths}"
     fi
@@ -2333,8 +2333,7 @@ batch_build() {
       commits=$(jq -c --arg c "$(git -C "$wt" rev-parse HEAD)" '. + [$c]' <<<"$commits")
     else
       pjson=$(unmerged_json "$wt")
-      git -C "$wt" merge --abort >/dev/null 2>&1 || true
-      integration_at "$wt" "$(jq -r --arg p "$pre" 'last // $p' <<<"$commits")"
+      integration_abort "$wt" "$(jq -r --arg p "$pre" 'last // $p' <<<"$commits")"
       left=$(jq -c --arg t "$t" --argjson p "$pjson" '. + [{ticket: $t, paths: $p}]' <<<"$left")
     fi
   done
@@ -2826,7 +2825,7 @@ abandon_pending_resolution() { # integration worktree
   local wt="$1" t=
   t=$(get '[.tickets | to_entries[] | select(.value.resolve.outcome? == "pending") | .key] | first // ""')
   [ -n "$t" ] || return 0
-  git -C "$wt" merge --abort >/dev/null 2>&1; integration_at "$wt" "$(get --arg t "$t" '.tickets[$t].resolve.pre')"
+  integration_abort "$wt" "$(get --arg t "$t" '.tickets[$t].resolve.pre')"
   apply '.tickets[$t].resolve.outcome = "abandoned"' --arg t "$t"
   if is_urgent_sync "$t"; then
     queue_sync_decision "$t" "main's conflict in $(join_paths "$(get --arg t "$t" '.tickets[$t].resolve.paths')") was never resolved (the merge was aborted); its one /artisan-agent:resolve-conflicts try is used"
@@ -2886,7 +2885,7 @@ cmd_resolved() {
     fi
   fi
   if [ -n "$why" ]; then
-    git -C "$wt" merge --abort >/dev/null 2>&1; integration_at "$wt" "$pre"
+    integration_abort "$wt" "$pre"
     # The integration worktree holds nothing but the integration branch.
     git -C "$wt" clean -q -fd >/dev/null 2>&1 || true
     apply '.tickets[$t].resolve |= (.outcome = "unresolved" | .why = $w)

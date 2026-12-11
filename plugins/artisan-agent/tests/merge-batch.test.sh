@@ -507,3 +507,25 @@ test_mb_a_single_merge_red_on_ci_never_moves_the_integration_branch() {
   ib_held "$sha" && fail "the integration branch held the red merge"
   assert_eq "refs/heads/run/r1" "$(git -C "$(state_get '.integration.worktree')" symbolic-ref -q HEAD)"
 }
+
+# A conflict whose merge was aborted by hand before `wave.sh resolved`: the
+# ticket is blocked with the reason, and the worktree is back on the branch.
+test_mb_a_resolution_whose_merge_is_gone_blocks_the_ticket_and_puts_the_worktree_back_on_the_branch() {
+  setup_batch
+  local iwt=
+  iwt=$(state_get '.integration.worktree')
+  ready 1 a.txt one
+  ready 2 a.txt two
+  merge_batch 1 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  merge_batch 2
+  assert_eq 11 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  git -C "$iwt" merge --abort
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" resolved "$RUN_DIR" 2 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 6 "$MERGE_STATUS" "resolved: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq blocked "$(state_get '.tickets["2"].status')"
+  assert_contains "$(state_get '.tickets["2"].blocked_reason')" "the merge is no longer in progress"
+  assert_eq "refs/heads/run/r1" "$(git -C "$iwt" symbolic-ref -q HEAD)"
+  assert_eq "$(state_get '.tickets["1"].merge_commit')" "$(git -C "$PROJECT" rev-parse run/r1)"
+}

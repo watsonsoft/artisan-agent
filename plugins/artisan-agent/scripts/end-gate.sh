@@ -1313,7 +1313,7 @@ cmd_urgent_finish() {
     pjson=$(git -C "$wt" diff -z --name-only --diff-filter=U | jq -Rs 'split("\u0000")[:-1]')
     paths=$(jq -r 'join(" ")' <<<"$pjson")
     if [ "$(get --arg t "$U" '.tickets[$t].resolve != null')" = true ] || [ -z "$paths" ]; then
-      git -C "$wt" merge --abort >/dev/null 2>&1; integration_at "$wt" "$pre"
+      integration_abort "$wt" "$pre"
       queue_sync_decision "$U" "merging $ref into $ib conflicts in ${paths:-unknown paths}; $([ -n "$paths" ] && echo "its one /artisan-agent:resolve-conflicts try is used" || echo "it failed with no conflicted paths to resolve")"
       refuse "merging $ref into $ib failed (${paths:-no conflicted paths}); nothing changed and a decision is queued"
     fi
