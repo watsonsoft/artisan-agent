@@ -76,7 +76,7 @@ run_sweep() {
 
 cmd_steer() {
   open_run "${1:-}"
-  local t="${2:-}" note= wait_s=60 status= n= pid= wt= runner= i= rc=0
+  local t="${2:-}" note= wait_s=60 status= n= pid= wt= runner= wdir= pgid= i= rc=0
   [ -n "$t" ] || usage
   shift 2
   while [ $# -gt 0 ]; do
@@ -96,18 +96,30 @@ cmd_steer() {
     '{ticket: $t, attempt: $n, note: $note, at: $now}' >"$RUN_DIR/steering/.$t.$n.json.tmp.$$"
   mv "$RUN_DIR/steering/.$t.$n.json.tmp.$$" "$RUN_DIR/steering/$t.$n.json"
   # The runner stops its worker and everything the worker left running, then
-  # writes its exit record.
-  runner=$(cat "$RUN_DIR/workers/$t.$n/runner.pid" 2>/dev/null || true)
+  # writes its exit record. A runner that is gone (SIGKILL, the OOM killer)
+  # leaves its session's group running with no one to stop it (#805): stop
+  # the group here, and the session has ended when nothing of it lives.
+  wdir=$RUN_DIR/workers/$t.$n
+  runner=$(cat "$wdir/runner.pid" 2>/dev/null || true)
   if state_is_uint "$runner" && state_pid_alive "$runner"; then
     kill -TERM "$runner" 2>/dev/null || true
+  elif pgid=$(state_session_group "$wdir") && [ -n "$(state_session_pids "$wdir")" ]; then
+    kill -TERM "-$pgid" 2>/dev/null || true
+    i=0
+    while [ -n "$(state_session_pids "$wdir")" ] && [ "$i" -lt $((${ARTISAN_STOP_GRACE:-5} * 10)) ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    [ -z "$(state_session_pids "$wdir")" ] || kill -KILL "-$pgid" 2>/dev/null || true
   fi
   i=0
-  while [ ! -f "$RUN_DIR/results/$t.$n.exit.json" ] && [ "$i" -lt $((wait_s * 10)) ]; do
+  while [ ! -f "$RUN_DIR/results/$t.$n.exit.json" ] && state_session_alive "$wdir" && [ "$i" -lt $((wait_s * 10)) ]; do
     sleep 0.1
     i=$((i + 1))
   done
-  [ -f "$RUN_DIR/results/$t.$n.exit.json" ] \
-    || die "the worker for #$t did not stop within ${wait_s}s; its steering note is kept, run this again"
+  if [ ! -f "$RUN_DIR/results/$t.$n.exit.json" ] && state_session_alive "$wdir"; then
+    die "the worker for #$t did not stop within ${wait_s}s; its steering note is kept, run this again"
+  fi
   # What it had not committed stays on its branch, for the next worker.
   wt=$(get --arg t "$t" '.tickets[$t].worktree // ""')
   if [ -n "$wt" ] && [ -d "$wt" ] && [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then

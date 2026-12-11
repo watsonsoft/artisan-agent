@@ -37,6 +37,54 @@ test_the_last_allowed_attempt_failing_blocks_the_ticket_and_queues_a_decision() 
   assert_eq 10 "$(state_get '.decisions[0].ticket')"
 }
 
+# A host restart kills the orchestrator and its workers together (#824).
+orchestrator_with_runner() { # runner-pid [exit-record-json]
+  mkdir -p "$RUN_DIR/workers/orchestrator-w1.1"
+  printf '%s\n' "$1" >"$RUN_DIR/workers/orchestrator-w1.1/runner.pid"
+  [ -z "${2:-}" ] || printf '%s' "$2" >"$RUN_DIR/results/orchestrator-w1.1.exit.json"
+  jq '.orchestrators = [{id: "orchestrator-w1", wave: 1, attempt: 1, launched_at: 1}]' "$RUN_DIR/state.json" \
+    >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+}
+
+test_workers_lost_with_their_orchestrator_are_requeued_without_using_an_attempt() {
+  init_run
+  local dead=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 5000
+  orchestrator_with_runner "$dead"
+  ARTISAN_NOW=1100 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 0 "$(state_get '.tickets["10"].failures | length')"
+  assert_eq 1 "$(state_get '.tickets["10"].attempts')"
+  assert_eq requeued "$(state_get '[.events[] | select(.ticket == "10")] | last | .event')"
+  assert_eq host-restart "$(state_get '[.events[] | select(.event == "requeued")] | last | .reason')"
+  # The lost attempt did not count: the second attempt can still fail once
+  # (orchestrator alive) and the ticket goes back to queued, not blocked.
+  ARTISAN_NOW=1200 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 5000
+  orchestrator_with_runner "$(start_worker)"
+  ARTISAN_NOW=1300 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 1 "$(state_get '.tickets["10"].failures | length')"
+  kill_workers
+}
+
+test_a_worker_gone_while_its_orchestrator_lives_still_takes_a_failed_attempt() {
+  trap kill_workers EXIT
+  init_run
+  local dead= orch=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  orch=$(start_worker)
+  ARTISAN_NOW=1000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$dead" 5000
+  orchestrator_with_runner "$orch"
+  ARTISAN_NOW=1100 "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_eq queued "$(state_get '.tickets["10"].status')"
+  assert_eq 1 "$(state_get '.tickets["10"].failures | length')"
+}
+
 # Seconds per stage (#549): the worker's build, hand-in checks and CI runs.
 test_a_result_records_the_workers_seconds_per_stage() {
   trap kill_workers EXIT
@@ -190,7 +238,9 @@ test_stopping_a_worker_also_stops_its_descendants() {
   init_run
   local tree= grandchild=
   # A worker whose child starts a grandchild, like run-ticket.sh -> claude -> a tool.
-  bash -c 'bash -c "sleep 347 & echo \$! >\"$1/grandchild\"; wait" _ "$1" & wait' _ "$TEST_TMPDIR" >/dev/null 2>&1 &
+  # The grandchild is a holder (helpers/holder.sh), so kill_workers ends it.
+  bash -c 'bash -c "\"\$BASH\" -c \"\$2\" artisan-holder \"\$3\" & echo \$! >\"\$1/grandchild\"; wait" _ "$@" & wait' \
+    _ "$TEST_TMPDIR" "$HOLDER_LOOP" "$$" >/dev/null 2>&1 &
   tree=$!
   printf '%s\n' "$tree" >>"$TEST_TMPDIR/.workers"
   while [ ! -s "$TEST_TMPDIR/grandchild" ]; do sleep 0.1; done
@@ -270,7 +320,7 @@ test_a_failed_result_marked_environment_parks_without_a_retry() {
   local pid=
   pid=$(start_worker)
   "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid"
-  printf '{"ticket":"10","status":"failed","environment":{"why":"home-wsl: dotnet not on PATH for non-interactive ssh"}}' \
+  printf '{"ticket":"10","status":"failed","environment":{"why":"suite-box: dotnet not on PATH for non-interactive ssh"}}' \
     >"$RUN_DIR/results/10.1.result.json"
   printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR"
@@ -358,8 +408,7 @@ test_a_worker_hung_after_its_result_is_stopped_at_its_deadline_and_its_result_ta
 start_session_group() { # a stand-in session in its own process group; prints its pgid
   local grp=
   set -m
-  sleep 347 >/dev/null 2>&1 &
-  grp=$!
+  start_holder grp
   set +m
   printf '%s\n' "$grp" >>"$TEST_TMPDIR/.workers"
   printf '%s\n' "$grp"

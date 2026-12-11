@@ -102,6 +102,30 @@ test_steering_stops_the_worker_and_redispatches_it_with_the_notes_not_as_a_faile
   wait_for "$RUN_DIR/results/1.2.exit.json" 60
 }
 
+# A runner killed by SIGKILL leaves its session's group running (#805), with
+# no runner left to stop it or write an exit record: steering stops the group.
+test_steering_stops_a_session_group_that_outlived_its_runner() {
+  setup_levers
+  local dead= grp=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  set -m
+  sleep 347 >/dev/null 2>&1 &
+  grp=$!
+  set +m
+  printf '%s\n' "$grp" >>"$TEST_TMPDIR/.workers"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] += {status: "in_flight", attempts: 1, pid: $pid}' --argjson pid "$dead"
+  mkdir -p "$RUN_DIR/workers/1.1"
+  echo "$dead" >"$RUN_DIR/workers/1.1/runner.pid"
+  echo "$grp" >"$RUN_DIR/workers/1.1/session.pgid"
+  ARTISAN_STOP_GRACE=2 "$L" steer "$RUN_DIR" 1 --note "Start over" --wait 5 >"$TEST_TMPDIR/out"
+  case "$(ps -o stat= -p "$grp" 2>/dev/null)" in "" | Z*) ;; *) fail "the session group is still running" ;; esac
+  assert_contains "$(cat "$TEST_TMPDIR/out")" "not a failed attempt"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+}
+
 test_a_steered_attempt_does_not_use_up_the_tickets_failed_attempts() {
   setup_levers
   # Attempt 1 steered, attempt 2 fails once: with two attempts allowed, it is queued again, not blocked.

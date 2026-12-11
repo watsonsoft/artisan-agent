@@ -8,6 +8,8 @@ ST="$PLUGIN_ROOT/scripts/state.sh"
 RL="$PLUGIN_ROOT/scripts/run-lock.sh"
 GUARD="$PLUGIN_ROOT/guard/guard.sh"
 
+. "$TESTS_DIR/helpers/holder.sh"
+
 gq() { git -c init.defaultBranch=main -c user.name=T -c user.email=t@example.invalid "$@" >/dev/null 2>&1; }
 
 # make_repo: $REPO is a main checkout that has adopted the pipeline.
@@ -46,34 +48,9 @@ EOT
 # can stretch a test past any fixed time (#574).
 hold_lock() {
   mkdir -p "$REPO/.artisan-agent/runs/r1"
-  ( while kill -0 $$ 2>/dev/null; do sleep 1; done ) >/dev/null 2>&1 &
-  HOLDER_PID=$!
+  start_holder HOLDER_PID
   ln -s "$HOLDER_PID" "$REPO/.artisan-agent/runs/r1/state.lock"
   trap 'kill $HOLDER_PID 2>/dev/null || true' EXIT
-}
-
-# #574: the holder lives exactly as long as the test's shell. A fixed timer
-# (it was `sleep 60`) ran out on a loaded pool runner partway through a test,
-# so the lock looked stale and the run-start hook let every request through.
-# Killed outright (no EXIT trap), the test's shell still takes the holder with it.
-test_hold_lock_holds_until_the_tests_shell_ends_and_no_longer() {
-  make_repo
-  local pid="" i=0
-  # Run it in a subshell, so the "Killed" notice goes to /dev/null too. The
-  # shell outlives a holder poll (1s) and records whether the holder was alive.
-  ( bash -c 'source "$1"; REPO=$2; hold_lock; echo "$HOLDER_PID" >"$3"; sleep 1.5
-             kill -0 "$HOLDER_PID" && echo alive >"$3.alive"; kill -KILL $$' \
-    _ "${BASH_SOURCE[0]}" "$REPO" "$TEST_TMPDIR/holder" || true ) >/dev/null 2>&1
-  pid=$(cat "$TEST_TMPDIR/holder")
-  assert_eq alive "$(cat "$TEST_TMPDIR/holder.alive" 2>/dev/null)" "the holder lives while the test's shell does"
-  # Gone, or a zombie its new parent has not reaped yet. A generous wait: a
-  # loaded runner stretches the holder's 1s poll.
-  holder_alive() { case "$(ps -o stat= -p "$pid" 2>/dev/null)" in "" | Z*) return 1 ;; esac; }
-  while holder_alive && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
-  if holder_alive; then
-    kill "$pid" 2>/dev/null || true
-    fail "the lock holder outlived the test's shell"
-  fi
 }
 
 edit_event() { # file [cwd]
@@ -310,7 +287,8 @@ test_run_lock_check_sees_a_lock_taken_through_state_sh_and_works_from_a_worktree
   local plan="$TEST_TMPDIR/plan.json"
   jq -n '{run_id:"r2",repo:"o/r",integration_branch:"run/r2",scope:["1"]}' >"$plan"
   "$ST" init "$REPO/.artisan-agent/runs/r2" "$plan"
-  sleep 60 >/dev/null 2>&1 & local p=$!
+  local p=
+  start_holder p
   "$ST" lock "$REPO/.artisan-agent/runs/r2" "$p"
   git -C "$REPO" worktree add -q -b agent/9 "$TEST_TMPDIR/wt" >/dev/null 2>&1
   local rc=0
@@ -461,7 +439,7 @@ test_the_holding_chat_passes_whatever_it_asks_in_both_process_tree_shapes() {
 # launched it still counts as the holding chat; another chat's does not.
 fake_runner() { # lock-from pid: start a process whose command line is a runner's; sets RUNNER_PID
   mkdir -p "$TEST_TMPDIR/runner"
-  printf '#!/bin/bash\ntrap "kill \\$c 2>/dev/null; exit 0" TERM\nsleep 60 & c=$!\nwait $c\n' >"$TEST_TMPDIR/runner/run-ticket.sh"
+  printf '#!/bin/bash\ntrap "exit 0" TERM\nwhile kill -0 %s 2>/dev/null; do sleep 1 & wait $!; done\n' "$$" >"$TEST_TMPDIR/runner/run-ticket.sh"
   chmod +x "$TEST_TMPDIR/runner/run-ticket.sh"
   "$TEST_TMPDIR/runner/run-ticket.sh" --role orchestrator --lock-from "$1" --run-dir x --ticket orchestrator-w1 >/dev/null 2>&1 &
   RUNNER_PID=$!
@@ -478,8 +456,7 @@ test_the_holding_chat_passes_while_its_wave_runner_holds_the_lock() {
   assert_eq "" "$(run_start_args "plan the login page" | "$PROTECT" run-start)" "the launching chat"
   # A runner launched by another chat.
   kill "$RUNNER_PID"; wait "$RUNNER_PID" 2>/dev/null || true; rm -f "$lock"
-  sleep 60 >/dev/null 2>&1 &
-  OTHER_PID=$!
+  start_holder OTHER_PID
   fake_runner "$OTHER_PID"
   trap 'kill $RUNNER_PID $OTHER_PID 2>/dev/null || true' EXIT
   ln -s "$RUNNER_PID" "$lock"

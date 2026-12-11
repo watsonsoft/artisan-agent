@@ -129,6 +129,8 @@ Needed the Decision chat: yes
 
 ## Ending a turn
 
+**Doorbell.** After filing a ticket, or sending work with `chats.sh send`, when a second chat exists, look up the Run chat by its name and message the ticket or plan number only when exactly one live session has that name; otherwise say in one line that you couldn't ring, and the tracker stays the record (`${CLAUDE_PLUGIN_ROOT}/references/two-chats.md`, "The doorbell"). With one chat, list the ticket in your reply.
+
 Whenever a turn ends with something only the Artisan can decide, end it with the `Waiting on you:` line (`${CLAUDE_PLUGIN_ROOT}/references/two-chats.md`, "Waiting on you"). That covers a queue of recommendations to approve, a worker question to rule on, incoming tickets the sweep listed under "Incoming for triage" that are still untriaged, and a gate or a plan needing its envelope approved that the sweep or a doorbell surfaced. For example: `Waiting on you: rule on #31 (worker question from #12)`. A turn that only hands work to the Run chat doesn't add it.
 
 ## Recording a miss

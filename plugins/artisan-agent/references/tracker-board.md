@@ -9,7 +9,7 @@ How issues the plugin opens follow a project's board convention (#146): which on
 ```yaml
 tracker:
   board:
-    owner: arathianevasion      # the project's owner (github.com/users/<owner>/projects/<number>)
+    owner: your-login           # the project's owner (github.com/users/<owner>/projects/<number>)
     number: 1                   # the project number
     fields_at_filing: [Area]    # the fields whoever files an issue sets
 ```
@@ -21,7 +21,7 @@ Project setup learns it from the project's tracker doc, `docs/agents/issue-track
 ## The four rules
 
 1. **Setup learns the convention; scripts read config.** `project-setup.sh scan` prints a `board` line when the tracker doc links a GitHub Project (`github.com/users|orgs/<owner>/projects/<number>`), with the fields a table row says "whoever files the issue" sets. `apply` records it as `tracker.board` when the config has none, or the answers' `tracker_board` when given; a board already in the config is kept. A doc without a board writes nothing.
-2. **One helper creates every plugin issue.** `tracker.sh new-issue --kind <kind> --from <ticket> -- <gh issue create args>` creates the issue, then, when `tracker.board` is set and the kind goes on the board, adds it to the project (`gh project item-add`) and sets each `fields_at_filing` field (`gh project item-edit`). A board step that fails (no `project` scope on the token, the network) never fails the issue: it warns on stderr, queues the add in `.artisan-agent/runs/.board/pending.jsonl`, records a `board-add-failed` event when a run is open (`--run-dir`, or `ARTISAN_RUN_DIR`), and the next sweep (`sweep.sh`, or `chats.sh sweep`) adds it with `tracker.sh board-retry`. `tests/tracker.test.sh` fails on any script that creates an issue with `gh` directly. The body goes to `gh` as a file (`--body-file F`, or `-` for stdin; no plugin script passes it as an argument, though `--body TEXT` still works): a body over GitHub's 65,536-character limit is posted whole, the issue body holding what fits and saying it continues in the comments, each further part a comment under the limit, in order (#209).
+2. **One helper creates every plugin issue.** `tracker.sh new-issue --kind <kind> --from <ticket> -- <gh issue create args>` creates the issue, then, when `tracker.board` is set and the kind goes on the board, adds it to the project (`gh project item-add`) and sets each `fields_at_filing` field (`gh project item-edit`). A board step that fails (no `project` scope on the token, the network) never fails the issue: it warns on stderr, queues the add in `.artisan-agent/runs/.board/pending.jsonl`, records a `board-add-failed` event when a run is open (`--run-dir`, or `ARTISAN_RUN_DIR`), and the next sweep (`sweep.sh`, or `chats.sh sweep`) adds it with `tracker.sh board-retry`. `tests/tracker.test.sh` fails on any script in `scripts/` or a skill's `scripts/` that creates an issue with `gh` directly. The body goes to `gh` as a file (`--body-file F`, or `-` for stdin; no plugin script passes it as an argument, though `--body TEXT` still works): a body over GitHub's 65,536-character limit is posted whole, the issue body holding what fits and saying it continues in the comments, each further part a comment under the limit, in order (#209).
 3. **Fields are inherited, not mapped.** The plugin's areas (`areas` in the config, path-based gate rules) and a project's Area field are separate vocabularies, so there is no mapping between them. A new issue takes each `fields_at_filing` value from the ticket it came from: a Human check from its agent ticket, a rework ticket from the ticket it reworks, a split ticket from the ticket it was split off, a finding from the ticket whose worker found it, a plan issue from its first ticket. A worker filing a finding may name the value itself, by the project's own rule for that field (its tracker doc): `"fields": {"Area": "..."}` in the finding's line (`references/findings.md`). When the source ticket has no value, the field is left empty for triage. The plugin never sets Priority, Status or any field not in `fields_at_filing`.
 4. **Only work that outlives the run goes on the board.**
 
@@ -33,6 +33,7 @@ Project setup learns it from the project's tracker doc, `docs/agents/issue-track
 | `rework` | `gate.sh change`, a failed Human check (`gate.sh check`), `gate-action.sh redirect` | yes |
 | `split` | `gate-action.sh split` to a new ticket: criteria split off at an exception gate | yes |
 | `recommendation` | `ci.sh file` (the CI skill): a missing check on a repo with its own CI that the Artisan named | yes |
+| `design` | `design.sh start` (the design stage): a design in progress, open for days | yes |
 | `gate` | review, risk, exception, overrun and end gates (`gate.sh`, `gate-action.sh`, `budget.sh`, `end-gate.sh`) | no |
 | `question` | a worker's question (`questions.sh file`) | no |
 

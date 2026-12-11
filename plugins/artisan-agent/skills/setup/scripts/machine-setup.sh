@@ -52,7 +52,8 @@
 #                                   Scan does not offer the aliases for removal. ARTISAN_REPLACED_SKILLS_LIST
 #                                   overrides the list (tests).
 #
-# Everything lives under CLAUDE_CONFIG_DIR (default $HOME/.claude). Nothing is deleted:
+# Everything lives under CLAUDE_CONFIG_DIR (default $HOME/.claude), except the individual home, which
+# ARTISAN_HOME moves (default $CFG/artisan-agent). Nothing is deleted:
 # skill copies move to $CFG/skills/.trash. ARTISAN_CLAUDE_BIN overrides the claude binary.
 # Portable to bash 3.2.
 set -euo pipefail
@@ -60,9 +61,9 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 PLUGINS=${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$CFG/plugins}
-HOME_DIR=$CFG/artisan-agent
-# host.json is the file merge-gate.sh reads, which ARTISAN_HOME moves (#542, #585).
-HOST_FILE=${ARTISAN_HOME:-$HOME_DIR}/host.json
+HOME_DIR=${ARTISAN_HOME:-$CFG/artisan-agent}
+# ARTISAN_HOME moves the individual home, host.json included (#542, #585, #803).
+HOST_FILE=$HOME_DIR/host.json
 TRASH=$CFG/skills/.trash
 CLAUDE_BIN=${ARTISAN_CLAUDE_BIN:-claude}
 PERSONAL_PLUGIN_SKILLS="implement-plan debate-me"
@@ -113,6 +114,53 @@ design_team() {
   printf '# Team design standards\n\nTeam level: these apply to every product the team builds. A product'"'"'s own design standards win a contradiction; these win over an individual'"'"'s. Personas live at product level only.\n\n## Where the design system lives\n\nPointers only, never copies: a path or a link per line.\n\n## UX conventions\n\nHow the team'"'"'s products behave: patterns to follow and ones to avoid.\n\n## Accessibility floor\n\n## Always ask\n\nDesign choices that must always come back to the Artisan.\n'
 }
 
+# standards_starter dir: the starter Agent standards repo, laid out where the pipeline reads it:
+# CODING_STANDARDS.md with the starter catalogue (the sections ci.sh plan reads) and the runner
+# rules, ci/github-actions/ with the starter workflow (ci.sh build), and the team config defaults
+# in .artisan-agent/config.yml (config.sh). The config keys are commented out at the plugin's
+# defaults, so landing the draft unchanged pins nothing: a key the team sets is one it uncomments.
+standards_starter() {
+  local dir=$1 tpl="$HERE/../../../templates"
+  mkdir -p "$dir/ci/github-actions" "$dir/.artisan-agent"
+  {
+    printf '# Team coding standards\n\nTeam level: these apply to every product the team builds. A product'"'"'s own standards win a contradiction; these win over an individual'"'"'s. Drafted from the plugin'"'"'s starter catalogue: change a pick to the team'"'"'s own, or add a stack.\n\n'
+    # the line formats, then the catalogue
+    sed -n '/^A category line/p' "$tpl/ci/starter-standards.md"
+    echo
+    sed -n '/^## Check categories$/,$p' "$tpl/ci/starter-standards.md"
+    printf '\n## Runner rules\n\n- Deploy jobs never run on a shared self-hosted pool.\n- Fork pull requests never run on self-hosted runners.\n'
+  } >"$dir/CODING_STANDARDS.md"
+  cp "$tpl/ci/github-actions/ci.yml" "$dir/ci/github-actions/ci.yml"
+  cat >"$dir/.artisan-agent/config.yml" <<'YAML'
+# .artisan-agent/config.yml in the Agent standards repo: the team config defaults.
+#
+# A key a project leaves empty takes its value from here, before the plugin's own
+# default. Each key below is commented out at the plugin's default, so nothing is
+# pinned until the team uncomments a key and sets its own value. Every key and
+# what it means: templates/config.yml in the artisan-agent plugin.
+
+# Workers in flight at once.
+# max_agents: 5
+
+# Failed attempts allowed before a ticket is blocked.
+# attempts_per_ticket: 2
+
+# Minutes a merge gate's CI run may take before a ticket is proposed to bring it back under.
+# merge_gate_minutes_limit: 6
+
+# Days before a deferred gate comes back for review.
+# deferral_review_days: 30
+
+# Occurrences of a lesson before it is proposed as a guardrail.
+# evidence_threshold: 3
+
+# The CI provider and how long a gate run may take.
+# ci_gate:
+#   provider: github-actions
+#   timeout_minutes: 30
+YAML
+}
+
 cmd_init() {
   local f= path= paths="" ident="" did=0 tools_rc=0 draft=
   cmd_check || tools_rc=1   # report now, still set up; the exit status stays non-zero at the end
@@ -152,6 +200,13 @@ cmd_init() {
     mkdir -p "$(dirname "$draft")"
     design_team >"$draft"
     echo "changed: drafted a team design file at $draft; land it by PR as DESIGN_STANDARDS.md at the root of the Agent standards repo (agent_standards_repo in the project config); projects read it at the point of use, below the product's own"
+  fi
+  # The starter Agent standards repo (#560), on the same terms: drafted here, never written to
+  # another repo. An existing folder is the Artisan's, even with files missing from it.
+  draft=$CFG/artisan-agent-drafts/agent-standards
+  if [ ! -e "$draft" ]; then
+    standards_starter "$draft"
+    echo "changed: drafted a starter Agent standards repo at $draft (check categories, tool picks, the GitHub Actions starter, runner rules, team config defaults); land it by PR in the team's Agent standards repo and name that repo in agent_standards_repo in each project's config"
   fi
   json autoupdate "$CFG"
   [ "$tools_rc" = 0 ] || echo "setup finished, but jq or perl is missing (see above); install it before running workers" >&2
@@ -261,7 +316,8 @@ cmd_capabilities() {
 # repo on the machine. An existing line for the file, in any spelling of its path, means no offer.
 voice_import_line() { printf '@%s/VOICE_STANDARDS.md' "$HOME_DIR"; }
 voice_imported() {
-  grep -qsE '^@.*artisan-agent/VOICE_STANDARDS\.md[[:space:]]*$' "$CFG/CLAUDE.md"
+  grep -qsE '^@.*artisan-agent/VOICE_STANDARDS\.md[[:space:]]*$' "$CFG/CLAUDE.md" ||
+    grep -qsxF "$(voice_import_line)" "$CFG/CLAUDE.md"
 }
 voice_declined() {
   [ -f "$HOST_FILE" ] && [ "$(jq -r '.voice_import_declined // false' "$HOST_FILE")" = true ]

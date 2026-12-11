@@ -40,6 +40,7 @@ The verifier's result file, `results/verify-<t>.<v>.result.json` (`<v>` counts t
 | `acceptance` | yes | one entry per criterion, in the ticket's order: `criterion` (verbatim), `met` (`true`, `false`, `"human"`: needs a human check, or `"gate"`: checked by the merge gate, both below), `evidence` (`tests`, `checks`, `diff`, and `why` when unmet), as in `evidence-record.md`; an unmet one may carry `guardrail`: the id of the guardrail it broke (`guardrails.sh resolve`), which `judge` logs as `guardrail-fired` for guardrail health; an unmet one the worker's record lists in `unmeetable` carries `unmeetable: true` when the verifier agrees no worker could meet it here, `false` when it doesn't (#186; `references/gate-actions.md`, "A criterion no worker can meet"), which the contract keeps as `unmeetable: {why, verifier_agrees}` |
 | `verdict` | no | `pass` or `fail`; advisory, since the contract recomputes it |
 | `unsure` | no | what the verifier was unsure of, one sentence each |
+| `screenshot_differences` | no | on a journey-step ticket (#333): `[{step, difference}]`, what the verifier saw differ between a built screenshot and its design screenshot. Never a verdict: each becomes an `unsure` item of the contract, and on a pass an item of the ticket's Human check (`to-plan.sh split-human-check --add`), whose person judges the match by eye. The judge's line then adds `, <d> screenshot difference(s) to Human check #<n>` |
 | `open_decisions` | no | open decisions the verifier found while checking the criteria (#230; `references/open-decisions.md`): `[{case, harm, recommendation}]`, `case` one of `incomplete`, `misaligned`, `invented`, `adr`. They never change the verdict or the attempt's outcome: the sweep files each for the Decision chat, split, raised by the verifier, once, and never blocks the ticket on one. One without a case, harm or recommendation is not filed; the contract's `verifier.unsure` says so |
 | `notes` | no | one paragraph |
 
@@ -65,6 +66,10 @@ A criterion about CI, the merge gate or the PR ("CI's `check` job is green on th
 - The slice gate's packet shows each one as "checked by the merge gate (run <id>)" with the gate's result (green, with the CI run when there is one; red; or not run yet), from `tickets.<t>.suite`; the ticket's comment says "checked by the merge gate" with it.
 - Ticket-writing guidance doesn't write them: a criterion a run can check says what the work leaves behind, such as "review notes committed at docs/review/<n>/" instead of "the PR shows the review notes", and there is no line about CI on the PR (`references/human-checks.md`, "Writing an agent ticket").
 
+## Page-script check
+
+When the ticket's diff changes an HTML page (#268), `verify.sh start` runs `page-check.sh` in the verifier's checkout before the verifier starts: each changed page's scripts are loaded in node against a stub document and window, or the project's `page_check_command` runs instead. The result is the verification's `page_check`. A red one makes `judge` mark every criterion unmet, with the page and the error as its evidence; a clean one lists the pages checked in the verifier's prompt. A diff with no HTML runs nothing.
+
 ## Process checks
 
 `judge` also checks two claims the worker's evidence record makes about how it worked (#453). Both are mechanical, and a failure of either fails the attempt as an unmet criterion does: a fresh worker gets the reason in its retry notes (`the record fails the process checks, first: …`), and the judge's line, the evidence comment (`Process`) and `process_failures` carry it.
@@ -87,7 +92,8 @@ Whether tests were written red-first is not checked, and no other skill is. A ha
 | `process_failures` | what the process checks found, one sentence each (`[]` when none; "Process checks" above); any makes the verdict `fail` |
 | `criteria_met`, `criteria_human`, `criteria_gate`, `criteria_total` | the counts: met, needing a human check, checked by the merge gate, all |
 | `criteria_after_merge` | of `criteria_human`, the ones measured on the run's PR or CI run after merge (#244) |
-| `human_check` | the Human check the `human` criteria moved to, when there are any (a ticket with a `ticket_path` has none: its `unsure` says to move them by hand) |
+| `screenshot_differences` | the verifier's, as above; `[]` when none |
+| `human_check` | the Human check the `human` criteria or screenshot differences moved to, when there are any (a ticket with a `ticket_path` has none: its `unsure` says to move them by hand) |
 | `note` | only when no criterion is met and the verdict passes: says the work passed on the Human check, the merge gate, or both, alone |
 | `acceptance` | per criterion: `criterion` (the ticket's text), `met` (the verifier's; `false` for one needing a human check), `human` (`true` only on one needing a human check), `gate` (`true` only on one checked by the merge gate), `after_merge` (`true` only on one needing a human check because it is measured after merge), `evidence` (the verifier's), `claimed` (the worker's `met`, or `null` if its record left the criterion out) |
 | `tests` | the worker's run of the test files covering its change: `{suite_passed, files, full_suite, command, summary}`; plus `full_suite`, `worker-suite.sh run`'s record of the full suite against the worker's commit (where, commit, pass and fail counts), or of why it fell back to the guard and covering tests here |

@@ -100,6 +100,15 @@ jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit:
   review: {ran: true, remarks: []}, findings: []}
   + (if $m == null then {} else {integration_merge: $m} end)' --argjson m "$merged" >"$ARTISAN_RESULT_FILE"
 "$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
+# WORKER_BUILT_SCREENSHOT names a journey step the worker captures from its
+# build with built-screenshot.sh (capture command in WORKER_CAPTURE_CONFIG)
+# into its record's built_screenshots, as /artisan-agent:implement does (#333).
+if [ -n "${WORKER_BUILT_SCREENSHOT:-}" ]; then
+  shot=$("$PLUGIN_ROOT/scripts/built-screenshot.sh" capture --run-dir "$ARTISAN_RUN_DIR" --ticket 1 --attempt 1 \
+    --step "$WORKER_BUILT_SCREENSHOT" --file "$WORKER_CAPTURE_CONFIG")
+  jq --argjson e "$shot" '.built_screenshots = [$e]' "$ARTISAN_RESULT_FILE" >"$ARTISAN_RESULT_FILE.tmp"
+  mv "$ARTISAN_RESULT_FILE.tmp" "$ARTISAN_RESULT_FILE"
+fi
 # WORKER_CI=1 runs the CI-only checks on CI on its branch (worker-ci.sh, #194)
 # and puts the run in its ci_runs, as /artisan-agent:implement does.
 if [ -n "${WORKER_CI:-}" ]; then
@@ -120,7 +129,8 @@ EOF
 # gave it, after VERIFIER_SLEEP seconds, each met unless VERIFIER_UNMET names
 # it (naming VERIFIER_GUARDRAIL on it, if set), or "human" (needs a human
 # check) if VERIFIER_HUMAN names it ("|" between names), or "gate" (checked by
-# the merge gate) if VERIFIER_GATE names it. VERIFIER_MODE=garbage writes something that is not a verdict.
+# the merge gate) if VERIFIER_GATE names it. VERIFIER_DIFFERENCES (a JSON
+# array) is its screenshot_differences (#333). VERIFIER_MODE=garbage writes something that is not a verdict.
 write_verifier_script() {
   export FAKE_CLAUDE_SCRIPT_VERIFIER="$TEST_TMPDIR/verifier.sh"
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF'
@@ -138,7 +148,9 @@ jq --arg unmet "${VERIFIER_UNMET:-}" --arg g "${VERIFIER_GUARDRAIL:-}" --arg hum
     + (if . == $unmet and $g != "" then {guardrail: $g} else {} end)
     + (if . as $c | $human | split("|") | index($c) then {met: "human", evidence: {why: "only play shows it"}} else {} end)
     + (if . as $c | $gate | split("|") | index($c) then {met: "gate", evidence: {why: "only the merge gate shows it"}} else {} end)],
-  unsure: [], notes: "checked by behaviour"}' "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
+  unsure: [], notes: "checked by behaviour"}
+  + (if $diffs == null then {} else {screenshot_differences: $diffs} end)' --argjson diffs "${VERIFIER_DIFFERENCES:-null}" \
+  "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
 EOF
 }
 
@@ -287,27 +299,27 @@ test_the_worker_brief_with_no_suite_host_names_none() {
   setup_wave
   start_and_launch
   wait_for "$ORCH_EXIT" 60
-  if grep -qiE 'suite host is|home-wsl' "$RUN_DIR/prompts/1.1.md"; then fail "the brief names a suite host with none set"; fi
+  if grep -qiE 'suite host is|suite-box' "$RUN_DIR/prompts/1.1.md"; then fail "the brief names a suite host with none set"; fi
 }
 
 test_the_worker_brief_names_the_machine_and_says_no_ssh_on_the_suite_host() {
   setup_wave
-  suite_host_is home-wsl
-  ARTISAN_SUITE_HOST_NAMES=home-wsl start_and_launch
+  suite_host_is suite-box
+  ARTISAN_SUITE_HOST_NAMES=suite-box start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
   me=$(hostname -s 2>/dev/null || hostname)
-  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me, which is the suite host (home-wsl). There is no ssh hop"
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me, which is the suite host (suite-box). There is no ssh hop"
 }
 
 test_the_worker_brief_off_the_suite_host_names_the_machine_and_the_host() {
   setup_wave
-  suite_host_is home-wsl
+  suite_host_is suite-box
   ARTISAN_SUITE_HOST_NAMES=not-it start_and_launch
   wait_for "$ORCH_EXIT" 60
   local me=
   me=$(hostname -s 2>/dev/null || hostname)
-  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is home-wsl, reached over ssh"
+  assert_contains "$(cat "$RUN_DIR/prompts/1.1.md")" "- Machine: you are on $me; the suite host is suite-box, reached over ssh"
 }
 
 # #476: the brief forbids merging and pushing, except worker-ci.sh for a check
@@ -1012,20 +1024,36 @@ test_the_restart_cap_comes_from_the_config() {
   assert_one_exit_decision nonzero-exit
 }
 
-test_a_restart_waits_while_the_run_is_parked_and_asks_nothing() {
+# #823: parked on CI with one returned ticket still without a verifier, the
+# orchestrator exits cleanly (naming the park), counts no restart and leaves
+# the ticket returned for the next orchestrator.
+test_an_orchestrator_parked_on_ci_exits_cleanly_without_a_restart() {
   setup_wave
   export ORCH_STOP=returned ORCH_PARK_CI=1
   RESTARTS=2 exit_wave
-  # Parked on CI: no launch, and no decision either; the restart waits.
   assert_contains "$STATUS_OUT" "next: parked"
   assert_not_contains "$STATUS_OUT" "orchestrator-restart:"
   assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "orchestrator-exit")] | length')"
-  assert_eq 1 "$(state_get '.restart_pending.restart')"
-  # The park lifted, the restart goes ahead.
+  assert_eq null "$(state_get '.restart_pending')"
+  assert_eq "true ci" "$(state_get '.orchestrators | last | "\(.exit.clean) \(.exit.parked)"')"
+  assert_eq returned "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
+  # Cleared, the returned ticket is picked up by the next launch.
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.ci_park = null' >/dev/null
-  STATUS_OUT=$("$SCRIPTS/wave.sh" status "$RUN_DIR")
-  assert_contains "$STATUS_OUT" "next: launch"
-  assert_contains "$STATUS_OUT" "orchestrator-restart: no-verdict in wave 1 (#1): restart 1 of 2"
+  assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "next: launch"
+}
+
+test_park_idle_names_the_returned_tickets_to_verify_once_parked() {
+  setup_wave
+  export ORCH_STOP=returned
+  exit_wave
+  assert_status 1 "$SCRIPTS/wave.sh" park-idle "$RUN_DIR"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.ci_park = {ticket: "1", why: "test park"}' >/dev/null
+  local out=
+  out=$("$SCRIPTS/wave.sh" park-idle "$RUN_DIR")
+  assert_contains "$out" "idle: parked on CI (test park); verify #1"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "in_flight"' >/dev/null
+  assert_status 1 "$SCRIPTS/wave.sh" park-idle "$RUN_DIR"
 }
 
 # The deadline comes once the orchestrator has reported and hangs: ALRM brings
@@ -1555,7 +1583,7 @@ test_launch_with_no_suite_host_skips_the_preflight() {
 
 test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   setup_wave
-  suite_host_is home-wsl
+  suite_host_is suite-box
   with_recorded_suite_and_fake_ssh up
   touch "$PROJECT/BROKEN"
   git_quiet -C "$PROJECT" add -A
@@ -1564,7 +1592,7 @@ test_launch_refuses_when_the_suite_host_fails_its_build_within_seconds() {
   local rc=0
   "$SCRIPTS/wave.sh" launch "$RUN_DIR" >"$TEST_TMPDIR/launch.out" 2>"$TEST_TMPDIR/launch.err" || rc=$?
   assert_eq 24 "$rc" "$(cat "$TEST_TMPDIR/launch.err")"
-  assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "failed within 10 seconds on home-wsl"
+  assert_contains "$(cat "$TEST_TMPDIR/launch.err")" "failed within 10 seconds on suite-box"
   assert_eq 0 "$(jq '.orchestrators // [] | length' "$RUN_DIR/state.json")" "nothing launched"
   assert_eq "preflight-failed" "$(jq -r '.events[-1].event' "$RUN_DIR/state.json")"
 }
@@ -1582,7 +1610,7 @@ test_launch_preflight_prints_the_gh_version() {
 
 test_launch_goes_ahead_when_the_suite_host_does_not_answer() {
   setup_wave
-  suite_host_is home-wsl
+  suite_host_is suite-box
   with_recorded_suite_and_fake_ssh down
   start_and_launch
   assert_eq 1 "$(jq '.orchestrators | length' "$RUN_DIR/state.json")"

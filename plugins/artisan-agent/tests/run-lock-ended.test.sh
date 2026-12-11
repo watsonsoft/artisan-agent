@@ -3,6 +3,8 @@
 
 RL="$PLUGIN_ROOT/scripts/run-lock.sh"
 
+. "$TESTS_DIR/helpers/holder.sh"
+
 gq() { git -c init.defaultBranch=main -c user.name=T -c user.email=t@example.invalid "$@" >/dev/null 2>&1; }
 
 # lock_run id end_gate_json: a run whose lock names a live process ($HOLDER_PID).
@@ -11,8 +13,7 @@ lock_run() {
   mkdir -p "$REPO/.artisan-agent/runs/$1"
   gq -C "$REPO" init
   printf '{"end_gate": %s, "tickets": {}}\n' "$2" >"$REPO/.artisan-agent/runs/$1/state.json"
-  sleep 60 >/dev/null 2>&1 &
-  HOLDER_PID=$!
+  start_holder HOLDER_PID
   ln -s "$HOLDER_PID" "$REPO/.artisan-agent/runs/$1/state.lock"
   trap 'kill $HOLDER_PID 2>/dev/null || true' EXIT
 }

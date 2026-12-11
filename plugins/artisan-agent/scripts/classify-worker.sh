@@ -63,16 +63,6 @@ key=$ticket.$attempt
 worker_dir=$run_dir/workers/$key
 [ -n "$exit_record" ] || exit_record=$run_dir/results/$key.exit.json
 
-# Alive means a process that has not ended: a zombie is a finished runner.
-# (ps, not kill -0, so a test can stand in for the liveness check.)
-runner_alive() {
-  local stat=
-  stat=$(ps -o stat= -p "$1" 2>/dev/null) || return 1
-  [ -n "$stat" ] || return 1
-  case "$stat" in Z*) return 1 ;; esac
-  return 0
-}
-
 command -v jq >/dev/null 2>&1 || { echo "classify-worker.sh: needs jq" >&2; exit 2; }
 
 # The runner writes its exit record in its exit trap and then exits, so a dead
@@ -89,7 +79,10 @@ if [ ! -f "$exit_record" ]; then
     echo "classify-worker.sh: cannot read the runner pid in $worker_dir/runner.pid" >&2
     exit 3
   fi
-  if ! runner_alive "$runner_pid" && [ ! -f "$exit_record" ]; then
+  # The session lives while its runner or any process of its group does
+  # (#805): a runner killed by SIGKILL leaves the session running. (The check
+  # uses ps, not kill -0, so a test can stand in for it.)
+  if ! state_session_alive "$worker_dir" "$runner_pid" && [ ! -f "$exit_record" ]; then
     echo "failed vanished"
     exit 0
   fi

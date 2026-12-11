@@ -205,14 +205,119 @@ test_existing_repo_keeps_its_own_files_and_only_gains_lines() {
   assert_contains "$c" "$(printf -- '- Schema changes\n- New dependencies\n\n## Style')"
 }
 
-test_setup_refuses_until_upstream_setup_has_run() {
+test_apply_refuses_until_upstream_setup_has_run_in_the_worktree() {
   seed
-  git -C "$P" rm -q docs/agents/issue-tracker.md && git -C "$P" commit -q -m drop
-  local out= rc=0
-  out=$("$PS" begin "$P" 2>&1) || rc=$?
-  assert_eq 1 "$rc"
-  assert_contains "$out" "/mattpocock-skills:setup-matt-pocock-skills first"
+  git -C "$P" rm -q docs/agents/issue-tracker.md && git -C "$P" commit -q -m drop && git -C "$P" push -q origin main
   assert_contains "$("$PS" scan "$P")" "upstream	missing"
+  local wt= out= rc=0
+  wt=$("$PS" begin "$P")
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json" 2>&1) || rc=$?
+  assert_eq 1 "$rc"
+  assert_contains "$out" "run project-setup.sh upstream $wt first"
+}
+
+fake_upstream_cache() { # upstream's seed templates where an installed mattpocock-skills keeps them
+  local d=$CLAUDE_CONFIG_DIR/plugins/cache/claude-plugins-official/mattpocock-skills/1.3.1/skills/engineering/setup-matt-pocock-skills
+  mkdir -p "$d"
+  printf '# Issue tracker: GitHub\n\nUpstream github template.\n\n## Conventions\n\n- **Create an issue**: gh issue create\n' >"$d/issue-tracker-github.md"
+  printf '# Issue tracker: GitLab\n\nUpstream gitlab template.\n' >"$d/issue-tracker-gitlab.md"
+  printf '# Issue tracker: Local Markdown\n\nUpstream local template.\n' >"$d/issue-tracker-local.md"
+  printf '# Triage Labels\n\n| Label in mattpocock/skills | Label in our tracker | Meaning |\n| - | - | - |\n| `needs-triage` | `needs-triage` | x |\n| `needs-info` | `needs-info` | x |\n| `ready-for-agent` | `ready-for-agent` | x |\n| `ready-for-human` | `ready-for-human` | x |\n| `wontfix` | `wontfix` | x |\n' >"$d/triage-labels.md"
+  printf '# Domain Docs\n\nUpstream domain template.\n' >"$d/domain.md"
+}
+
+drop_upstream_setup() { # a new repo: upstream's setup never ran
+  git -C "$P" rm -q -r docs/agents CLAUDE.md && git -C "$P" commit -q -m "no upstream setup" && git -C "$P" push -q origin main
+}
+
+test_setup_carries_out_a_missing_upstream_setup_in_its_own_pr() {
+  seed; fake_upstream_cache; drop_upstream_setup
+  local wt= out=
+  wt=$("$PS" begin "$P") || fail "begin refused a repo with no upstream setup"
+  out=$("$PS" upstream "$wt" --tracker github) || fail "upstream failed: $out"
+  assert_contains "$out" "changed: docs/agents/issue-tracker.md from upstream's GitHub template"
+  "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null || fail "apply refused after upstream ran"
+  "$PS" finish "$wt" >/dev/null
+  assert_contains "$(branch_file docs/agents/issue-tracker.md)" "Upstream github template."
+  assert_contains "$(branch_file docs/agents/domain.md)" "Upstream domain template."
+  assert_contains "$(branch_file docs/agents/triage-labels.md)" '`ready-for-agent`'
+  assert_contains "$(branch_file CLAUDE.md)" "## Agent skills"
+  assert_contains "$(branch_file CLAUDE.md)" "See \`docs/agents/issue-tracker.md\`."
+  [ ! -e "$P/docs/agents" ] || fail "the main checkout was changed"
+}
+
+test_upstream_setup_keeps_what_the_repo_has_and_a_second_run_changes_nothing() {
+  seed; fake_upstream_cache
+  local wt= out=
+  wt=$("$PS" begin "$P")
+  out=$("$PS" upstream "$wt" --tracker github)
+  assert_contains "$out" "unchanged: upstream's setup has run here"
+  assert_eq "" "$(git -C "$wt" status --porcelain)"
+}
+
+test_upstream_setup_installs_mattpocock_skills_when_the_machine_lacks_it() {
+  seed; drop_upstream_setup
+  cat >"$ARTISAN_CLAUDE_BIN" <<EOF
+#!/bin/sh
+echo "\$*" >>"$TEST_TMPDIR/claude-calls"
+[ "\$1 \$2" = "plugin install" ] && . "$TEST_TMPDIR/make-cache.sh"
+exit 0
+EOF
+  chmod +x "$ARTISAN_CLAUDE_BIN"
+  { declare -f fake_upstream_cache; echo fake_upstream_cache; } >"$TEST_TMPDIR/make-cache.sh"
+  local wt=
+  wt=$("$PS" begin "$P")
+  "$PS" upstream "$wt" --tracker local >/dev/null || fail "upstream failed"
+  assert_contains "$(cat "$TEST_TMPDIR/claude-calls")" "plugin install mattpocock-skills@claude-plugins-official --scope user"
+  assert_contains "$(cat "$wt/docs/agents/issue-tracker.md")" "Upstream local template."
+}
+
+test_upstream_setup_picks_the_tracker_from_the_remote() {
+  seed; fake_upstream_cache; drop_upstream_setup
+  git -C "$P" remote set-url origin https://gitlab.example.com/o/p.git
+  git -C "$P" remote set-url --push origin "$TEST_TMPDIR/origin.git"
+  local wt="$TEST_TMPDIR/wt"
+  git -C "$P" worktree add -q -b artisan-agent/setup "$wt" main
+  "$PS" upstream "$wt" >/dev/null || fail "upstream failed"
+  assert_contains "$(cat "$wt/docs/agents/issue-tracker.md")" "Upstream gitlab template."
+}
+
+test_setup_takes_the_ci_skills_harness_branch_into_its_pr() {
+  seed
+  local wt=
+  wt=$("$PS" begin "$P")
+  git -C "$wt" checkout -q -b artisan/ci-harness
+  printf '# Coding standards\n\n## Checks\n\n- `npm test`: proven 2026-12-11 by flipping an assertion\n' >"$wt/CODING_STANDARDS.md"
+  git -C "$wt" add -A && git -C "$wt" commit -q -m "Record the proven CI checks and their waivers"
+  local out=
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "changed: took the CI skill's branch artisan/ci-harness into artisan-agent/setup"
+  "$PS" finish "$wt" >/dev/null
+  assert_contains "$(branch_file CODING_STANDARDS.md)" '`npm test`: proven 2026-12-11'
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null && fail "the harness branch was left behind"
+  return 0
+}
+
+test_a_harness_branch_setup_is_not_on_is_named_not_taken() {
+  seed
+  local wt= out=
+  wt=$("$PS" begin "$P")
+  git -C "$wt" checkout -q -b artisan/ci-harness
+  printf '# Coding standards\n\n## Checks\n\n- `npm test`: proven 2026-12-11 by flipping an assertion\n' >"$wt/CODING_STANDARDS.md"
+  git -C "$wt" add -A && git -C "$wt" commit -q -m "Record the proven CI checks and their waivers"
+  git -C "$wt" checkout -q artisan-agent/setup
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "kept: branch artisan/ci-harness is not in this PR"
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null || fail "the harness branch was deleted"
+}
+
+test_a_harness_branch_the_ci_skill_cut_from_main_is_left_for_its_own_pr() {
+  seed
+  git -C "$P" branch artisan/ci-harness main
+  local wt=
+  wt=$("$PS" begin "$P")
+  "$PS" apply "$wt" "$TEST_TMPDIR/answers.json" >/dev/null || fail "apply refused"
+  git -C "$P" rev-parse -q --verify refs/heads/artisan/ci-harness >/dev/null || fail "the standalone harness branch was taken"
 }
 
 test_renamed_upstream_label_is_the_one_created() {
@@ -440,6 +545,19 @@ test_scan_finds_candidate_checks() {
 test_setup_skill_asks_exactly_five_questions() {
   local f="$PLUGIN_ROOT/skills/setup/PROJECT.md"
   assert_eq 5 "$(sed -n '/^## The five questions/,/^## /p' "$f" | grep -c '^[0-9]\. \*\*')"
+}
+
+test_setup_skill_hands_off_to_the_ci_skill_and_never_stops_for_upstream() {
+  local f="$PLUGIN_ROOT/skills/setup/PROJECT.md" q4= summary=
+  case "$(cat "$f")" in *"type \`/mattpocock-skills:setup-matt-pocock-skills\` first, and stop"*) fail "setup still stops for upstream" ;; esac
+  assert_contains "$(cat "$f")" 'bash "$ps" upstream "$wt"'
+  q4=$(sed -n '/^## The five questions/,/^## /p' "$f" | grep '^4\. ')
+  assert_contains "$q4" "Hand off to \`/artisan-agent:ci\` inline"
+  assert_contains "$(sed -n '/^## The five questions/,/^## /p' "$f" | grep '^3\. ')" "Agent standards repo"
+  summary=$(grep 'Show one defaults summary' "$f")
+  assert_contains "$summary" "unproven"
+  assert_contains "$summary" "waiver"
+  assert_contains "$summary" "drift line"
 }
 
 seed_workflow() { # name trigger-line
@@ -885,4 +1003,110 @@ test_scan_names_a_subjects_file_it_cannot_read() {
   seed_adrs_in_project
   echo '[1]' >"$P/docs/adr/subjects.json"
   assert_contains "$("$PS" scan "$P")" "$(printf 'adr-subjects\tunreadable')"
+}
+
+# A project written before #538 renamed three keys (#561).
+seed_old_keys() {
+  mkdir -p "$P/.artisan-agent"
+  printf 'agent_standards_repo:\nteam_guardrails_repo: acme/standards\nci_gate:\n  workflow: ci.yml\n  fallback_host: build-box\nmax_agents: 3\n' >"$P/.artisan-agent/config.yml"
+  printf '# Coding standards\n\n## Checks\n\n- `make test`: proven to fail on 2026-01-01, breaking: a test (runs_locally: always)\n- `make mac`: proven to fail on 2026-01-01, breaking: a build (runs_locally: mac)\n- `make e2e`: proven to fail on 2026-01-01, breaking: a flow (runs_locally: never)\n' >"$P/CODING_STANDARDS.md"
+  git -C "$P" add -A && git -C "$P" commit -q -m "old keys" && git -C "$P" push -q origin main
+}
+
+test_old_keys_keep_working_until_a_rerun_rewrites_them() {
+  seed
+  seed_old_keys
+  assert_eq '"build-box"' "$(cd "$P" && "$PLUGIN_ROOT/scripts/config.sh" get ci_gate.fallback_host)"
+  assert_eq '"acme/standards"' "$(cd "$P" && "$PLUGIN_ROOT/scripts/config.sh" get agent_standards_repo)"
+  assert_contains "$(cd "$P" && "$PLUGIN_ROOT/scripts/checks.sh" list)" "make mac"
+}
+
+test_a_rerun_rewrites_every_old_key_in_the_pr() {
+  seed
+  seed_old_keys
+  local out=; out=$(run_setup)
+  assert_contains "$out" "changed: team_guardrails_repo is now agent_standards_repo"
+  assert_contains "$out" "changed: ci_gate.fallback_host moved to suite_host"
+  assert_contains "$out" "changed: runs_locally is now needs in 3 checks"
+  local c=; c=$(branch_file .artisan-agent/config.yml)
+  assert_not_contains "$c" "team_guardrails_repo"
+  assert_not_contains "$c" "fallback_host"
+  assert_contains "$c" "agent_standards_repo: acme/standards"
+  assert_contains "$c" "workflow: ci.yml"
+  assert_contains "$c" "max_agents: 3"
+  local s=; s=$(branch_file CODING_STANDARDS.md)
+  assert_not_contains "$s" "runs_locally"
+  assert_contains "$s" 'breaking: a build (needs: macos)'
+  assert_contains "$s" 'breaking: a flow (needs: ci)'
+  assert_not_contains "$s" 'a test (needs'
+  assert_eq build-box "$(jq -r .suite_host "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
+  merge_setup_pr
+  out=$(run_setup)
+  assert_not_contains "$out" "changed: team_guardrails_repo"
+  assert_contains "$out" "unchanged: no old config keys"
+}
+
+test_a_rerun_keeps_a_suite_host_the_machine_already_names() {
+  seed
+  seed_old_keys
+  "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host other-box >/dev/null
+  local out=; out=$(run_setup)
+  assert_contains "$out" "kept: this machine's suite_host is other-box"
+  assert_not_contains "$(branch_file .artisan-agent/config.yml)" "fallback_host"
+  assert_eq other-box "$(jq -r .suite_host "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
+}
+
+test_a_config_holding_only_the_old_standards_key_is_renamed_not_emptied() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  printf 'team_guardrails_repo: acme/standards\n' >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m old && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_eq "agent_standards_repo: acme/standards" "$(branch_file .artisan-agent/config.yml)"
+}
+
+# #568: a full copy of the defaults counts as set by the project and masks the Agent standards repo.
+test_a_fresh_setup_naming_a_standards_repo_leaves_unchosen_keys_unset() {
+  seed
+  answers '{"team_repo":"acme/standards","checks":[]}'
+  run_setup >/dev/null
+  local c=; c=$(branch_file .artisan-agent/config.yml)
+  assert_contains "$c" "agent_standards_repo: acme/standards"
+  branch_file .artisan-agent/config.yml >"$TEST_TMPDIR/config.yml"
+  assert_eq '{"agent_standards_repo":"acme/standards"}' "$(python3 -I "$PLUGIN_ROOT/scripts/lib/yaml-subset.py" "$TEST_TMPDIR/config.yml" | jq -c 'with_entries(select(.value != null))')" "only the standards repo is set"
+  assert_eq 5 "$("$PLUGIN_ROOT/scripts/config.sh" get max_agents --file "$TEST_TMPDIR/config.yml" --project-only)" "defaults still read"
+}
+
+test_a_rerun_trims_keys_equal_to_the_plugin_default_when_a_standards_repo_is_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  { cat "$PLUGIN_ROOT/templates/config.yml"; } | sed 's|^agent_standards_repo:$|agent_standards_repo: acme/standards|; s|^max_agents: 5|max_agents: 3|' >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m full && git -C "$P" push -q origin main
+  local out=; out=$(run_setup)
+  assert_contains "$out" "changed: removed keys equal to the plugin default from .artisan-agent/config.yml"
+  local c=; c=$(branch_file .artisan-agent/config.yml)
+  assert_contains "$c" "max_agents: 3"
+  assert_contains "$c" "agent_standards_repo: acme/standards"
+  assert_not_contains "$c" "attempts_per_ticket:"
+  assert_not_contains "$c" "chat_context:"
+  merge_setup_pr
+  assert_contains "$(run_setup)" "unchanged: no old config keys"
+}
+
+test_a_rerun_keeps_default_valued_keys_when_no_standards_repo_is_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  cp "$PLUGIN_ROOT/templates/config.yml" "$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m full && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket:"
+}
+
+test_a_rerun_does_not_take_an_empty_quoted_standards_repo_as_named() {
+  seed
+  mkdir -p "$P/.artisan-agent"
+  { printf 'agent_standards_repo: ""\n'; printf 'attempts_per_ticket: 2\n'; } >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m q && git -C "$P" push -q origin main
+  run_setup >/dev/null
+  assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket: 2"
 }

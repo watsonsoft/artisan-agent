@@ -16,6 +16,9 @@ name: Script tests
 # that each entry's issue is still open. Flaky and quarantined tests go to the run's
 # step summary.
 #
+# This repo's own tests (tests/ at the repo root: the tests of this workflow) run once,
+# in the Linux job's first shard. They test this repo's CI, so they don't ship in the plugin.
+#
 # A dispatch's macos input (default false, #704) leaves the macOS job out unless it is
 # set to true, so a dispatched run is Linux only: its overall conclusion is the Linux
 # job's and the quarantine check's. A GitHub Free account runs at most 5 macOS jobs at
@@ -149,6 +152,12 @@ jobs:
           # The tester user can't write the runner's step summary file, so run.sh
           # writes one it can and the next step appends it.
           sudo -u tester -H env GITHUB_STEP_SUMMARY=/tmp/run-sh-summary.md bash -c 'git config --global user.name CI && git config --global user.email ci@example.invalid && git config --global init.defaultBranch main && git config --global --add safe.directory "*" && plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --shard ${{ matrix.shard }}/3'
+      - name: Run this repo's own tests (workflow tests, first shard only)
+        # tests/ at the repo root tests this repo's CI, not the plugin, so it isn't
+        # shipped in the plugin or in its shards (#563). Static greps: one shard is enough.
+        # They run even when that shard's plugin tests failed, so a red one can't hide them.
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        run: sudo -u tester -H bash plugins/artisan-agent/tests/run.sh tests
       - name: List flaky and quarantined tests in the step summary
         if: always()
         run: |

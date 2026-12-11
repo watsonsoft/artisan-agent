@@ -445,6 +445,118 @@ op_gate_jobs() {
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-gate-jobs.py" "$f"
 }
 
+# --- Changes outside the repo (#558). Reads print provider-neutral JSON; each
+# write changes one thing and is called only on the Artisan's approval. ---
+
+GA_RULESET_NAME="artisan-agent default branch"
+
+# repo-settings SLUG: {owner, visibility, merge_commits, delete_branch_on_merge,
+# auto_merge}.
+op_repo_settings() {
+  gh api "repos/$1" | jq -c '{owner: .owner.login, visibility,
+    merge_commits: .allow_merge_commit, delete_branch_on_merge, auto_merge: .allow_auto_merge}'
+}
+
+# apply-repo-settings SLUG JSON: set the neutral settings JSON names.
+op_apply_repo_settings() {
+  jq -c '(if has("merge_commits") then {allow_merge_commit: .merge_commits} else {} end)
+    + (if has("delete_branch_on_merge") then {delete_branch_on_merge} else {} end)
+    + (if has("auto_merge") then {allow_auto_merge: .auto_merge} else {} end)' <<<"$2" |
+    gh api --method PATCH "repos/$1" --input - >/dev/null
+}
+
+ga_ruleset_id() {
+  gh api "repos/$1/rulesets" | jq -r --arg n "$GA_RULESET_NAME" 'map(select(.name == $n))[0].id // empty'
+}
+
+# branch-ruleset SLUG: the default-branch ruleset setup keeps, as {pull_request,
+# required_approvals, required_checks (sorted), block_force_push,
+# block_deletion}; null when there is none.
+op_branch_ruleset() {
+  local id=""
+  id=$(ga_ruleset_id "$1") || return 1
+  [ -n "$id" ] || { echo null; return 0; }
+  gh api "repos/$1/rulesets/$id" | jq -c '.rules as $r | {
+    pull_request: any($r[]; .type == "pull_request"),
+    required_approvals: (first($r[] | select(.type == "pull_request") | .parameters.required_approving_review_count) // 0),
+    required_checks: ([$r[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort),
+    block_force_push: any($r[]; .type == "non_fast_forward"),
+    block_deletion: any($r[]; .type == "deletion")}'
+}
+
+# apply-ruleset SLUG JSON: make the default-branch ruleset what JSON (as
+# branch-ruleset prints it) says, creating it or updating it in place.
+op_apply_ruleset() {
+  local id="" body=""
+  id=$(ga_ruleset_id "$1") || return 1
+  body=$(jq -c --arg n "$GA_RULESET_NAME" '{name: $n, target: "branch", enforcement: "active",
+    conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
+    rules: ((if .block_deletion then [{type: "deletion"}] else [] end)
+      + (if .block_force_push then [{type: "non_fast_forward"}] else [] end)
+      + (if .pull_request then [{type: "pull_request", parameters: {
+          required_approving_review_count: .required_approvals, dismiss_stale_reviews_on_push: false,
+          require_code_owner_review: false, require_last_push_approval: false,
+          required_review_thread_resolution: false}}] else [] end)
+      + (if (.required_checks | length) > 0 then [{type: "required_status_checks", parameters: {
+          strict_required_status_checks_policy: false,
+          required_status_checks: [.required_checks[] | {context: .}]}}] else [] end))}' <<<"$2") || return 1
+  if [ -n "$id" ]; then
+    gh api --method PUT "repos/$1/rulesets/$id" --input - <<<"$body" >/dev/null
+  else
+    gh api --method POST "repos/$1/rulesets" --input - <<<"$body" >/dev/null
+  fi
+}
+
+# create-repo DIR SLUG VISIBILITY: create SLUG from the checkout DIR, as its
+# origin, and push it.
+op_create_repo() {
+  local push=()
+  git -C "$1" rev-parse -q --verify HEAD >/dev/null && push=(--push)
+  gh repo create "$2" "--$3" --source "$1" --remote origin ${push[@]+"${push[@]}"} >/dev/null
+}
+
+# transfer-command SLUG OWNER: the command that moves SLUG to OWNER. Printed
+# for the Artisan; nothing here runs it.
+op_transfer_command() {
+  printf 'gh api --method POST repos/%s/transfer -f new_owner=%s\n' "$1" "$2"
+}
+
+# secrets DIR SLUG: the secrets the workflows read, [{name, command}], the
+# command setting each from a prompt. No value is read.
+op_secrets() {
+  local f=""
+  for f in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
+    [ -f "$f" ] && grep -oE 'secrets\.[A-Za-z_][A-Za-z0-9_]*' "$f"
+  done | sed 's/^secrets\.//' | grep -vx GITHUB_TOKEN | sort -u |
+    jq -Rnc --arg r "$2" '[inputs | {name: ., command: "gh secret set \(.) --repo \($r)"}]'
+}
+
+# runner-flags DIR [SLUG]: each workflow job breaking a runner rule, [{file,
+# job, rule, why}] (ga-runner-flags.py). With SLUG, a deploy job's environment
+# with no protection rules is flagged deploy-environment-unprotected.
+op_runner_flags() {
+  local f="" args=() raw="" env="" n="" c=0
+  for f in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
+    [ -f "$f" ] && args+=("$f=.github/workflows/${f##*/}")
+  done
+  [ ${#args[@]} -gt 0 ] || { echo '[]'; return 0; }
+  raw=$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-runner-flags.py" "${args[@]}") || return 1
+  local out=""
+  out=$(jq -c '[.[] | select(.rule != "deploy-environment")]' <<<"$raw")
+  while IFS= read -r env; do
+    [ -n "$env" ] || continue
+    n=$(jq -r .environment <<<"$env") c=0
+    if [ -n "${2:-}" ] && [ -n "$n" ]; then
+      c=$(gh api "repos/$2/environments/$n" 2>/dev/null | jq '.protection_rules // [] | length' 2>/dev/null) || c=0
+    fi
+    if [ "${c:-0}" = 0 ]; then
+      out=$(jq -c --argjson e "$env" '. + [$e | .rule = "deploy-environment-unprotected"
+        | .why = "the deploy job'"'"'s environment \(.environment) has no protection rule"]' <<<"$out")
+    fi
+  done < <(jq -c '.[] | select(.rule == "deploy-environment")' <<<"$raw")
+  printf '%s\n' "$out"
+}
+
 # checklist [dir]: the CI checklist (#196, references/ci.md). Read-only: reads
 # the repo's workflows, test configs, .artisan-agent/config.yml and
 # CODING_STANDARDS.md `## Checks`, and prints one markdown table, an item per

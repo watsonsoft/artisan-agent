@@ -21,6 +21,9 @@
 #       crashed call opened) and queues an "end-gate" decision. Prints the
 #       issue. Refused (6) when not due or removed. First deletes any
 #       ci/<run-id>-* branch a merge gate on CI left on origin (merge-gate.sh sweep).
+#       Before the packet is written, runs each skill in end_gate.advisory_skills
+#       headless over the integration diff (#320): an advisory section each,
+#       which never blocks.
 #   end-gate.sh boundary <run-dir>
 #       the PR boundary as JSON: {value, level, source: "guardrail"} from the
 #       pr-boundaries guardrail (product, then team, then individual), the
@@ -111,7 +114,8 @@
 #       takes the in-run label off. 6 while the PR is not merged.
 #
 # Environment: ARTISAN_HOME, ARTISAN_TEAM_CACHE (as guardrails.sh);
-# ARTISAN_MAIN_BRANCH, the branch PRs go to (default the main checkout's).
+# ARTISAN_MAIN_BRANCH, the branch PRs go to (default the main checkout's);
+# ARTISAN_CLAUDE_BIN (stand-in) and ARTISAN_ADVISORY_MODEL for the advisory reviews.
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 the state lock is held, 6 refused,
 # 22 a Human check is still open (approve).
@@ -127,6 +131,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/wave-lib.sh"
 # shellcheck source=lib/priority-lib.sh
 . "$SCRIPT_DIR/lib/priority-lib.sh"
+# shellcheck source=lib/headless-lib.sh
+. "$SCRIPT_DIR/lib/headless-lib.sh"
 state_require_jq
 
 usage() { state_usage "$0"; }
@@ -552,6 +558,7 @@ packet() {
   echo
   "$SCRIPT_DIR/findings.sh" table "$RUN_DIR"
   echo
+  advisory_section
   human_checks_section
   quarantined_section
   echo
@@ -588,6 +595,125 @@ remote_line() {
 }
 
 cmd_packet() { [ $# -eq 1 ] || usage; open_run "$1"; packet; }
+
+# ------------------------------------------------------------------ advisory reviews
+
+# Other plugins' reviews of the whole run merged (#320): each skill named in
+# end_gate.advisory_skills runs once, as a headless session in the integration
+# worktree, over git diff <integration base>...<integration branch>, capped by
+# end_gate.advisory_budget_usd and end_gate.advisory_timeout_minutes. Its reply
+# becomes a numbered advisory section of the packet. It never holds the gate and
+# records no check result: a skill that fails, overruns or hits its budget is
+# named in its section, and the gate opens all the same.
+ADVISORY_TOOLS="Skill,Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*)"
+
+advisory_conf() { # key: one end_gate setting from the project config, as JSON
+  "$SCRIPT_DIR/config.sh" get "end_gate.$1" --file "$MAIN/.artisan-agent/config.yml"
+}
+
+# The configured skills, one per line. An unreadable setting is a warning: an
+# advisory review never stops the gate.
+advisory_skills() {
+  local v=
+  v=$(advisory_conf advisory_skills 2>&1) || { printf 'end-gate.sh: advisory reviews skipped: %s\n' "$v" >&2; return 0; }
+  jq -r '(. // [])[] | strings' <<<"$v" 2>/dev/null || true
+}
+
+advisory_dir() { echo "$RUN_DIR/gates/advisory"; }
+advisory_range() { echo "$(get -r '.integration.base // empty')...$(integration_branch)"; }
+
+# limited secs cmd...: runs cmd for at most secs seconds; 124 when stopped.
+limited() {
+  local secs=$1; shift
+  if timeout 1 true >/dev/null 2>&1; then timeout -k 5 "$secs" "$@"; return; fi
+  perl -e '$SIG{ALRM} = sub { kill "TERM", $pid; sleep 5; kill "KILL", $pid; exit 124 };
+           $pid = fork; if (!$pid) { exec @ARGV[1..$#ARGV] or exit 127 }
+           alarm $ARGV[0]; waitpid $pid, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$secs" "$@"
+}
+
+# run_advisory n skill: runs one advisory skill and writes <n>.json:
+# {skill, status: done|not-run, why?, cost_usd, text?}. A record already there
+# for the same skill (open again after a crash) is kept. Its cap is
+# advisory_budget_usd or what is left of the run's budget, whichever is less;
+# with nothing left it is not run. Its cost is added to the run's
+# costs.orchestrator_usd, as state.sh cost adds a headless session's.
+run_advisory() {
+  local n=$1 skill=$2 dir= budget= left= minutes= secs= wt= range= prompt= rc=0 sess= err= rec='{}' status=not-run why= text= cost=0
+  dir=$(advisory_dir); mkdir -p "$dir"
+  [ "$(jq -r '.skill // ""' "$dir/$n.json" 2>/dev/null)" != "$skill" ] || return 0
+  budget=$(advisory_conf advisory_budget_usd 2>/dev/null | jq -r '. // 1') || budget=1
+  minutes=$(advisory_conf advisory_timeout_minutes 2>/dev/null | jq -r '. // 10') || minutes=10
+  left=$(get -r 'if .plan.budget_usd == null then "" else (.plan.budget_usd - (.costs.total_usd // 0)) | . * 100 | floor / 100 end')
+  if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then
+    why="the run's budget has \$$left left"
+  elif ! why=$(headless_check_add_dirs --add-dir "$RUN_DIR" 2>&1); then
+    : # the run folder sits under a .claude/ folder: why says so
+  else
+    if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi
+    secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }')
+    wt=$(get -r '.integration.worktree // empty'); [ -d "$wt" ] || wt=$MAIN
+    range=$(advisory_range)
+    prompt="/$skill Advisory review of run $RUN_ID's integration diff: \`git diff $range\`, in this checkout. The run folder, $RUN_DIR, is there to read. Change no file and commit nothing. Reply with only the review: a numbered Markdown list, one item per finding, or \"No findings.\""
+    sess="$dir/$n.session.json"; err="$dir/$n.err"
+    headless_args "$ADVISORY_TOOLS"
+    ( cd "$wt" && ARTISAN_ROLE=advisory ARTISAN_RUN_DIR="$RUN_DIR" limited "$secs" "${ARTISAN_CLAUDE_BIN:-claude}" -p "$prompt" \
+        "${HEADLESS_ARGS[@]}" --add-dir "$RUN_DIR" \
+        --model "${ARTISAN_ADVISORY_MODEL:-claude-sonnet-5-5}" --max-budget-usd "$budget" \
+        --output-format json ) >"$sess" 2>"$err" </dev/null || rc=$?
+    rec=$(jq -c 'if type == "array" then .[-1] else . end | if type == "object" then . else {} end' "$sess" 2>/dev/null) || rec='{}'
+    [ -n "$rec" ] || rec='{}'
+    cost=$(jq -r '.total_cost_usd // 0 | numbers' <<<"$rec"); cost=${cost:-0}
+    if [ "$rc" -eq 124 ]; then
+      why="stopped at its $minutes-minute limit"
+    elif [ "$(jq -r '.subtype // ""' <<<"$rec")" = error_max_budget_usd ]; then
+      why="hit its \$$budget budget"
+    elif [ "$rc" -ne 0 ] || [ "$(jq -r '.is_error // false' <<<"$rec")" != false ]; then
+      why="exited $rc: $(tail -n 3 "$err" 2>/dev/null | tr '\n' ' ' | cut -c1-300 | sed 's/ *$//')"
+    else
+      status=done; text=$(jq -r '.result // ""' <<<"$rec")
+    fi
+  fi
+  jq -n --arg skill "$skill" --arg status "$status" --arg why "$why" --arg text "$text" --argjson cost "$cost" \
+    '{skill: $skill, status: $status, cost_usd: $cost} + (if $why == "" then {} else {why: $why} end)
+     + (if $status == "done" then {text: $text} else {} end)' >"$dir/$n.json"
+  apply '.costs.orchestrator_usd = ((.costs.orchestrator_usd // 0) + $cost)
+    | .costs.total_usd = ((.costs.workers_usd // 0) + .costs.orchestrator_usd)
+    | event({event: "advisory-review", n: $n, skill: $skill, status: $status, cost_usd: $cost}; $now)' \
+    --argjson n "$n" --arg skill "$skill" --arg status "$status" --argjson cost "$cost"
+}
+
+run_advisories() {
+  local n=0 skill=
+  while IFS= read -r skill; do
+    [ -n "$skill" ] || continue
+    n=$((n + 1))
+    run_advisory "$n" "$skill" || printf 'end-gate.sh: advisory review %s (%s) could not run\n' "$n" "$skill" >&2
+  done < <(advisory_skills)
+}
+
+advisory_section() {
+  local n=0 skill= f= status=
+  while IFS= read -r skill; do
+    [ -n "$skill" ] || continue
+    n=$((n + 1))
+    if [ "$n" -eq 1 ]; then
+      echo "## Advisory reviews"
+      echo
+      echo "Other plugins' reviews of the whole run merged (\`end_gate.advisory_skills\`), over \`git diff $(advisory_range)\`. Advisory: they never hold approval and record no check. Triage can turn an item into a ticket."
+      echo
+    fi
+    echo "### Advisory $n: $skill"
+    echo
+    f="$(advisory_dir)/$n.json"
+    status=$(jq -r 'select(.skill == $s) | .status' --arg s "$skill" "$f" 2>/dev/null || true)
+    case "$status" in
+      done) jq -r '.text | if . == "" then "No findings." else . end' "$f" ;;
+      "") echo "_It runs when the end gate opens._" ;;
+      *) echo "_Not run: $(jq -r .why "$f")._" ;;
+    esac
+    echo
+  done < <(advisory_skills)
+}
 
 # The open decisions raised at a gate (gate-action.sh triage, #232) that the
 # Decision chat hasn't ruled on: no ruling read by questions.sh sync yet. Any
@@ -737,6 +863,7 @@ cmd_open() {
   "$SCRIPT_DIR/merge-gate.sh" sweep --prefix "ci/$RUN_ID-" --dir "$MAIN" >/dev/null 2>&1 || true
   repo=$(get -r .repo); title="End gate: run $RUN_ID"
   dir="$RUN_DIR/gates"; mkdir -p "$dir"
+  run_advisories
   packet >"$dir/end.md"
   num=$(gh issue list -R "$repo" --state open --limit 10000 --label review-gate --json number,title \
           | jq -r --arg t "$title" '[.[] | select(.title == $t)] | first | .number // empty')

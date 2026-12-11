@@ -17,7 +17,9 @@
 #      Until then the worker may still rewrite it, so it stays in flight.
 #   2. an exit record results/<ticket>.<attempt>.exit.json and no result -> failed attempt
 #   3. past its deadline -> the worker is stopped, failed attempt
-#   4. its runner pid and its session's process group are gone -> failed attempt
+#   4. its runner pid and its session's process group are gone -> failed attempt,
+#      unless the run's orchestrator vanished or crashed too (a host restart):
+#      then requeued, no attempt used, event `requeued` (#824)
 # Two requests are read from files the chat leaves while a wave holds the
 # lock (scripts/lever.sh): an attempt the Artisan stopped
 # (steering/<ticket>.<attempt>.json) is steering, not a failed attempt, and
@@ -114,42 +116,21 @@ stop_worker() {
   for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
 }
 
-# The session's process group (#792): run-ticket.sh starts the session in a
-# group of its own and keeps its id in workers/<t>.<n>/session.pgid. A runner
-# killed by SIGKILL or the OOM killer leaves that group running, and the
-# session may still rewrite its result.
-session_group() { # ticket attempt -> the group id, or nothing
-  local pgid=
-  pgid=$(cat "$RUN_DIR/workers/$1.$2/session.pgid" 2>/dev/null) || return 1
-  state_is_uint "$pgid" || return 1
-  printf '%s\n' "$pgid"
-}
-
-# The live (not zombie) processes of a session's group.
-session_group_pids() { # ticket attempt
-  local pgid= p=
-  pgid=$(session_group "$1" "$2") || return 0
-  for p in $(pgrep -g "$pgid" 2>/dev/null || true); do
-    state_pid_alive "$p" && printf '%s\n' "$p"
-  done
-  return 0
-}
-
-# A worker lives while its runner or any process of its session's group does.
+# A worker lives while its runner or any process of its session's group
+# does (#792; state_session_alive).
 worker_alive() { # pid ticket attempt
-  state_pid_alive "$1" && return 0
-  [ -n "$(session_group_pids "$2" "$3")" ]
+  state_session_alive "$RUN_DIR/workers/$2.$3" "$1"
 }
 
 # Stop a worker's runner tree and its session's group.
 stop_worker_and_group() { # pid ticket attempt
   local pgid= waited=0
   [ -z "$1" ] || stop_worker "$1"
-  pgid=$(session_group "$2" "$3") || return 0
-  [ -n "$(session_group_pids "$2" "$3")" ] || return 0
+  pgid=$(state_session_group "$RUN_DIR/workers/$2.$3") || return 0
+  [ -n "$(state_session_pids "$RUN_DIR/workers/$2.$3")" ] || return 0
   kill -TERM "-$pgid" 2>/dev/null || true
   while [ "$waited" -lt "${ARTISAN_STOP_GRACE:-5}" ]; do
-    [ -n "$(session_group_pids "$2" "$3")" ] || return 0
+    [ -n "$(state_session_pids "$RUN_DIR/workers/$2.$3")" ] || return 0
     sleep 1
     waited=$((waited + 1))
   done
@@ -205,6 +186,17 @@ RESULT_FILTER="$STATE_JQ_DEFS"'
 # The in-flight tickets as the sweep's loop reads them: a line each.
 IN_FLIGHT_ROWS='([.tickets | to_entries[] | select(.value.status == "in_flight")
     | "\(.key)\u001f\(.value.pid // "")\u001f\(.value.attempts)\u001f\(.value.deadline_at // "")\n"] | add // "")'
+
+# lost_with_orchestrator: the run's latest orchestrator ended as vanished or
+# crashed (classify-worker.sh on it), so its workers died with it (#824).
+lost_with_orchestrator() {
+  local o="" cls=""
+  o=$(jq -r '(.orchestrators // []) | last | if . == null then "" else "\(.id) \(.attempt)" end' "$tmp" 2>/dev/null) || return 1
+  [ -n "$o" ] || return 1
+  # shellcheck disable=SC2086
+  cls=$("$SCRIPT_DIR/classify-worker.sh" "$RUN_DIR" $o 2>/dev/null) || return 1
+  case "$cls" in "failed vanished"*|"failed crashed"*) return 0 ;; *) return 1 ;; esac
+}
 
 sweep() {
   local file= tmp= now= tickets= t= status= pid= attempt= deadline= result= exit_record= session_cost=
@@ -328,7 +320,18 @@ sweep() {
     elif ! worker_alive "$pid" "$t" "$attempt" && [ ! -f "$exit_record" ] && [ ! -f "$result" ]; then
       # Gone, and still no record on a second look (the runner writes its
       # exit record and then exits, so a first look can be too early).
-      step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
+      if [ -f "$RUN_DIR/steering/$t.$attempt.json" ]; then
+        # lever.sh steer stopped the session group of a runner that was gone
+        # (#805): steering, not a failure.
+        step "$STATE_JQ_DEFS"'steered($t; $note; $now)' --arg t "$t" --argjson now "$now" \
+          --arg note "$(jq -r '.note // ""' "$RUN_DIR/steering/$t.$attempt.json")"
+      elif lost_with_orchestrator; then
+        # The orchestrator is gone too, with no exit record (vanished) or a
+        # crashed one: a host restart, not this worker's failure (#824).
+        step "$STATE_JQ_DEFS"'requeued($t; $cause; $now)' --arg t "$t" --arg cause host-restart --argjson now "$now"
+      else
+        step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
+      fi
     else
       ended=""
     fi

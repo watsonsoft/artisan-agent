@@ -13,7 +13,8 @@
 # Workers in flight at once. Review capacity comes from this and the gates.
 max_agents: 5
 
-# How often the chats sweep, in minutes. The orchestrator sweeps on every
+# How old a chat's last sweep must be, in minutes, before `chats.sh due` says
+# to sweep again. No chat sets a recurring wake-up. The orchestrator sweeps on every
 # wake, at least every ten minutes (one wait-any.sh call, #175).
 sweep_minutes: 5
 
@@ -181,7 +182,7 @@ running_app_phrases: []
 # Example:
 #   tracker:
 #     board:
-#       owner: arathianevasion
+#       owner: your-login
 #       number: 1
 #       fields_at_filing: [Area]
 # The rules: references/tracker-board.md.
@@ -236,7 +237,11 @@ merge_gate:
 # run (reason ci). provider (ADR 0007, #539) names the CI provider the merge
 # gate talks to through scripts/ci-provider.sh; a project that names none is
 # on github-actions, the one adapter so far. quarantine_file (#791): a path in
-# the repo, in tests/run.sh's "<file>: <test> #<issue> <why>" format. When it
+# the repo, in tests/run.sh's "<file>: <test> #<issue> <why>" format, or in
+# templates/ci/quarantine-check.sh's "<test> <ticket> expires <YYYY-MM-DD>
+# <why>" (#806: a file with a line naming an expiry, as ci.sh build seeds it;
+# or an empty list beside ci.sh build's .artisan-agent/ci/quarantine-check.sh;
+# its new lines expire in 30 days and take names with spaces). When it
 # is set, a gate that goes red and passes on its rerun adds each failing test
 # there on the integration branch, naming the run, ticket and CI run, and
 # files one needs-triage fix ticket per test (or comments on its open one);
@@ -332,5 +337,31 @@ main_checkout_runtime: []
 # reason, and the run does not end until finish runs again. For a project
 # where the Artisan is the only one a change affects. Off, the default, merges
 # nothing: the Artisan merges the PRs by hand.
+#
+# advisory_skills: other plugins' skills that review the whole run merged
+# (#320). end-gate.sh open runs each one as a headless session in the
+# integration worktree, over git diff <integration base>...<integration branch>,
+# and puts its reply in the packet as a numbered advisory section, which triage
+# can turn into tickets. Each run is capped at advisory_budget_usd dollars (or
+# what is left of the run's budget, when less; its cost counts in the run's
+# spend) and advisory_timeout_minutes minutes. An advisory review never holds
+# the gate and records no check: one that fails, overruns or hits its budget
+# shows as not run in its section, and the gate opens all the same. Empty runs
+# none.
+# Example:
+#   advisory_skills: [codezempic:thicc-check]
 end_gate:
   auto_merge: false
+  advisory_skills: []
+  advisory_budget_usd: 1.00
+  advisory_timeout_minutes: 10
+
+# The page-script check for a ticket whose diff changes an HTML page (#268). Empty
+# runs the built-in check: the verifier loads each changed page's scripts in node
+# against a stub document and window and fails on a syntax or top-level error
+# (a duplicate const). A command here runs instead, with bash in the verifier's
+# checkout and the changed pages, one per line, in ARTISAN_PAGE_FILES; a non-zero
+# exit fails the ticket. Tickets that change no HTML run no page check.
+# Example:
+#   page_check_command: npx playwright test e2e/pages.spec.ts
+page_check_command:

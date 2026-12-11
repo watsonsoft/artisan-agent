@@ -259,3 +259,34 @@ test_h_a_run_with_only_the_hands_on_ticket_and_its_dependents_parks_from_a_resol
   assert_contains "$out" "next: parked"
   assert_contains "$out" "hands-on ticket #1"
 }
+
+# The page-script check (#268) runs in the verifier's start and fails the verdict.
+test_h_a_page_with_a_duplicate_const_fails_the_verdict_with_the_error() {
+  command -v node >/dev/null 2>&1 || return 0
+  human_run
+  "$SCRIPTS/human.sh" sync "$RUN_DIR" >/dev/null
+  local wt=
+  wt=$(state_get '.tickets["1"].human.worktree')
+  printf '<script>const el = 1; const el = 2;</script>' >"$wt/page.html"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "a page"
+  "$SCRIPTS/human.sh" done "$RUN_DIR" 1 >/dev/null
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_eq false "$(state_get '.tickets["1"].verifications[-1].page_check.passed')"
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+  local rc=0 out=
+  out=$("$SCRIPTS/verify.sh" judge "$RUN_DIR" 1) || rc=$?
+  assert_eq 6 "$rc"
+  assert_contains "$(jq -r '.tickets["1"].verifications[-1].page_check.errors[0].message' "$RUN_DIR/state.json")" "Identifier 'el' has already been declared"
+}
+
+test_h_a_ticket_without_html_records_a_page_check_that_looked_at_nothing() {
+  human_run
+  "$SCRIPTS/human.sh" sync "$RUN_DIR" >/dev/null
+  hands_on_commit
+  "$SCRIPTS/human.sh" done "$RUN_DIR" 1 >/dev/null
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_eq false "$(state_get '.tickets["1"].verifications[-1].page_check.checked')"
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+  assert_eq "pass 2/2" "$("$SCRIPTS/verify.sh" judge "$RUN_DIR" 1)"
+}

@@ -4,8 +4,19 @@
 #
 #   project-setup.sh scan [REPO]           facts, one "key<TAB>value..." per line
 #   project-setup.sh begin [REPO]          make or reuse the setup worktree; prints its path
+#   project-setup.sh upstream WT [--tracker github|gitlab|local]
+#                                          carry out upstream's setup-matt-pocock-skills in WT when it
+#                                          hasn't run: install mattpocock-skills (user scope) if this
+#                                          machine lacks it, then add docs/agents/issue-tracker.md,
+#                                          triage-labels.md, domain.md (upstream's own seed templates)
+#                                          and the "## Agent skills" block; the tracker defaults to the
+#                                          origin's host (github, gitlab), else local
 #   project-setup.sh apply WT ANSWERS      add every missing item in the setup worktree WT and
 #                                          commit; ANSWERS is a JSON file (see PROJECT.md)
+#   project-setup.sh migrate WT            rewrite the old keys (#561): team_guardrails_repo to agent_standards_repo,
+#                                          ci_gate.fallback_host to suite_host in host.json, runs_locally to needs;
+#                                          with an Agent standards repo named, drops keys equal to the plugin default (#568);
+#                                          apply runs it, and so can a /artisan-agent:ci rerun before its PR
 #   project-setup.sh labels WT             create the eleven labels missing from the GitHub tracker
 #   project-setup.sh pre-commit [REPO]     install guard/pre-commit.sh (main-checkout fallback)
 #   project-setup.sh hook-probe [REPO]     prints "fires" or "silent": does the plugin's
@@ -19,6 +30,13 @@
 #   project-setup.sh motivation update [REPO] < TEXT  replace it (the retro, on the Artisan's yes) and commit
 #   project-setup.sh individual HEADING LINE        add LINE under HEADING in the individual
 #                                          CODING_STANDARDS.md and commit there (individual guardrails)
+#   project-setup.sh outside show REPO ANSWERS   the changes outside the repo, as JSON: {repo:
+#                                          {state, slug, transfer_command}, changes: [{id, ...}],
+#                                          secrets: [{name, command}], flags: [{file, job, rule, why}]};
+#                                          reads only
+#   project-setup.sh outside apply REPO ANSWERS  apply each change whose id the answers'
+#                                          outside_approved names, through ci-provider.sh; print the
+#                                          transfer command, never run it; set no secret
 #   project-setup.sh finish WT             push the branch and open (or reuse) the PR; with no new
 #                                          commits, remove the worktree and branch: "unchanged"
 #
@@ -41,6 +59,9 @@ VOICE_IMPORT="@$VOICE"
 DESIGN=DESIGN_STANDARDS.md
 JOURNEY_LINE="- A change to a user journey"
 HOOK_FILE=.claude/hooks/artisan-agent-block-replaced.sh
+HARNESS_BRANCH=artisan/ci-harness   # where /artisan-agent:ci builds; setup's PR carries it
+PLUGINS=${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$CFG/plugins}
+UPSTREAM_PLUGIN=mattpocock-skills@claude-plugins-official
 
 die() { printf 'project-setup.sh: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2; exit 2; }
@@ -281,7 +302,6 @@ open_pr() { # url of an open setup PR, if any
 cmd_begin() {
   local m= wt= base= url=
   m=$(main_of "${1:-.}")
-  upstream_done "$m" || die "upstream's setup has not run here; type /mattpocock-skills:setup-matt-pocock-skills first"
   wt="$(dirname "$m")/$(basename "$m")-wt/artisan-agent-setup"
   if [ -d "$wt" ]; then printf '%s\n' "$wt"; return; fi
   if git -C "$m" remote get-url origin >/dev/null 2>&1; then
@@ -318,18 +338,110 @@ hook_script() { # a self-contained copy of block-replaced.sh with the replacemen
   sed -e '1,/^input=/{/^input=/!d;}' -e 's|^repl=.*guard.sh" replacements|repl=$(printf "%s\\n" "$replacements"|' "$GUARD/block-replaced.sh"
 }
 
+# take_ci_harness wt: /artisan-agent:ci builds its harness on its own branch,
+# cut from wherever the worktree stood. Called from setup, that is the setup
+# branch, so the harness commits (and the checks they recorded) fast-forward
+# onto it and land in setup's one PR; the harness branch is then deleted. A
+# harness branch the worktree isn't on can't be told from one the CI skill
+# built alone (cut from main, waiting for its own PR), so it is only named.
+take_ci_harness() {
+  local wt=$1 head=
+  git -C "$wt" rev-parse -q --verify "refs/heads/$HARNESS_BRANCH" >/dev/null || return 0
+  head=$(git -C "$wt" rev-parse --abbrev-ref HEAD)
+  if [ "$head" != "$HARNESS_BRANCH" ]; then
+    [ -z "$(git -C "$wt" rev-list "HEAD..$HARNESS_BRANCH")" ] ||
+      echo "kept: branch $HARNESS_BRANCH is not in this PR; if the CI skill built it for this setup, merge it into $BRANCH and rerun apply"
+    return 0
+  fi
+  [ -z "$(git -C "$wt" status --porcelain)" ] || die "uncommitted changes on $HARNESS_BRANCH in $wt; commit or remove them, then rerun"
+  git -C "$wt" merge-base --is-ancestor "$BRANCH" HEAD ||
+    die "$HARNESS_BRANCH in $wt was not cut from $BRANCH; merge it yourself"
+  git -C "$wt" checkout -q "$BRANCH"
+  git -C "$wt" merge -q --ff-only "$HARNESS_BRANCH" >/dev/null
+  git -C "$wt" branch -q -d "$HARNESS_BRANCH"
+  echo "changed: took the CI skill's branch $HARNESS_BRANCH into $BRANCH"
+}
+
+upstream_templates() { # the newest installed version's setup-matt-pocock-skills folder, or nothing
+  local d=
+  for d in "$PLUGINS"/cache/claude-plugins-official/mattpocock-skills/*/skills/*/setup-matt-pocock-skills \
+           "$PLUGINS"/cache/claude-plugins-official/mattpocock-skills/*/skills/setup-matt-pocock-skills; do
+    if [ -f "$d/domain.md" ]; then printf '%s\n' "$d"; fi
+  done | awk -F/ '{ for (i = 1; i < NF; i++) if ($i == "mattpocock-skills") v = $(i + 1)
+                    n = split(v, p, "."); k = ""
+                    for (i = 1; i <= 4; i++) k = k sprintf("%08d", (i <= n ? p[i] : 0) + 0)
+                    print k "\t" $0 }' | sort | tail -n 1 | cut -f 2-
+}
+
+# cmd_upstream wt [--tracker KIND]: upstream's setup-matt-pocock-skills is
+# typed-only (disable-model-invocation), so setup can't call it (ADR 0001).
+# Rather than stop, it writes what that skill writes, from that skill's own seed
+# templates in the installed plugin, read live rather than copied here: the
+# tracker doc, the triage labels (artisan-agent's triage reads them) and the
+# single-context domain doc. The "## Agent skills" block follows the shape
+# upstream's SKILL.md gives inline (it ships no file for it). Only what is
+# missing is added; a repo where upstream ran is left alone.
+cmd_upstream() {
+  local wt= kind= url= src= f= label=
+  [ $# -ge 1 ] || usage
+  wt=$1; shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --tracker) [ $# -ge 2 ] || usage; kind=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -d "$wt" ] || die "no worktree at $wt (run begin first)"
+  wt=$(cd "$wt" && pwd)
+  if upstream_done "$wt"; then echo "unchanged: upstream's setup has run here"; return 0; fi
+  if [ -z "$kind" ]; then
+    url=$(git -C "$wt" remote get-url origin 2>/dev/null) || url=
+    case "$url" in *github*) kind=github ;; *gitlab*) kind=gitlab ;; *) kind=local ;; esac
+  fi
+  case "$kind" in github) label=GitHub ;; gitlab) label=GitLab ;; local) label="local markdown" ;; *) die "--tracker is github, gitlab or local, got: $kind" ;; esac
+  src=$(upstream_templates)
+  if [ -z "$src" ]; then
+    "$CLAUDE_BIN" plugin install "$UPSTREAM_PLUGIN" --scope user >&2 ||
+      die "could not install $UPSTREAM_PLUGIN; install it with: claude plugin install $UPSTREAM_PLUGIN --scope user"
+    echo "changed: installed $UPSTREAM_PLUGIN (user scope)"
+    src=$(upstream_templates)
+    [ -n "$src" ] || die "$UPSTREAM_PLUGIN is installed but its setup templates weren't found under $PLUGINS/cache"
+  fi
+  mkdir -p "$wt/docs/agents"
+  if [ ! -e "$wt/docs/agents/issue-tracker.md" ]; then
+    cp "$src/issue-tracker-$kind.md" "$wt/docs/agents/issue-tracker.md"
+    echo "changed: docs/agents/issue-tracker.md from upstream's $(head -n 1 "$src/issue-tracker-$kind.md" | sed 's/^# Issue tracker: //') template"
+  fi
+  for f in triage-labels.md domain.md; do
+    [ -e "$wt/docs/agents/$f" ] && continue
+    cp "$src/$f" "$wt/docs/agents/$f"
+    echo "changed: docs/agents/$f from upstream's template"
+  done
+  f=$wt/$(agents_file "$wt")
+  if ! grep -qs '^## Agent skills' "$f"; then
+    { [ -s "$f" ] && printf '\n'
+      printf '## Agent skills\n\n### Issue tracker\n\nIssues are tracked in %s. See `docs/agents/issue-tracker.md`.\n\n' "$label"
+      printf '### Triage labels\n\nUses the five default triage labels. See `docs/agents/triage-labels.md`.\n\n'
+      printf '### Domain docs\n\nSingle-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.\n'
+    } >>"$f"
+    echo "changed: ${f##*/} has the \"## Agent skills\" block"
+  fi
+}
+
 cmd_apply() {
   local wt=$1 answers=$2 kind= f= login= line= team= boundary= level= item= tmp= check= break_cmd= break_desc= prepare= outcome= proven= who= gate_wf= cur_wf= ws= cur_ws= q= board= cur_board= cc= cur_cc=
   [ -d "$wt" ] || die "no worktree at $wt (run begin first)"
   [ -f "$answers" ] || die "no answers file at $answers"
   command -v jq >/dev/null 2>&1 || die "jq is required"
   wt=$(cd "$wt" && pwd)
-  upstream_done "$wt" || die "upstream's setup has not run here; type /mattpocock-skills:setup-matt-pocock-skills first"
+  upstream_done "$wt" || die "upstream's setup has not run in $wt; run project-setup.sh upstream $wt first"
+  take_ci_harness "$wt"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/artisan-setup.XXXXXX")
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
 
-  # Config: a copy of the template, which holds every default.
+  # Config: a copy of the template, which holds every default; with a standards repo named, those
+  # defaults are commented out so only the keys the Artisan sets count as the project's.
   f=$wt/.artisan-agent/config.yml
   team=$(jq -r '.team_repo // ""' "$answers")
   case "$team" in ''|[A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*) ;; *) die "team_repo must be owner/name, got: $team" ;; esac
@@ -337,7 +449,8 @@ cmd_apply() {
   if [ ! -e "$f" ]; then
     mkdir -p "$(dirname "$f")"
     if [ -n "$team" ]; then
-      sed "s|^agent_standards_repo:\$|agent_standards_repo: $team|" "$ROOT/templates/config.yml" >"$f"
+      # Every default commented out: a key set here would mask the standards repo's value (#568).
+      awk '/^agent_standards_repo:[[:space:]]*$/ { print "agent_standards_repo: " t; next } /^[^#[:space:]]/ { print "# " $0; next } /^[[:space:]]+[^#[:space:]]/ { print "# " $0; next } { print }' t="$team" "$ROOT/templates/config.yml" >"$f"
     else
       cp "$ROOT/templates/config.yml" "$f"
     fi
@@ -593,6 +706,8 @@ EOT
   fi
   echo "tune: the voice agents write in is $VOICE at the repo root; add your own rules under \"## Your own rules\""
 
+  cmd_migrate "$wt"
+
   git -C "$wt" add -A
   if git -C "$wt" diff --cached --quiet; then
     echo "unchanged: nothing to commit"
@@ -600,6 +715,62 @@ EOT
     git_commit "$wt" "Set up Artisan Agent for this project"
     echo "committed: $(git -C "$wt" rev-parse --short HEAD)"
   fi
+}
+
+cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561); old keys read until then
+  local wt=${1:-} f= cs= host= cur= n= tmp= want= have= drop=
+  [ -d "$wt" ] || die "usage: project-setup.sh migrate WT"
+  wt=$(cd "$wt" && pwd); f=$wt/.artisan-agent/config.yml; cs=$wt/CODING_STANDARDS.md
+  tmp=$(mktemp "${TMPDIR:-/tmp}/artisan-migrate.XXXXXX")
+  if [ -f "$f" ]; then
+    # team_guardrails_repo -> agent_standards_repo: renamed, or dropped when the new key already has a value
+    if grep -q '^team_guardrails_repo:' "$f"; then
+      have=$(sed -n 's/^agent_standards_repo:[[:space:]]*//p' "$f" | head -1 | tr -d "\"' ")
+      if [ -n "$have" ]; then
+        { grep -v '^team_guardrails_repo:' "$f" || true; } >"$tmp"
+      else
+        { grep -Ev '^agent_standards_repo:[[:space:]]*(""|'"''"')?[[:space:]]*$' "$f" || true; } | sed 's/^team_guardrails_repo:/agent_standards_repo:/' >"$tmp"
+      fi
+      cp "$tmp" "$f"; n=1
+      echo "changed: team_guardrails_repo is now agent_standards_repo in .artisan-agent/config.yml"
+    fi
+    # ci_gate.fallback_host -> this machine's host.json suite_host, when it names none
+    host=$(awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { sub(/^  fallback_host:[[:space:]]*/, ""); sub(/[[:space:]]+#.*/, ""); gsub(/["'"'"']/, ""); print; exit }' "$f")
+    if [ -n "$host" ] || awk '/^ci_gate:[[:space:]]*$/ { b = 1; next } b && /^[^ #]/ { b = 0 } b && /^  fallback_host:/ { f = 1 } END { exit !f }' "$f"; then
+      want=$("$ROOT/skills/setup/scripts/machine-setup.sh" suite-host | jq -r '.suite_host // ""')
+      if [ -n "$host" ] && [ -z "$want" ]; then
+        "$ROOT/skills/setup/scripts/machine-setup.sh" suite-host "$host" >/dev/null
+        echo "changed: ci_gate.fallback_host moved to suite_host in this machine's host.json ($host)"
+      elif [ -n "$host" ]; then
+        echo "kept: this machine's suite_host is $want, so ci_gate.fallback_host ($host) is dropped, not copied"
+      fi
+      awk '/^ci_gate:[[:space:]]*$/ { b = 1 } b && /^[^ #]/ && !/^ci_gate:/ { b = 0 } !(b && /^  fallback_host:/)' "$f" >"$tmp"
+      cp "$tmp" "$f"; n=1
+      echo "changed: removed ci_gate.fallback_host from .artisan-agent/config.yml"
+    fi
+    # With an Agent standards repo named, a top-level key equal to the plugin default masks the
+    # standards repo's value (#568): remove it, in the PR for the Artisan to accept or revert.
+    if [ -n "$(sed -nE 's/^(agent_standards_repo|team_guardrails_repo):[[:space:]]*([^[:space:]#].*)$/\2/p' "$f" | head -1 | tr -d "\"' ")" ]; then
+      drop=$(jq -nr --argjson d "$("$ROOT/scripts/config.sh" defaults)" --argjson p "$(python3 -I "$ROOT/scripts/lib/yaml-subset.py" "$f")" \
+        '$p | to_entries[] | select(.key != "agent_standards_repo" and .key != "team_guardrails_repo" and .value != null and .value == $d[.key]) | .key') || die "cannot read $f"
+      if [ -n "$drop" ]; then
+        MIGRATE_DROP=$drop awk 'BEGIN { n = split(ENVIRON["MIGRATE_DROP"], a, "\n"); for (i = 1; i <= n; i++) k[a[i]] = 1 }
+          /^[^#[:space:]]/ { key = $0; sub(/:.*/, "", key); skip = (key in k); if (skip) next; print; next }
+          skip && /^[[:space:]]/ { next }
+          { skip = 0; print }' "$f" >"$tmp"
+        cp "$tmp" "$f"; n=1
+        echo "changed: removed keys equal to the plugin default from .artisan-agent/config.yml: $(tr '\n' ' ' <<<"$drop" | sed 's/ $//')"
+      fi
+    fi
+  fi
+  if [ -f "$cs" ] && grep -Eq '\(runs_locally: *(always|mac|never)\)' "$cs"; then
+    cur=$(grep -Ec '\(runs_locally: *(always|mac|never)\)' "$cs")
+    sed -E -e 's/ \(runs_locally: *always\)//' -e 's/\(runs_locally: *mac\)/(needs: macos)/' -e 's/\(runs_locally: *never\)/(needs: ci)/' "$cs" >"$tmp"
+    cp "$tmp" "$cs"; n=1
+    echo "changed: runs_locally is now needs in $cur checks in CODING_STANDARDS.md"
+  fi
+  rm -f "$tmp"
+  [ -n "$n" ] || echo "unchanged: no old config keys"
 }
 
 cmd_labels() {
@@ -727,6 +898,7 @@ cmd_finish() {
   [ -d "$wt" ] || die "no worktree at $wt"
   wt=$(cd "$wt" && pwd); m=$(main_of "$wt")
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "uncommitted changes in $wt; run apply again"
+  take_ci_harness "$wt"
   base=$(base_ref "$m")
   n=$(git -C "$wt" rev-list --count "$base..HEAD")
   if [ "$n" = 0 ]; then
@@ -744,7 +916,7 @@ cmd_finish() {
   url=$(open_pr "$wt")
   if [ -z "$url" ]; then
     url=$(cd "$wt" && "$GH" pr create --head "$BRANCH" --base "${base#origin/}" --title "Set up Artisan Agent" \
-      --body "Project setup by /artisan-agent:setup: settings (plugins enabled, marketplace, replaced-skill deny rules), config with every default, standards with \"Always ask\", the eleven labels in the triage-labels doc, who the Artisan is, the front-door pointer, and the product voice standards (VOICE_STANDARDS.md) imported beside it. Nothing existing was overwritten.") \
+      --body "Project setup by /artisan-agent:setup: settings (plugins enabled, marketplace, replaced-skill deny rules), config, standards with \"Always ask\", the eleven labels in the triage-labels doc, who the Artisan is, the front-door pointer, and the product voice standards (VOICE_STANDARDS.md) imported beside it. Nothing existing was overwritten.") \
       || die "gh pr create failed; the branch is pushed and the worktree kept at $wt"
     echo "pr: $url"
   else
@@ -754,11 +926,105 @@ cmd_finish() {
   git -C "$m" branch -q -D "$BRANCH"   # pushed; the PR holds it, and a rerun starts fresh
 }
 
+# --- Changes outside the repo (#558): shown by `outside show`, applied by
+# `outside apply` only where the answers' outside_approved names them, through
+# the CI provider's setup operations (ADR 0007). The transfer is never run and
+# no secret value is ever read or written. ---
+
+provider_op() { "$ROOT/scripts/ci-provider.sh" --provider "$OUT_PROVIDER" "$@"; }
+
+outside_plan() { # repo answers -> the plan JSON
+  local repo=$1 answers=$2 org= vis= approvals= wf= slug= state=ok owner= settings=null ruleset=null checks='[]' transfer=null secrets='[]' flags= cfg=
+  org=$(jq -r '.team_org // ""' "$answers")
+  vis=$(jq -r '.team_defaults.visibility // "private"' "$answers")
+  approvals=$(jq -r '.team_defaults.required_approvals // 0' "$answers")
+  wf=$(jq -r '.ci_gate_workflow // ""' "$answers")
+  cfg=$repo/.artisan-agent/config.yml
+  if [ -z "$wf" ] && [ -f "$cfg" ]; then
+    wf=$("$ROOT/scripts/config.sh" get ci_gate --file "$cfg" | jq -r '.workflow // ""')
+  fi
+  if [ -n "$wf" ]; then
+    checks=$(provider_op gate-jobs "$repo" "$wf" | jq -c '[.[] | select(.blocks) | .name // .id] | sort') ||
+      die "could not read the gate workflow $wf's jobs"
+  fi
+  if slug=$(provider_op repo-id "$repo" origin) && [ -n "$slug" ]; then
+    settings=$(provider_op repo-settings "$slug") || die "could not read $slug's settings"
+    ruleset=$(provider_op branch-ruleset "$slug") || die "could not read $slug's rulesets"
+    owner=$(jq -r .owner <<<"$settings")
+    if [ -n "$org" ] && [ "$owner" != "$org" ]; then
+      state=outside-org
+      transfer=$(provider_op transfer-command "$slug" "$org" | jq -Rc .)
+    fi
+    secrets=$(provider_op secrets "$repo" "$slug")
+  else
+    state=no-remote slug=
+    [ -z "$org" ] || slug=$org/$(basename "$(cd "$repo" && pwd)")
+    secrets=$(provider_op secrets "$repo" "${slug:-OWNER/NAME}")
+  fi
+  flags=$(provider_op runner-flags "$repo" ${slug:+"$slug"}) || die "could not read the workflows' runners"
+  jq -nc --arg state "$state" --arg slug "$slug" --arg vis "$vis" --argjson approvals "$approvals" \
+    --argjson checks "$checks" --argjson settings "$settings" --argjson ruleset "$ruleset" \
+    --argjson transfer "$transfer" --argjson secrets "$secrets" --argjson flags "$flags" '
+    {pull_request: true, required_approvals: $approvals, required_checks: $checks,
+     block_force_push: true, block_deletion: true} as $want_rules
+    | {merge_commits: true, delete_branch_on_merge: true, auto_merge: false} as $want_settings
+    | [$want_settings | to_entries[] | .key as $k | {setting: $k, current: ($settings | if . == null then null else .[$k] end), wanted: .value}
+       | select(.current != .wanted)] as $diff
+    | {repo: {state: $state, slug: (if $slug == "" then null else $slug end), transfer_command: $transfer},
+       changes: (
+         (if $state == "no-remote" and $slug != "" then [{id: "create-repo", repo: $slug, visibility: $vis}] else [] end)
+         + (if $slug == "" or $ruleset == $want_rules then [] else [{id: "ruleset", current: $ruleset, wanted: $want_rules}] end)
+         + (if $slug == "" or ($diff | length) == 0 then [] else [{id: "pr-settings", differences: $diff,
+             wanted: ($diff | map({(.setting): .wanted}) | add)}] end)),
+       secrets: $secrets, flags: $flags}'
+}
+
+cmd_outside() { # show|apply repo answers
+  [ $# -eq 3 ] || usage
+  local mode=$1 repo=$2 answers=$3 plan= approved= id= c= slug= done_create=0
+  [ -d "$repo" ] || die "no such directory: $repo"
+  [ -f "$answers" ] || die "no answers file at $answers"
+  OUT_PROVIDER=$("$ROOT/scripts/ci-provider.sh" detect "$repo" | head -n 1) || OUT_PROVIDER=github-actions
+  OUT_PROVIDER=${OUT_PROVIDER:-github-actions}
+  plan=$(outside_plan "$repo" "$answers")
+  case "$mode" in
+    show) printf '%s\n' "$plan"; return 0 ;;
+    apply) ;;
+    *) usage ;;
+  esac
+  approved=$(jq -c '.outside_approved // []' "$answers")
+  c=$(jq -r '.repo.transfer_command // empty' <<<"$plan")
+  [ -z "$c" ] || echo "printed, not run: $c"
+  slug=$(jq -r '.repo.slug // ""' <<<"$plan")
+  while IFS= read -r c; do
+    id=$(jq -r .id <<<"$c")
+    if ! jq -e --arg id "$id" 'index($id) != null' <<<"$approved" >/dev/null; then
+      echo "not applied: $id (no approval in the answers' outside_approved)"
+      continue
+    fi
+    case "$id" in
+      create-repo)
+        provider_op create-repo "$repo" "$slug" "$(jq -r .visibility <<<"$c")" || die "could not create $slug"
+        done_create=1 ;;
+      ruleset)
+        provider_op apply-ruleset "$slug" "$(jq -c .wanted <<<"$c")" || die "could not apply the ruleset to $slug" ;;
+      pr-settings)
+        provider_op apply-repo-settings "$slug" "$(jq -c .wanted <<<"$c")" || die "could not apply the PR settings to $slug" ;;
+    esac
+    echo "applied: $id"
+  done < <(jq -c '.changes[]' <<<"$plan")
+  # A repo just created has settings to read now: show the rest for approval.
+  [ "$done_create" = 0 ] || echo "created $slug: run outside show again for its ruleset and PR settings"
+}
+
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
+  outside) cmd_outside "$@" ;;
   scan) cmd_scan "$@" ;;
+  upstream) cmd_upstream "$@" ;;
   begin) cmd_begin "$@" ;;
   apply) [ $# -eq 2 ] || usage; cmd_apply "$@" ;;
+  migrate) [ $# -eq 1 ] || usage; cmd_migrate "$@" ;;
   labels) [ $# -eq 1 ] || usage; cmd_labels "$@" ;;
   pre-commit) cmd_pre_commit "$@" ;;
   hook-probe) cmd_hook_probe "$@" ;;

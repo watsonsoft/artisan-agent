@@ -295,10 +295,15 @@ cmd_open() {
     PACKET uncertainties <"$view.tmp" >"$view.unsure"
     # The Human checks carry their issues' bodies: they reach jq on stdin (#208).
     hcv=$(human_checks_view "$(jq -sc 'add' <(checks_for_gate "$def") <(waiting_checks_for_gate "$def"))") || exit $?
-    jq --slurpfile cards "$view.cards" --slurpfile unsure "$view.unsure" --slurpfile hc /dev/stdin \
-      '.gate.cards = $cards[0] | .gate.uncertainties = $unsure[0] | . + $hc[0]' "$view.tmp" <<<"$hcv" >"$view.tmp2"
+    # The slice's journey steps (#334): design beside built, the built ones
+    # uploaded for the issue. A failure is said in the packet and on stderr.
+    # shellcheck disable=SC2046
+    "$SCRIPT_DIR/gate-screens.sh" build "$RUN_DIR" $(jq -r '.tickets[] | tostring' <<<"$def") --upload >"$view.screens" \
+      || echo '"unreadable"' >"$view.screens"
+    jq --slurpfile cards "$view.cards" --slurpfile unsure "$view.unsure" --slurpfile hc /dev/stdin --slurpfile screens "$view.screens" \
+      '.gate.cards = $cards[0] | .gate.uncertainties = $unsure[0] | .screens = $screens[0] | . + $hc[0]' "$view.tmp" <<<"$hcv" >"$view.tmp2"
     mv "$view.tmp2" "$view"
-    rm -f "$view.tmp" "$view.cards" "$view.unsure"
+    rm -f "$view.tmp" "$view.cards" "$view.unsure" "$view.screens"
   fi
   body="$dir/$id.md"
   PACKET body <"$view" >"$body"
@@ -782,6 +787,11 @@ cmd_approve() {
   mv "$f.new" "$f"
   rm -f "$f.comment.md"
   record "$f"
+  # The slice's journey steps are approved with it (#334): the screenshot
+  # items of its Human checks are ticked; the checks stay open.
+  # shellcheck disable=SC2046
+  "$SCRIPT_DIR/gate-screens.sh" tick "$RUN_DIR" $(jq -r '.tickets[] | tostring' <<<"$GATE") \
+    || echo "gate.sh: could not tick the screenshot items of the Human checks; tick them by hand" >&2
   echo "approved #$issue: $(jq -r 'if .dependents == [] then "nothing in the run waited on it" else (.dependents | map("#" + .number) | join(", ")) + " can dispatch in the next wave" end' <<<"$GATE")"
 }
 

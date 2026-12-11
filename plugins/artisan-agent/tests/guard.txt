@@ -15,13 +15,13 @@ guard bare-local
 guard jq-args
 guard headless-args
 guard skill-names
+guard one-chat
 guard script-lookup
 guard design
 guard version
 guard state
 guard state-compat
 guard doc-layout
-guard ci-workflow
 guard capability-terms
 guard adr-check
 guard implement-plan
@@ -31,4 +31,5 @@ guard main-checkout
 guard guard-list
 guard merge-gate-criteria
 guard pipe-grep-q
-exclude project-setup one static grep for the old block text; the file's tests are otherwise single-seam setup tests
+guard owner-text
+exclude project-setup a few static greps of the setup skill's own text (the old block text, the five questions, the CI hand-off); the file's tests are otherwise single-seam setup tests

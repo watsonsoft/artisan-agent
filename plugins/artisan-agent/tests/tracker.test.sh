@@ -79,6 +79,12 @@ test_human_checks_reworks_plans_and_splits_go_on_the_board() {
   done
 }
 
+test_a_design_ticket_goes_on_the_board() {
+  setup_board
+  new_issue design 5 >/dev/null
+  assert_eq '{"Area":"UI"}' "$(board_item 7)"
+}
+
 test_gates_and_worker_questions_stay_off_the_board() {
   setup_board
   new_issue gate 5 >/dev/null
@@ -165,14 +171,15 @@ test_an_unknown_kind_is_refused_before_anything_is_created() {
 }
 
 # Every plugin issue is created through tracker.sh: no script creates one
-# with gh directly. upstream-check.sh (and skills/retro/scripts/retro.sh,
-# outside scripts/) file to the pipeline's own repo
+# with gh directly, in scripts/ or any skill's scripts/ (#368).
+# upstream-check.sh and skills/retro/scripts/retro.sh file to the pipeline's own repo
 # (PIPELINE_REPO), never to the project, so neither files a project issue.
 test_no_script_creates_an_issue_except_through_tracker_sh() {
   local hits=
-  hits=$(grep -rn 'issue create' "$PLUGIN_ROOT/scripts" --include='*.sh' \
+  hits=$(grep -rn 'issue create' "$PLUGIN_ROOT/scripts" "$PLUGIN_ROOT"/skills/*/scripts --include='*.sh' \
     | grep -v '^[^:]*/scripts/tracker\.sh:' \
     | grep -v '^[^:]*/scripts/upstream-check\.sh:' \
+    | grep -v '^[^:]*/skills/retro/scripts/retro\.sh:' \
     | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' || true)
   assert_eq "" "$hits" "direct issue creation outside tracker.sh"
 }

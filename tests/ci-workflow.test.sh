@@ -1,10 +1,12 @@
-# whole-tree rule: the CI workflow's shards, picker and merge-gate conclusion
-# The CI workflow (#166): macOS is the longest job, so it is split across three
-# runners with run.sh --shard, and the merge gate still judges the run by its
-# overall conclusion alone. Static checks on the workflow file and merge-gate.sh.
+# This repo's own gate workflow, script-tests.yml (#166, #563): its shards,
+# runner picker, pool forcing and macOS input. These test this repo's CI, not
+# the plugin, so they live here at repo level and don't ship in the plugin.
+# Run them with the plugin's harness: plugins/artisan-agent/tests/run.sh tests
+# (the Linux job's first shard does). Static checks on the workflow file.
 # Bash 3.2-safe: grep and awk only.
 
-WORKFLOW="$PLUGIN_ROOT/../../.github/workflows/script-tests.yml"
+REPO_ROOT=$(cd "$PLUGIN_ROOT/../.." && pwd)
+WORKFLOW="$REPO_ROOT/.github/workflows/script-tests.yml"
 
 # The macOS job's block: from its key to the next top-level job or end of file.
 macos_job() {
@@ -52,23 +54,6 @@ test_each_linux_shard_runs_its_own_slice_and_the_slices_are_the_whole_suite() {
 
 test_workflow_comment_describes_the_shards() {
   head -n 20 "$WORKFLOW" | grep -qi 'shard' || fail "the comment at the top of the workflow must describe the shards"
-}
-
-test_merge_gate_judges_the_run_by_its_overall_conclusion_only() {
-  local mg="$PLUGIN_ROOT/scripts/merge-gate.sh" branch=
-  # Job names are recorded, never matched on (failed jobs' logs are read
-  # only to name the failing tests, after the verdict).
-  grep -q 'select(.name' "$mg" && fail "merge-gate.sh must not select on a job name"
-  # The verdict is a case on the run's overall conclusion.
-  grep -qF 'conclusion=$(jq -r '"'"'.conclusion // ""'"'"' <<<"$view")' "$mg" \
-    || fail "the verdict must come from the run's overall .conclusion"
-  grep -qF 'case "$conclusion" in' "$mg" || fail "the verdict must be a case on \$conclusion"
-  # Its failure | timed_out branch, up to its ;;, records the run and is red.
-  branch=$(awk '/^ *failure \| timed_out\)/ {on=1} on {print} on && /;;/ {exit}' "$mg")
-  [ -n "$branch" ] || fail "no failure | timed_out branch in the verdict"
-  grep -qF 'record "$view" ""' <<<"$branch" || fail "a failed run must be recorded"
-  grep -qF 'return 7' <<<"$branch" || fail "a failed run must be red (exit 7)"
-  return 0
 }
 
 # --- flaky tests and the quarantine (#198) ---
@@ -163,7 +148,7 @@ test_a_pull_request_still_runs_the_macos_job() {
 # worker input: a run that names one differently could never be reused.
 test_this_repo_passes_no_worker_input_for_macos() {
   local got=""
-  got=$(cd "$PLUGIN_ROOT/../.." && "$PLUGIN_ROOT/scripts/config.sh" show --file .artisan-agent/config.yml | jq -c '.ci_gate.worker_inputs // {} | has("macos")')
+  got=$(cd "$REPO_ROOT" && "$PLUGIN_ROOT/scripts/config.sh" show --file .artisan-agent/config.yml | jq -c '.ci_gate.worker_inputs // {} | has("macos")')
   assert_eq false "$got" "ci_gate.worker_inputs sets macos in this repo's config"
 }
 
@@ -208,4 +193,17 @@ test_the_pool_is_picked_by_the_shared_picker_and_pick_final_never_picks_it_itsel
   assert_contains "$pick" 'RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}' "the picker gets the status token"
   assert_contains "$pick" "inputs.runner == 'home-wsl' && 'pool'" "runner=home-wsl forces the pool"
   assert_not_contains "$(wf_job pick-final)" 'self-hosted' "pick-final never picks the pool itself"
+}
+
+# --- this repo's own tests run in CI, outside the plugin (#563) ---
+
+test_the_linux_job_runs_this_repos_own_tests_once() {
+  local step=
+  # The step's block: from its "- name:" line to the next step.
+  step=$(linux_job | awk '/^      - name: Run this repo.s own tests/ {on=1; print; next} on && /^      - / {exit} on {print}')
+  [ -n "$step" ] || fail "the Linux job has no step running this repo's own tests"
+  grep -q 'plugins/artisan-agent/tests/run.sh tests$' <<<"$step" || fail "the step must run the repo-level tests/ through the plugin's harness"
+  # One shard only, and not skipped when that shard's plugin tests failed.
+  grep -qF 'if: ${{ !cancelled() && matrix.shard == 1 }}' <<<"$step" || fail "the step runs in shard 1 only, even after a red plugin test"
+  assert_not_contains "$(macos_job)" "run.sh tests" "the macOS job need not run the static workflow tests"
 }

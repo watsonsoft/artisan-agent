@@ -405,6 +405,16 @@ cmd_start() {
       printf '    $ %q run --file %q --out %q\n' "$PLUGIN_DIR/scripts/checks.sh" "$std" "$cout"
       printf '  Begin your notes with "no recorded checks: found <the commands>".\n'
     fi
+    # A journey-step ticket's built screenshots (#333): the verifier compares
+    # each with its design screenshot and lists what differs; the judge
+    # counts the stored files for the built-screenshot criterion.
+    local bsteps=""
+    bsteps=$(get --arg t "$t" '(.plan.tickets[$t].steps // []) | if type == "array" then map(strings) | join(", ") else "" end')
+    if [ -n "$bsteps" ] || jq -e '(.built_screenshots // []) | type == "array" and length > 0' "$result" >/dev/null 2>&1; then
+      printf -- '- Journey steps this ticket changes: %s. The worker'"'"'s built screenshots are in its record'"'"'s built_screenshots, stored in the run folder (%s): %s. A criterion about the built screenshot is judged for you from those files. Compare each with its step'"'"'s design screenshot, linked from the spec'"'"'s Experience section (the ticket'"'"'s Design: line names the design ticket that records it). List every difference you see in your verdict'"'"'s screenshot_differences, [{"step", "difference"}], one plain sentence each; [] when you see none or there is no design screenshot to compare with (say which in notes). Never decide whether it matches, and never fail a criterion for a difference: each one goes to the Human check, which judges by eye. No pixel diff.\n' \
+        "${bsteps:-not named in the plan}" "$RUN_DIR" \
+        "$(jq -r '[(.built_screenshots // [])[]? | objects | "\(.step // "?"): \((.files // []) | if type == "array" then join(" ") else tostring end)"] | if length == 0 then "none listed" else join("; ") end' "$result" 2>/dev/null || echo "the record is unreadable")"
+    fi
     printf -- '- A criterion only a person can verify (play, eyes, a real device, outside access; never one merely hard to test): mark it "met": "human" with evidence.why saying what only a person can do. It moves to a Human check and does not fail the ticket.\n'
     # The worker says no worker could meet these here (#186): the verifier
     # says whether it agrees, and an agreed one sends the ticket to an
@@ -450,6 +460,27 @@ cmd_start() {
     remove_worktree "$wt"
     apply '.tickets[$t].verifications[-1] |= (.verdict = "error" | .reason = $r)' --arg t "$t" --arg r "$SETUP_ERR"
     die "the verifier's worktree for #$t: $SETUP_ERR"
+  fi
+  # The page-script check (#268): when the diff changes an HTML page, its
+  # scripts are loaded (or the project's page_check_command runs) before the
+  # verifier starts. A red one is recorded with the verification, shown in the
+  # prompt, and fails every criterion at judge time.
+  local pcfile="$RUN_DIR/verify/page-check/$t.$v.json" pcrc=0
+  mkdir -p "$RUN_DIR/verify/page-check"
+  "$SCRIPT_DIR/page-check.sh" run --repo "$wt" --base "$base" --tip "$tip" --file "$MAIN/.artisan-agent/config.yml" \
+    >"$pcfile" 2>"$pcfile.err" || pcrc=$?
+  if [ "$pcrc" -gt 1 ] || ! jq -e '.passed | type == "boolean"' "$pcfile" >/dev/null 2>&1; then
+    tail -n 5 "$pcfile.err" 2>/dev/null | jq -Rs '{checked: false, ran: null, passed: true, pages: [], errors: [], skipped: "the page-script check itself failed: \(.)"}' >"$pcfile"
+  fi
+  apply '.tickets[$t].verifications[-1].page_check = ($pc[0])' --arg t "$t" --slurpfile pc "$pcfile" \
+    || die "could not record #$t's page-script check"
+  if [ "$(jq -r .checked "$pcfile")" = true ]; then
+    {
+      printf -- '- The page-script check (%s) ran on the changed page(s) %s: %s.%s It is judged for you: a red one fails every criterion.\n' \
+        "$(jq -r .ran "$pcfile")" "$(jq -r '[.pages[].file] | join(", ")' "$pcfile")" \
+        "$(jq -r 'if .passed then "passed" else "FAILED" end' "$pcfile")" \
+        "$(jq -r '.errors[] | " \(.file): \(.message)"' "$pcfile")"
+    } >>"$prompt"
   fi
   read_extra_args
   headless_args "$VERIFIER_TOOLS"
@@ -557,12 +588,14 @@ integration_seen() {
 
 # Moves the criteria (a JSON array) off ticket $1 into its Human check, one
 # split-human-check call each; prints the Human check's number.
-split_human_check() { # ticket criteria-json
+# With --add, each is an item added to the Human check as written, and
+# nothing comes off the agent ticket (#333: a built screenshot's difference).
+split_human_check() { # ticket criteria-json [--add]
   local c="" out="" hc="" n=0 i=0
   n=$(printf '%s' "$2" | jq length)
   while [ "$i" -lt "$n" ]; do
     c=$(printf '%s' "$2" | jq -r --argjson i "$i" '.[$i]')
-    out=$("$SCRIPT_DIR/to-plan.sh" split-human-check --repo "$(run_repo)" "$1" "$c") \
+    out=$("$SCRIPT_DIR/to-plan.sh" split-human-check --repo "$(run_repo)" ${3:+"$3"} "$1" "$c") \
       || die "could not split \"$c\" off #$1 into its Human check; nothing recorded, judge again"
     hc=$(printf '%s\n' "$out" | sed -n 's/^Human check #\([0-9][0-9]*\) for .*/\1/p' | tail -1)
     [ -n "$hc" ] || die "split-human-check named no Human check for #$1 ($out); judge again"
@@ -600,6 +633,10 @@ CONTRACT_FILTER='
          else empty end),
         (["mattpocock-skills:tdd", "mattpocock-skills:code-review"][] | select(. as $n | $sk | index($n) | not)
           | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ] end;
+  # What the verifier saw differ between a built screenshot and its design
+  # screenshot (#333): never a verdict; unsure, and the Human check decides.
+  def screenshot_differences: [($verdict.screenshot_differences // []) | if type == "array" then .[] else . end | objects
+    | {step: (.step // "" | tostring), difference: (.difference // "" | tostring)} | select(.difference | test("\\S"))];
   . as $s | $s.tickets[$t] as $k
   | process_failures($s; $k; $record) as $process
   | ([$acc[] | select(.met)] | length) as $met
@@ -622,7 +659,9 @@ CONTRACT_FILTER='
       tests: ($record.tests // null),
       integration: $integ,
       diff: {summary: $shortstat, files: $files},
-      unsure: ($record.unsure // []),
+      unsure: (($record.unsure // []) + [screenshot_differences[]
+        | "Built screenshot of \(if .step == "" then "a changed step" else .step end) differs from its design screenshot: \(.difference)"]),
+      screenshot_differences: screenshot_differences,
       decisions: ($record.decisions // []),
       cost: { worker_usd: (($k.attempt_costs // {}) | nums),
               verifier_usd: (($k.attempt_costs // {}) | vers),
@@ -650,10 +689,13 @@ say_again() { # ticket
         | "\($e.verdict) \($e.criteria_met)/\($e.criteria_total)"
           + (if $e.verdict != "pass" then " \($x.next // "blocked"): \([$e.acceptance[] | select((.met | not) and .human != true and .gate != true)
                  | select($x.next != "unmeetable" or .unmeetable.verifier_agrees == true) | .criterion] | first // ($e.process_failures // [])[0])"
-             else (if ($e.criteria_human // 0) == 0 then ""
+             else (($e.screenshot_differences // []) | length) as $d
+               | (if ($e.criteria_human // 0) == 0 then ""
                elif $e.human_check then ", \($e.criteria_human) to Human check #\($e.human_check)"
                else ", \($e.criteria_human) need a human check (no tracker ticket to split them into)" end)
                + (if ($e.criteria_after_merge // 0) == 0 then "" else " (\($e.criteria_after_merge) checked after merge)" end)
+               + (if $d == 0 or ($e.human_check // null) == null then ""
+                  else ", \($d) screenshot difference\(if $d == 1 then "" else "s" end) to Human check #\($e.human_check)" end)
                + (if ($e.criteria_gate // 0) == 0 then "" else ", \($e.criteria_gate) to the merge gate" end) end)
       end')
   echo "$line"
@@ -790,6 +832,27 @@ cmd_judge() {
   [ ! -f "$record" ] || record_json=$(jq -c 'if type == "object" then . else error("not an object") end' "$record" 2>/dev/null || echo "$record_json")
   acc=$(python3 -I "$SCRIPT_DIR/lib/criteria.py" align "$RUN_DIR/prompts/$id.$v.criteria.json" "$verdict" "$record") \
     || die "could not line the verdict up with #$t's criteria"
+  # The built-screenshot criterion (#333): judged from the run folder, not by
+  # the verifier. Met when every journey step the ticket changes (its plan
+  # entry's steps; with none, any one) has a built screenshot stored there,
+  # the files its evidence; unmet otherwise, naming the steps without one.
+  # Matching the design is the Human check's call (screenshot_differences).
+  local shots="" steps=""
+  shots=$("$SCRIPT_DIR/built-screenshot.sh" stored --run-dir "$RUN_DIR" --record "$record") \
+    || die "could not read #$t's built screenshots"
+  steps=$(get --arg t "$t" '(.plan.tickets[$t].steps // []) | if type == "array" then map(strings) else [] end | tojson')
+  acc=$(printf '%s' "$acc" | jq -c --argjson shots "$shots" --argjson steps "$steps" '
+    def name: split(": ") | last | ascii_downcase;
+    def has($s): any($shots[]; .step == $s or (.step | name) == ($s | name));
+    (if $steps == [] then (if $shots == [] then ["the changed step"] else [] end)
+     else [$steps[] | select(has(.) | not)] end) as $missing
+    | map(if (.criterion | test("built[- ]screenshot"; "i")) | not then .
+      elif $missing == [] then .met = true | del(.human) | del(.gate)
+        | .evidence = ((.evidence | objects // {}) + {screenshots: [$shots[].files[]]})
+      else .met = false | del(.human) | del(.gate)
+        | .evidence = ((.evidence | objects // {})
+            + {why: "no built screenshot stored in the run folder for \($missing | join(", ")) (built-screenshot.sh capture puts it there and in the record'"'"'s built_screenshots)"})
+      end)') || die "could not apply the built screenshots to #$t's criteria"
   # A red recorded check: every criterion marked met that cites it is unmet;
   # one no criterion cites leaves no criterion shown met, nor any left to a
   # Human check or the merge gate (a broken build is not passed on to the
@@ -815,6 +878,16 @@ cmd_judge() {
             end)
         end
     end') || die "could not apply the recorded checks to #$t's criteria"
+  # A red page-script check (#268): every criterion is unmet, with the page
+  # and the error as the evidence.
+  local pcheck=
+  pcheck=$(get --arg t "$t" '.tickets[$t].verifications[-1].page_check // null | tojson') || pcheck=null
+  acc=$(printf '%s' "$acc" | jq -c --argjson pc "$pcheck" '
+    if $pc == null or $pc.passed != false then . else
+      map(.met = false | del(.human) | del(.gate)
+        | .evidence = ((.evidence | objects // {})
+            + {why: ("page-script check failed: " + ($pc.errors | map("\(.file): \(.message)") | join("; ")))}))
+    end') || die "could not apply the page-script check to #$t's criteria"
   shortstat=$(git -C "$MAIN" diff --shortstat "$base...$commit" | sed 's/^ *//')
   files=$(git -C "$MAIN" diff --numstat "$base...$commit" \
     | awk -F '\t' '{ printf "%s%s +%s -%s", (NR > 1 ? ", " : ""), $3, $1, $2 }')
@@ -837,9 +910,10 @@ cmd_judge() {
   # records nothing: judge again (a crash just after the comment repeats it).
   # What the steps below judge the contract by, in one read (#185): the
   # verdict and acceptance it reads are never changed by the writes below.
-  local hc="" hcrit="" cverdict="" cagrees="" creason=""
-  state_fields "$contract" cverdict hcrit cagrees creason -- '[.verdict,
+  local hc="" hcrit="" hdiff="" cverdict="" cagrees="" creason=""
+  state_fields "$contract" cverdict hcrit hdiff cagrees creason -- '[.verdict,
       ([.acceptance[] | select(.human == true) | .criterion] | tojson),
+      ([.screenshot_differences[]? | "Built screenshot of \(if .step == "" then "a changed step" else .step end) matches its design screenshot by eye (the verifier saw: \(.difference))"] | tojson),
       ([.acceptance[] | select(.unmeetable.verifier_agrees == true)] | length),
       (([.acceptance[] | select((.met | not) and .human != true and .gate != true) | .criterion] | first) as $u
         | (if $u == null then "" else "the verifier found \(.criteria_total - .criteria_met - (.criteria_human // 0) - (.criteria_gate // 0)) of \(.criteria_total) criteria unmet, first: \($u)" end) as $unmet
@@ -855,14 +929,31 @@ cmd_judge() {
       jq --arg hc "$hc" '.human_check = $hc' "$contract" >"$contract.tmp" && mv "$contract.tmp" "$contract"
     fi
   fi
+  # Differences from the design screenshot (#333) join the Human check as
+  # items of their own; the agent ticket keeps its criteria. With no tracker
+  # ticket they stay in unsure, which says so.
+  if [ "$cverdict" = pass ] && [ "$hdiff" != "[]" ]; then
+    if [ -n "$tpath" ]; then
+      jq '.unsure += ["Its built screenshots differ from the design, and it has no tracker ticket to add them to: check them by eye in a Human check made by hand"]' \
+        "$contract" >"$contract.tmp" && mv "$contract.tmp" "$contract"
+    else
+      hc=$(split_human_check "$t" "$hdiff" --add) || exit 1
+      jq --arg hc "$hc" '.human_check = $hc' "$contract" >"$contract.tmp" && mv "$contract.tmp" "$contract"
+    fi
+  fi
 
   if [ -n "$hc" ]; then
     # Said on the agent ticket before the verdict is recorded, so a comment
     # that fails stops here and judging again posts it. Nothing is ticked for
     # them: they are the Human check's now.
     gh issue comment "$t" -R "$repo" --body "$(jq -r --arg hc "$hc" '
-      "The verifier marked \(.criteria_human) of this ticket'"'"'s criteria as needing a human check (only a person can verify them), so they moved to Human check #\($hc), for the next slice gate:",
-      "", (.acceptance[] | select(.human == true) | "- \(.criterion): \(.evidence.why // "no reason given")")' "$contract")" >/dev/null 2>&1 \
+      (if .criteria_human == 0 then empty else
+        "The verifier marked \(.criteria_human) of this ticket'"'"'s criteria as needing a human check (only a person can verify them), so they moved to Human check #\($hc), for the next slice gate:",
+        "", (.acceptance[] | select(.human == true) | "- \(.criterion): \(.evidence.why // "no reason given")") end),
+      (if (.screenshot_differences | length) == 0 then empty else
+        (if .criteria_human == 0 then empty else "" end),
+        "The verifier saw these differences between the built and design screenshots. Whether the build matches the design is for Human check #\($hc) to judge by eye:",
+        "", (.screenshot_differences[] | "- \(if .step == "" then "a changed step" else .step end): \(.difference)") end)' "$contract")" >/dev/null 2>&1 \
       || die "could not comment on #$t that its criteria moved to Human check #$hc; nothing recorded, judge again"
   fi
 

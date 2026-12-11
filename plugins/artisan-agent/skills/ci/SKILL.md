@@ -37,7 +37,7 @@ Only after approval, and only on a new repo: one with no CI of its own. A repo t
 2. **Each check is proven** with `project-setup.sh prove-check` against the committed harness, and recorded in `CODING_STANDARDS.md` `## Checks`. A check that can't be proven (its scanner isn't installed here, or it cannot fail) is recorded `unproven, because: …` with a line under `## Waivers`; it still runs and blocks in CI. A repo with no source gets coverage unproven with the waiver `no code yet`; rerunning this skill once code exists proves it.
 3. **Show the result** as one table from the JSON: category, command, proven or unproven and why, then `skipped` as recommendations. Name any `kept` file (already in the repo, so not overwritten).
 4. **Tickets for existing code.** `tickets` lists each source file that had no test. Once the Artisan agrees, file each as a `ready-for-agent` ticket in the project's tracker (`docs/agents/issue-tracker.md`); with no answer, file none.
-5. **Open the PR, when run alone.** `ci.sh pr` pushes the branch and opens one PR. Called from project setup, skip it: setup's own PR carries the branch.
+5. **Open the PR, when run alone.** `ci.sh pr` pushes the branch and opens one PR. It first rewrites the old config keys (`project-setup.sh migrate`: `team_guardrails_repo`, `ci_gate.fallback_host`, `runs_locally`) in a commit of their own. Called from project setup, skip it: setup's own PR carries the branch and the rewrite.
 
 `ci.sh build` refuses when `artisan/ci-harness` already exists, when a workflow file it would write is there, or when it can't install the dev dependencies.
 

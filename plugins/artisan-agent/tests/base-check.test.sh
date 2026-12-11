@@ -119,6 +119,22 @@ test_bc_a_red_gate_whose_rerun_passes_merges_files_a_flaky_finding_and_uses_no_a
   assert_eq "" "$(state_get '.base_park // empty')"
 }
 
+# #807: an urgent sync's merge returns through ship_urgent, which used to skip note_flaky.
+test_bc_a_flaky_gate_on_an_urgent_sync_still_files_the_flaky_finding() {
+  setup_ci
+  verified_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true | .tickets["1"].ci_retry = {pre: null, sha: null}'
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged flaky" "$(state_get '.tickets["1"] | "\(.status) \(.suite.base_check.verdict)"')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "urgent-shipped")] | length')" "it took the urgent branch"
+  assert_eq 1 "$(state_get '[.findings[] | select(.title | startswith("Flaky"))] | length')"
+  assert_contains "$(state_get '[.findings[] | select(.title | startswith("Flaky"))][0].title')" "tests/save.spec.ts:48 Save v3 › loads a v2 save"
+}
+
 # #791: with ci_gate.quarantine_file set, a flaky verdict quarantines each
 # failing test on the integration branch and files one fix ticket per test.
 flaky_with_quarantine() {
@@ -144,6 +160,7 @@ test_bc_a_flaky_gate_quarantines_each_failing_test_with_its_run_ticket_and_ci_ur
   n=$(jq -r --arg t "Flaky test: $RUNSH_TEST" 'select(.title == $t) | .number' "$FAKE_GH_DIR"/issue-*.json)
   [ -n "$n" ] || fail "no fix ticket for $RUNSH_TEST"
   assert_contains "$q" "$RUNSH_TEST #$n flaky in run r1, ticket #1, CI $CI_URL"
+  assert_not_contains "$q" "expires" "tests/run.sh's format has no expiry (#806)"
   assert_eq '[{"name":"needs-triage"}]' "$(jq -c .labels "$FAKE_GH_DIR/issue-$n.json")"
   assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$n.json")" "$CI_URL"
   # One fix ticket per quarantined test; the finding names only the others.
@@ -158,6 +175,17 @@ test_bc_a_flaky_gate_quarantines_each_failing_test_with_its_run_ticket_and_ci_ur
     "$(jq -r --arg t "$RUNSH_TEST" '.quarantined[] | select(.test == $t) | "\(.test) #\(.issue) \(.ticket) \(.url)"' "$RUN_DIR/state.json")"
 }
 
+test_bc_a_flaky_gate_on_an_urgent_sync_quarantines_the_failing_test() {
+  flaky_with_quarantine
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].urgent = true | .tickets["1"].ci_retry = {pre: null, sha: null}'
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "urgent-shipped")] | length')" "it took the urgent branch"
+  assert_contains "$(git -C "$PROJECT" show run/r1:tests/quarantine.txt)" "$RUNSH_TEST #"
+  assert_eq 1 "$(state_get '.quarantined | length')"
+}
+
 test_bc_a_second_flake_of_a_test_comments_on_its_open_fix_ticket() {
   flaky_with_quarantine
   echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
@@ -168,6 +196,85 @@ test_bc_a_second_flake_of_a_test_comments_on_its_open_fix_ticket() {
   assert_eq 1 "$(jq -s --arg t "Flaky test: $RUNSH_TEST" '[.[] | select(.title == $t)] | length' "$FAKE_GH_DIR"/issue-*.json)"
   assert_contains "$(cat "$FAKE_GH_DIR/comments-40.md")" "$CI_URL"
   assert_contains "$(git -C "$PROJECT" show run/r1:tests/quarantine.txt)" "$RUNSH_TEST #40 flaky in run r1"
+}
+
+# #806: a quarantine file in templates/ci/quarantine-check.sh's format gets
+# lines in that format, with an expiry date, and names with spaces.
+TEMPLATE_HEADER="# Known-flaky tests: they run but can't fail the gate until their entry expires.
+# One entry per line: <test> <owner ticket> expires <YYYY-MM-DD> <why>"
+flaky_with_template_quarantine() {
+  setup_ci
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.quarantine_file = "quarantine.txt"'
+  verified_ticket
+  # The list is on the integration branch, as ci.sh build seeds it.
+  local wt=
+  wt=$(git -C "$PROJECT" worktree list --porcelain | awk '/^worktree /{w=substr($0, 10)} $0 == "branch refs/heads/run/r1" {print w}')
+  printf '%s\n' "$TEMPLATE_HEADER" ${1:+"$1"} >"$wt/quarantine.txt"
+  git_quiet -C "$wt" add quarantine.txt
+  git_quiet -C "$wt" commit -m "quarantine list"
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+}
+
+test_bc_a_flaky_gate_writes_template_lines_quarantine_check_accepts_with_an_expiry_date() {
+  flaky_with_template_quarantine
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  local q= n= today= expires= list="$TEST_TMPDIR/quarantine.txt"
+  q=$(git -C "$PROJECT" show run/r1:quarantine.txt)
+  printf '%s\n' "$q" >"$list"
+  today=$(date -u +%Y-%m-%d)
+  expires=$(jq -rn 'now + 30 * 86400 | strftime("%Y-%m-%d")')
+  # A Playwright name with spaces is quarantined, the template's way.
+  n=$(jq -r --arg t "Flaky test: $SAVE_TEST" 'select(.title == $t) | .number' "$FAKE_GH_DIR"/issue-*.json)
+  [ -n "$n" ] || fail "no fix ticket for $SAVE_TEST"
+  assert_contains "$q" "$SAVE_TEST #$n expires $expires flaky in run r1, ticket #1, CI $CI_URL"
+  assert_contains "$q" "$RUNSH_TEST #"
+  assert_contains "$q" "$TEMPLATE_HEADER"
+  # quarantine-check.sh reads every line, and excuses the test until the date.
+  assert_status 0 env QUARANTINE_TODAY="$today" bash "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" --list "$list" check
+  assert_contains "$(QUARANTINE_TODAY=$expires N=$SAVE_TEST bash "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" --list "$list" \
+    run -- sh -c 'printf "%s\n" "$N" >"$QUARANTINE_FAILED"; exit 1')" "QUARANTINED $SAVE_TEST #$n: failed"
+  local after=
+  after=$(jq -rn 'now + 31 * 86400 | strftime("%Y-%m-%d")')
+  assert_status 1 env QUARANTINE_TODAY="$after" bash "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" --list "$list" check
+  # Every failing test was quarantined, so no flaky finding is left.
+  assert_eq 0 "$(state_get '[.findings[]? | select(.title | startswith("Flaky"))] | length')"
+  assert_eq 3 "$(state_get '.quarantined | length')"
+}
+
+test_bc_an_empty_list_beside_the_copied_quarantine_check_gets_template_lines() {
+  setup_ci
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.quarantine_file = "quarantine.txt"'
+  verified_ticket
+  local wt= q=
+  wt=$(git -C "$PROJECT" worktree list --porcelain | awk '/^worktree /{w=substr($0, 10)} $0 == "branch refs/heads/run/r1" {print w}')
+  # ci.sh build copies the check beside the list; this list has lost its header.
+  mkdir -p "$wt/.artisan-agent/ci"
+  cp "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" "$wt/.artisan-agent/ci/"
+  : >"$wt/quarantine.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "quarantine check"
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  q=$(git -C "$PROJECT" show run/r1:quarantine.txt)
+  printf '%s\n' "$q" >"$TEST_TMPDIR/quarantine.txt"
+  assert_contains "$q" "$SAVE_TEST #"
+  assert_status 0 bash "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" --list "$TEST_TMPDIR/quarantine.txt" check
+}
+
+test_bc_a_second_flake_in_template_format_comments_and_adds_no_second_line() {
+  flaky_with_template_quarantine "$SAVE_TEST #41 expires 2999-01-01 earlier flake"
+  jq -n --arg t "Flaky test: $SAVE_TEST" '{number: 41, title: $t, body: "", state: "open", labels: []}' \
+    >"$FAKE_GH_DIR/issue-41.json"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_contains "$(cat "$FAKE_GH_DIR/comments-41.md")" "$CI_URL"
+  assert_eq 1 "$(git -C "$PROJECT" show run/r1:quarantine.txt | grep -cF "$SAVE_TEST #")"
 }
 
 test_bc_a_test_that_fails_on_both_tries_is_not_quarantined() {

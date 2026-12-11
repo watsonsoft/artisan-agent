@@ -62,6 +62,43 @@ state_pid_alive() {
   return 0
 }
 
+# A worker's session (#792, #805): run-ticket.sh starts the session in a
+# process group of its own and keeps its id in <worker-dir>/session.pgid. A
+# runner killed by SIGKILL or the OOM killer leaves that group running, and
+# the session may still rewrite its result, so a dead runner pid alone never
+# means the session ended.
+#
+# state_session_group worker-dir: prints the group id; fails when there is
+# none or it can't be read.
+state_session_group() {
+  local pgid=
+  pgid=$(cat "$1/session.pgid" 2>/dev/null) || return 1
+  state_is_uint "$pgid" || return 1
+  printf '%s\n' "$pgid"
+}
+
+# state_session_pids worker-dir: the live (not zombie) processes of the
+# session's group, one per line; nothing when there is no group.
+state_session_pids() {
+  local pgid= p=
+  pgid=$(state_session_group "$1") || return 0
+  for p in $(pgrep -g "$pgid" 2>/dev/null || true); do
+    state_pid_alive "$p" && printf '%s\n' "$p"
+  done
+  return 0
+}
+
+# state_session_alive worker-dir [runner-pid]: true while the runner (the
+# pid given, else the one in <worker-dir>/runner.pid) or any process of its
+# session's group lives. The one liveness check sweep, classify-worker,
+# budget, lever and move share.
+state_session_alive() {
+  local pid="${2-}"
+  [ $# -ge 2 ] || pid=$(cat "$1/runner.pid" 2>/dev/null) || pid=
+  state_pid_alive "$pid" && return 0
+  [ -n "$(state_session_pids "$1")" ]
+}
+
 # The run's waiter (#237): while `wave.sh wait` waits on an orchestrator it
 # keeps "<pid> <orchestrator-id> <attempt>" in the run folder's waiter.pid.
 state_waiter_path() { printf '%s/waiter.pid\n' "$1"; }
@@ -527,7 +564,7 @@ STATE_JQ_DEFS='
     (.plan.attempts_per_ticket + (.tickets[$t].extra_attempts // 0)) as $max
     | .tickets[$t] as $tk
     | (($kind == "not-completed") and (($tk.auto_retry // null) == $tk.attempts)) as $retry_failed
-    | (($tk.attempts - (($tk.steering // []) | length)) >= $max or $retry_failed) as $gate
+    | (($tk.attempts - (($tk.steering // []) | length) - (($tk.requeues // []) | length)) >= $max or $retry_failed) as $gate
     | .tickets[$t] |= (
         .failures += [{attempt: .attempts, reason: $reason, at: $at}
                       + (if $kind == null then {} else {kind: $kind} end)
@@ -651,6 +688,15 @@ STATE_JQ_DEFS='
       .steering = ((.steering // []) + [{attempt: .attempts, note: $note, at: $at}])
       | .pid = null | .status = "queued")
     | event({event: "steered", ticket: $t, attempt: .tickets[$t].attempts, note: $note}; $at);
+  # Lost with its orchestrator (#824): a host restart or the orchestrator
+  # process group dying killed the worker too. The ticket goes back to queued
+  # and the lost attempt is kept in requeues, not failures, so it uses none of
+  # its attempts.
+  def requeued($t; $cause; $at):
+    .tickets[$t] |= (
+      .requeues = ((.requeues // []) + [{attempt: .attempts, reason: $cause, at: $at}])
+      | .pid = null | .status = "queued")
+    | event({event: "requeued", ticket: $t, attempt: .tickets[$t].attempts, reason: $cause}; $at);
   # Work added to a running run (#76): the ticket joins the scope with its
   # estimate, and the run budget grows by the estimate plus the overrun
   # allowance. $r is the approved request: ticket, model, estimate_usd, title?,
