@@ -275,6 +275,33 @@ test_the_freshest_reading_wins_whichever_source_it_comes_from() {
   assert_contains "$out" "ok 5h 30% 7d 40%"
 }
 
+# A runner killed by SIGKILL leaves its session's group running (#805): that
+# session is still spending, so it counts as a running worker.
+test_a_session_group_outliving_its_runner_counts_as_running() {
+  setup_budget
+  rm -f "$ARTISAN_USAGE_FILE"
+  local dead= grp=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  set -m
+  sleep 347 >/dev/null 2>&1 &
+  grp=$!
+  set +m
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .tickets["2"] |= (.status = "in_flight" | .attempts = 1 | .pid = $pid | .dispatched_at = 1 | .deadline_at = 9999999999)' \
+    --argjson pid "$dead"
+  mkdir -p "$RUN_DIR/workers/2.1"
+  echo "$grp" >"$RUN_DIR/workers/2.1/session.pgid"
+  local out=
+  out=$("$B" usage "$RUN_DIR" || true)
+  kill -KILL "-$grp" 2>/dev/null || true
+  wait "$grp" 2>/dev/null || true
+  assert_contains "$out" "park unknown"
+  out=$("$B" usage "$RUN_DIR")
+  assert_contains "$out" "ok no fresh usage reading"
+}
+
 test_workers_running_and_no_fresh_reading_parks_unknown_but_nothing_running_does_not() {
   setup_budget
   # Nothing running: a stale status line, a stale worker reading, or none at
