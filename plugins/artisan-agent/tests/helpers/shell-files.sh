@@ -13,7 +13,7 @@ shell_files() {
       *.sh) printf '%s\n' "$f" ;;
       *.*) ;;
       *) first=
-         IFS= read -r first < "$f" 2>/dev/null || true
+         IFS= read -r first 2>/dev/null < "$f" || true
          case "$first" in '#!'*bash*|'#!'*/sh|'#!'*/sh' '*|'#!'*'env sh'*) printf '%s\n' "$f" ;; esac ;;
     esac
   done < <(find "$1" -type f ! -path '*/.git/*')

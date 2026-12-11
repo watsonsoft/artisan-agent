@@ -2,7 +2,7 @@
 # On bash 4+ a bare `local x` leaves x unset, not empty, so reading it under
 # `set -u` on a path that never assigns it dies on Linux and passes on the Mac
 # (#127: move.sh broke CI that way). Declare `local x=` instead.
-# Bash 3.2-safe: awk and find only.
+# Bash 3.2-safe.
 
 LINT="$TESTS_DIR/helpers/bare-local.awk"
 . "$TESTS_DIR/helpers/shell-files.sh"

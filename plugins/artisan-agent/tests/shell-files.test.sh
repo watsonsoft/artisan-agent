@@ -26,6 +26,19 @@ $d/bin/sh-flag
 $d/scripts/a.sh" "$out"
 }
 
+# An unreadable file is skipped without a word on stderr, as head 2>/dev/null
+# did in bare-local's old copy.
+test_shell_files_skips_an_unreadable_file_quietly() {
+  local d="$TEST_TMPDIR/locked" out= err="$TEST_TMPDIR/err"
+  mkdir -p "$d"
+  printf '#!/bin/bash\n' > "$d/tool"
+  chmod 000 "$d/tool"
+  out=$(shell_files "$d" 2>"$err")
+  chmod 644 "$d/tool"
+  assert_eq "" "$out"
+  assert_eq "" "$(cat "$err")"
+}
+
 # The case reads the file's name, not its path: a dot in a folder name (a
 # worktree such as p717-1210-761.1) would hide every extensionless file (#761).
 test_shell_files_finds_extensionless_scripts_under_a_dotted_folder() {
