@@ -646,6 +646,8 @@ run_advisory() {
   left=$(get -r 'if .plan.budget_usd == null then "" else (.plan.budget_usd - (.costs.total_usd // 0)) | . * 100 | floor / 100 end')
   if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then
     why="the run's budget has \$$left left"
+  elif ! why=$(headless_check_add_dirs --add-dir "$RUN_DIR" 2>&1); then
+    : # the run folder sits under a .claude/ folder: why says so
   else
     if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi
     secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }')
