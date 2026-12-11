@@ -283,6 +283,14 @@ _Avoid_: module, zone
 An automated test of the work, such as a test suite, typecheck or lint, which must be shown to fail before anyone trusts it.
 _Avoid_: gate (for automated checks)
 
+**Test selection**:
+The tests a change runs in place of the full suite, at hand-in or at a merge gate: the tests that name what it changed, the guard tests, and those an independent judge adds for indirect effects.
+_Avoid_: affected tests, partial suite
+
+**Change risk**:
+How far a change reaches, judged low, medium or high; it decides whether its test selection may stand in for the full suite. A path's floor can raise it, never lower it.
+_Avoid_: risk tier, risk level (beside risk gate)
+
 **Capability**:
 A thing a machine has that a check can need: its detected OS (`macos`, `linux`, `windows`) or a name declared in `host.json` at machine setup, such as `docker` or `ksp`. A check whose `needs` this machine lacks runs on CI. `ci` is never a machine's capability, and a CI provider has provider features, not capabilities.
 _Avoid_: feature, trait, requirement, tag, label (for what a machine has)
