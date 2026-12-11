@@ -2663,12 +2663,14 @@ base_red_line() {
   get -r '.base_park | "\(.label // "#\(.ticket)")'"'"'s merge gate failed tests the base fails too: the base is red: \(.tests), run \(.run_id)\(if .url then " (\(.url))" else "" end)"'
 }
 
-# quarantine_template file: 0 when the quarantine file is in
+# quarantine_template worktree file: 0 when the quarantine file is in
 # templates/ci/quarantine-check.sh's "<test> <ticket> expires <YYYY-MM-DD>
 # <why>" format (#806): a line of it, entry or comment, names an expiry, as
-# the list ci.sh build seeds does. Else it is in tests/run.sh's format.
+# the list ci.sh build seeds does, or it has no entry yet and ci.sh build's
+# copy of the check is in the worktree. Else it is in tests/run.sh's format.
 quarantine_template() {
-  grep -qE 'expires[[:space:]]+(<YYYY-MM-DD>|[0-9]{4}-[0-9]{2}-[0-9]{2})' "$1" 2>/dev/null
+  grep -qE 'expires[[:space:]]+(<YYYY-MM-DD>|[0-9]{4}-[0-9]{2}-[0-9]{2})' "$2" 2>/dev/null && return 0
+  [ -f "$1/.artisan-agent/ci/quarantine-check.sh" ] && ! grep -qvE '^[[:space:]]*(#|$)' "$2" 2>/dev/null
 }
 
 # How long a quarantine line in the template's format lives (#806).
@@ -2702,7 +2704,7 @@ quarantine_flaky() {
   repo=$(run_repo); url=$(jq -r '.url // ""' <<<"$r"); run=$(jq -r '.run_id // ""' <<<"$r")
   open=$(gh issue list -R "$repo" --state open --limit 10000 --json number,title 2>/dev/null) || open='[]'
   mkdir -p "$(dirname "$wt/$qf")"; touch "$wt/$qf"
-  if quarantine_template "$wt/$qf"; then
+  if quarantine_template "$wt" "$wt/$qf"; then
     named='^[^[:space:]](.*[^[:space:]])?$'
     expires=$(jq -rn --argjson d "$QUARANTINE_DAYS" 'now + $d * 86400 | strftime("%Y-%m-%d")')
   fi

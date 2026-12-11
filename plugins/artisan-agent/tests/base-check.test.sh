@@ -217,6 +217,29 @@ test_bc_a_flaky_gate_writes_template_lines_quarantine_check_accepts_with_an_expi
   assert_eq 3 "$(state_get '.quarantined | length')"
 }
 
+test_bc_an_empty_list_beside_the_copied_quarantine_check_gets_template_lines() {
+  setup_ci
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate.quarantine_file = "quarantine.txt"'
+  verified_ticket
+  local wt= q=
+  wt=$(git -C "$PROJECT" worktree list --porcelain | awk '/^worktree /{w=substr($0, 10)} $0 == "branch refs/heads/run/r1" {print w}')
+  # ci.sh build copies the check beside the list; this list has lost its header.
+  mkdir -p "$wt/.artisan-agent/ci"
+  cp "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" "$wt/.artisan-agent/ci/"
+  : >"$wt/quarantine.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "quarantine check"
+  echo hello.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  echo success >"$FAKE_GH_DIR/ci-rerun-outcome"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  q=$(git -C "$PROJECT" show run/r1:quarantine.txt)
+  printf '%s\n' "$q" >"$TEST_TMPDIR/quarantine.txt"
+  assert_contains "$q" "$SAVE_TEST #"
+  assert_status 0 bash "$PLUGIN_ROOT/templates/ci/quarantine-check.sh" --list "$TEST_TMPDIR/quarantine.txt" check
+}
+
 test_bc_a_second_flake_in_template_format_comments_and_adds_no_second_line() {
   flaky_with_template_quarantine "$SAVE_TEST #41 expires 2999-01-01 earlier flake"
   jq -n --arg t "Flaky test: $SAVE_TEST" '{number: 41, title: $t, body: "", state: "open", labels: []}' \
