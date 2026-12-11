@@ -113,10 +113,19 @@ start_worker() {
   printf '%s\n' "$!"
 }
 
+# Each recorded pid is killed at most once, and only while it is still a
+# stand-in's sleep: a stand-in already gone leaves its pid free for reuse, and
+# under a loaded suite pids wrap within minutes, so a kill by number would end
+# another suite's process (a concurrent verify.sh start, #798). Tests that call
+# this mid-test and again on EXIT (gate-actions) re-killed every earlier pid.
 kill_workers() {
   local pid=
   [ -f "$TEST_TMPDIR/.workers" ] || return 0
-  for pid in $(cat "$TEST_TMPDIR/.workers"); do kill -KILL "$pid" 2>/dev/null || true; done
+  for pid in $(cat "$TEST_TMPDIR/.workers"); do
+    [ "$(ps -o args= -p "$pid" 2>/dev/null)" = "sleep 347" ] || continue
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  : >"$TEST_TMPDIR/.workers"
 }
 
 state_sum() { cksum <"$RUN_DIR/state.json"; }

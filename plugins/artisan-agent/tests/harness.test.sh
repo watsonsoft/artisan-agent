@@ -498,3 +498,23 @@ T
   assert_contains "$out" "FAIL sample: test_b_always_fails"
   assert_contains "$out" "0 passed, 1 failed, 1 flaky"
 }
+
+# kill_workers (helpers/run-state.sh) ends the worker stand-ins a test started,
+# and only those. A recorded pid whose process has ended may by now be another
+# process's: under a loaded suite pids wrap within minutes, and a kill by number
+# then ends some other suite's process, such as a concurrent verify.sh start
+# (#798). Here a decoy holds a recorded pid, as a reused pid would.
+test_kill_workers_ends_its_workers_and_spares_a_process_that_reused_a_recorded_pid() {
+  . "$TESTS_DIR/helpers/run-state.sh"
+  local w= decoy=
+  w=$(start_worker)
+  sleep 346 >/dev/null 2>&1 &
+  decoy=$!
+  printf '%s\n' "$decoy" >>"$TEST_TMPDIR/.workers"
+  kill_workers
+  local i=0
+  while kill -0 "$w" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -0 "$w" 2>/dev/null && fail "the worker outlived kill_workers"
+  kill -0 "$decoy" 2>/dev/null || fail "kill_workers killed a process it never started"
+  kill -KILL "$decoy" 2>/dev/null || true
+}
