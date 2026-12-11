@@ -358,8 +358,7 @@ test_a_worker_hung_after_its_result_is_stopped_at_its_deadline_and_its_result_ta
 start_session_group() { # a stand-in session in its own process group; prints its pgid
   local grp=
   set -m
-  sleep 347 >/dev/null 2>&1 &
-  grp=$!
+  start_holder grp
   set +m
   printf '%s\n' "$grp" >>"$TEST_TMPDIR/.workers"
   printf '%s\n' "$grp"

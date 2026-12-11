@@ -2,7 +2,6 @@
 # ARTISAN_MACHINE names each clone, so one machine can play both.
 
 . "$TESTS_DIR/helpers/run-state.sh"
-. "$TESTS_DIR/helpers/holder.sh"
 
 # two_machines: PROJECT is machine "laptop" with run r1 started (integration
 # worktree, one commit on it); CLONE is machine "host", a clone of the remote.

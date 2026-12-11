@@ -2,7 +2,6 @@
 # A fake `gh` over a folder tracker; nothing reaches GitHub.
 
 . "$TESTS_DIR/helpers/run-state.sh"
-. "$TESTS_DIR/helpers/holder.sh"
 
 C="$SCRIPTS/chats.sh"
 

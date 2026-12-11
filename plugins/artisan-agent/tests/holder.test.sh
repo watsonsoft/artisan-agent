@@ -45,3 +45,17 @@ test_a_killed_holder_is_reaped_by_wait_and_its_pid_is_dead() {
   wait "$p" 2>/dev/null || true
   ! kill -0 "$p" 2>/dev/null || fail "holder $p still answers kill -0 after kill and wait"
 }
+
+# is_holder tells a holder from any other process, such as one that reused a
+# holder's pid after it ended (#798), by its command line alone.
+test_is_holder_knows_a_holder_and_no_other_process() {
+  local p="" other=""
+  start_holder p
+  sleep 30 >/dev/null 2>&1 &
+  other=$!
+  is_holder "$p" || fail "is_holder missed holder $p"
+  ! is_holder "$other" || fail "is_holder took sleep $other for a holder"
+  kill "$p" "$other"
+  wait "$p" "$other" 2>/dev/null || true
+  ! is_holder "$p" || fail "is_holder took dead pid $p for a holder"
+}

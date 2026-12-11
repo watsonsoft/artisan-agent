@@ -5,7 +5,6 @@
 # reaches GitHub.
 
 . "$TESTS_DIR/helpers/run-state.sh"
-. "$TESTS_DIR/helpers/holder.sh"
 . "$PLUGIN_ROOT/scripts/lib/state-lib.sh"   # STATE_JQ_DEFS, for gave_up_on_3
 
 A="$PLUGIN_ROOT/scripts/gate-action.sh"
