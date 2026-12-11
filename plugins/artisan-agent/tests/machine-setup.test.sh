@@ -577,6 +577,46 @@ test_init_drafts_a_team_design_file_and_says_where_to_land_it_by_pr() {
   assert_not_contains "$out" "land it"
 }
 
+# The starter Agent standards repo (#560): drafted beside the team design file, only when missing.
+check_lines() { # the "- " lines under the check headings of a standards file
+  awk '/^## /{on=($0=="## Check categories"||$0=="## Check tools")} on&&/^- /' "$1"
+}
+
+test_init_drafts_a_starter_agent_standards_repo_and_prints_where() {
+  seed_machine
+  local out= d="$CLAUDE_CONFIG_DIR/artisan-agent-drafts/agent-standards"
+  out=$("$SCRIPT" init)
+  [ -d "$d" ] || fail "no starter Agent standards repo at $d"
+  assert_contains "$out" "$d"
+  assert_contains "$out" "by PR"
+  # the catalogue: every starter category and pick, in the sections ci.sh plan reads
+  assert_eq "$(check_lines "$PLUGIN_ROOT/templates/ci/starter-standards.md")" "$(check_lines "$d/CODING_STANDARDS.md")"
+  assert_contains "$(cat "$d/CODING_STANDARDS.md")" "- any, secrets: \`gitleaks CLI\`"
+  # the runner rules
+  assert_contains "$(cat "$d/CODING_STANDARDS.md")" "## Runner rules"
+  assert_contains "$(cat "$d/CODING_STANDARDS.md")" "Deploy jobs never run on a shared self-hosted pool"
+  assert_contains "$(cat "$d/CODING_STANDARDS.md")" "Fork pull requests never run on self-hosted runners"
+  # the GitHub Actions starter, where ci.sh build looks for it
+  assert_eq "$(cat "$PLUGIN_ROOT/templates/ci/github-actions/ci.yml")" "$(cat "$d/ci/github-actions/ci.yml")"
+  # team config defaults that config.sh can read
+  assert_contains "$(cat "$d/.artisan-agent/config.yml")" "max_agents:"
+  assert_eq "5" "$("$PLUGIN_ROOT/scripts/config.sh" get max_agents --file "$d/.artisan-agent/config.yml" --project-only)"
+  # a rerun neither overwrites the draft nor repeats the offer
+  echo "edited" >"$d/CODING_STANDARDS.md"
+  out=$("$SCRIPT" init)
+  assert_eq "edited" "$(cat "$d/CODING_STANDARDS.md")"
+  assert_not_contains "$out" "$d"
+}
+
+test_init_leaves_a_partly_removed_standards_draft_alone() {
+  seed_machine
+  local d="$CLAUDE_CONFIG_DIR/artisan-agent-drafts/agent-standards"
+  mkdir -p "$d"
+  echo "mine" >"$d/README.md"
+  "$SCRIPT" init >/dev/null
+  [ ! -e "$d/CODING_STANDARDS.md" ] || fail "init wrote into an existing draft folder"
+}
+
 # Alias skills (#374): the bare name of a replaced upstream skill runs the artisan-agent version.
 seed_alias_list() { # one real replacement, one that does not exist, one a personal skill may hold
   ALIAS_LIST="$TEST_TMPDIR/replaced.list"

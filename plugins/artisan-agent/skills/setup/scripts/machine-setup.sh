@@ -113,6 +113,25 @@ design_team() {
   printf '# Team design standards\n\nTeam level: these apply to every product the team builds. A product'"'"'s own design standards win a contradiction; these win over an individual'"'"'s. Personas live at product level only.\n\n## Where the design system lives\n\nPointers only, never copies: a path or a link per line.\n\n## UX conventions\n\nHow the team'"'"'s products behave: patterns to follow and ones to avoid.\n\n## Accessibility floor\n\n## Always ask\n\nDesign choices that must always come back to the Artisan.\n'
 }
 
+# standards_starter dir: the starter Agent standards repo, laid out where the pipeline reads it:
+# CODING_STANDARDS.md with the starter catalogue (the sections ci.sh plan reads) and the runner
+# rules, ci/github-actions/ with the starter workflow (ci.sh build), and the team config defaults
+# in .artisan-agent/config.yml (config.sh), from the plugin's own defaults.
+standards_starter() {
+  local dir=$1 tpl="$HERE/../../../templates"
+  mkdir -p "$dir/ci/github-actions" "$dir/.artisan-agent"
+  {
+    printf '# Team coding standards\n\nTeam level: these apply to every product the team builds. A product'"'"'s own standards win a contradiction; these win over an individual'"'"'s. Drafted from the plugin'"'"'s starter catalogue: change a pick to the team'"'"'s own, or add a stack.\n\n'
+    sed -n '/^## Check categories$/,$p' "$tpl/ci/starter-standards.md"
+    printf '\n## Runner rules\n\n- Deploy jobs never run on a shared self-hosted pool.\n- Fork pull requests never run on self-hosted runners.\n'
+  } >"$dir/CODING_STANDARDS.md"
+  cp "$tpl/ci/github-actions/ci.yml" "$dir/ci/github-actions/ci.yml"
+  {
+    printf '# .artisan-agent/config.yml in the Agent standards repo: the team config defaults.\n#\n# A key a project leaves empty takes its value from here, before the plugin'"'"'s own\n# default. Drafted from the plugin'"'"'s defaults: keep the keys the team sets and\n# delete the rest.\n\n'
+    sed '1,/^$/d' "$tpl/config.yml"
+  } >"$dir/.artisan-agent/config.yml"
+}
+
 cmd_init() {
   local f= path= paths="" ident="" did=0 tools_rc=0 draft=
   cmd_check || tools_rc=1   # report now, still set up; the exit status stays non-zero at the end
@@ -152,6 +171,13 @@ cmd_init() {
     mkdir -p "$(dirname "$draft")"
     design_team >"$draft"
     echo "changed: drafted a team design file at $draft; land it by PR as DESIGN_STANDARDS.md at the root of the Agent standards repo (agent_standards_repo in the project config); projects read it at the point of use, below the product's own"
+  fi
+  # The starter Agent standards repo (#560), on the same terms: drafted here, never written to
+  # another repo. An existing folder is the Artisan's, even with files missing from it.
+  draft=$CFG/artisan-agent-drafts/agent-standards
+  if [ ! -e "$draft" ]; then
+    standards_starter "$draft"
+    echo "changed: drafted a starter Agent standards repo at $draft (check categories, tool picks, the GitHub Actions starter, runner rules, team config defaults); land it by PR in the team's Agent standards repo and name that repo in agent_standards_repo in each project's config"
   fi
   json autoupdate "$CFG"
   [ "$tools_rc" = 0 ] || echo "setup finished, but jq or perl is missing (see above); install it before running workers" >&2
