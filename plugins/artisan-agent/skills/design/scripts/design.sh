@@ -104,8 +104,8 @@
 #   again: what is already gone is skipped and a closed ticket is left closed.
 #   Refuses (1) while the prototype worker is still running.
 #
-# Runs in the product repo (any checkout of it). GH_BIN stands in for gh;
-# ARTISAN_CLAUDE_BIN for claude.
+# Runs in the product repo (any checkout of it). GH_BIN stands in for gh (not for the ticket's creation, which
+# tracker.sh does with the gh on PATH); ARTISAN_CLAUDE_BIN for claude.
 # Exit status: 0 done; 1 failed (why on stderr); 2 bad usage.
 # (journey: exit 1 when the feature branch is missing or checked out elsewhere.)
 

@@ -30,8 +30,8 @@
 #       sweep) run it. With nothing queued it does nothing, offline.
 #
 # Kinds on the board (work that outlives the run): plan, finding, recommendation,
-# human-check, rework, split, recommendation, design (a design in progress, which
-# runs for days: skills/design/scripts/design.sh). Kinds off it (run plumbing that closes inside
+# human-check, rework, split, design (a design in progress, which runs for days:
+# skills/design/scripts/design.sh). Kinds off it (run plumbing that closes inside
 # the run): gate (review, risk, exception, overrun and end gates), question.
 #
 # --run-dir defaults to ARTISAN_RUN_DIR (set for the sessions a run launches).
