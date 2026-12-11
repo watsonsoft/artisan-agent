@@ -547,7 +547,7 @@ def pt_lines(body):
 
 def split_human_check(req):
     """The text half of split-human-check. In: {agent, agent_title, agent_body,
-    criterion, hc_body (or null)}. Out: {criterion, title,
+    criterion, hc_body (or null), add (optional)}. Out: {criterion, title,
     agent_body, hc_body}, where a body is null when it needs no change. Moving
     a criterion that has already moved changes nothing."""
     agent, abody = str(req["agent"]), req.get("agent_body") or ""
@@ -557,8 +557,17 @@ def split_human_check(req):
     on_agent = [c for _, c in ac_lines(abody)]
     on_agent += [c for _, c in pt_lines(abody) if c not in on_agent]
     on_hc = [c for _, c in ac_lines(hbody)] if hbody else []
+    if req.get("add"):
+        # An item that is no criterion of the agent ticket (#333): it goes to
+        # the Human check as written, and nothing comes off the agent ticket.
+        crit = str(req["criterion"]).strip()
+        if not crit:
+            raise Refusal("nothing to add to #%s's Human check" % agent)
+        on_agent = []
+    else:
+        crit = None
     try:
-        crit = match_criterion(on_agent, req["criterion"], agent)
+        crit = crit or match_criterion(on_agent, req["criterion"], agent)
     except Refusal:
         if not on_hc:
             raise
@@ -584,7 +593,7 @@ def split_human_check(req):
         else:
             lines += ["", "## Acceptance criteria", "", "- [ ] " + crit]
         out["hc_body"] = "\n".join(lines)
-    gone = sorted(set(i for i, c in ac_lines(abody) + pt_lines(abody) if c == crit))
+    gone = [] if req.get("add") else sorted(set(i for i, c in ac_lines(abody) + pt_lines(abody) if c == crit))
     if gone:
         lines = abody.split("\n")
         del lines[gone[0]]

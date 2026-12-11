@@ -55,6 +55,8 @@ When the work needs a test at a public boundary the ticket does not name (a new 
 
 Run the test files that cover your change as you go, and once more when the ticket is built; the full suite comes once, in step 5. Commit.
 
+**A journey-step ticket also proves each changed step with a built screenshot** (#333). When your brief names the journey steps the ticket changes, capture each from your build once it is built, with the command your brief gives (`${CLAUDE_PLUGIN_ROOT}/scripts/built-screenshot.sh capture --run-dir <run folder> --ticket <t> --attempt <n> --step "<step>"`). It runs the product's capture command and stores the screenshot in the run folder, never in a commit. Put each entry it prints in the record's `built_screenshots`. The judge counts a stored screenshot as the evidence for the ticket's built-screenshot criterion; whether it matches the design is the Human check's call, not yours. A capture that fails is a setup failure when the capture command can't run here: say so in `notes`.
+
 ## 3. Record the decisions you made alone
 
 A notable decision is one the Artisan might have made differently: every new seam; every judgement-call smell you left unchanged (step 4); every reading you chose of an ambiguous acceptance criterion, unless the decision is open (below); every easy-to-reverse matter of taste you picked (controversy criteria 4, 6 and 7). Meeting the brief, fixing bugs, closing test gaps and refactors inside the agreed design are not notable decisions; leave them out.
