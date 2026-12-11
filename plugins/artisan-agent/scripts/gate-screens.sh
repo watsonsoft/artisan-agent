@@ -65,7 +65,7 @@ design_file() { # step -> file name or empty
       done
 }
 
-# Put each file on the screenshots branch; prints its link or nothing.
+# The branch the run's built screenshots are uploaded to.
 screens_branch() { printf 'ci/%s-screenshots\n' "$RUN_ID"; }
 ensure_branch() { # repo branch
   local repo=$1 branch=$2 db="" sha=""
