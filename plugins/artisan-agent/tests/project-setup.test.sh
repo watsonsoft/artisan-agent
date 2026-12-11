@@ -1004,3 +1004,54 @@ test_scan_names_a_subjects_file_it_cannot_read() {
   echo '[1]' >"$P/docs/adr/subjects.json"
   assert_contains "$("$PS" scan "$P")" "$(printf 'adr-subjects\tunreadable')"
 }
+
+# A project written before #538 renamed three keys (#561).
+seed_old_keys() {
+  mkdir -p "$P/.artisan-agent"
+  printf 'agent_standards_repo:\nteam_guardrails_repo: acme/standards\nci_gate:\n  workflow: ci.yml\n  fallback_host: build-box\nmax_agents: 3\n' >"$P/.artisan-agent/config.yml"
+  printf '# Coding standards\n\n## Checks\n\n- `make test`: proven to fail on 2026-01-01, breaking: a test (runs_locally: always)\n- `make mac`: proven to fail on 2026-01-01, breaking: a build (runs_locally: mac)\n- `make e2e`: proven to fail on 2026-01-01, breaking: a flow (runs_locally: never)\n' >"$P/CODING_STANDARDS.md"
+  git -C "$P" add -A && git -C "$P" commit -q -m "old keys" && git -C "$P" push -q origin main
+}
+
+test_old_keys_keep_working_until_a_rerun_rewrites_them() {
+  seed
+  seed_old_keys
+  assert_eq '"build-box"' "$(cd "$P" && "$PLUGIN_ROOT/scripts/config.sh" get ci_gate.fallback_host)"
+  assert_eq '"acme/standards"' "$(cd "$P" && "$PLUGIN_ROOT/scripts/config.sh" get agent_standards_repo)"
+  assert_contains "$(cd "$P" && "$PLUGIN_ROOT/scripts/checks.sh" list)" "make mac"
+}
+
+test_a_rerun_rewrites_every_old_key_in_the_pr() {
+  seed
+  seed_old_keys
+  local out; out=$(run_setup)
+  assert_contains "$out" "changed: team_guardrails_repo is now agent_standards_repo"
+  assert_contains "$out" "changed: ci_gate.fallback_host moved to suite_host"
+  assert_contains "$out" "changed: runs_locally is now needs in 3 checks"
+  local c; c=$(branch_file .artisan-agent/config.yml)
+  assert_not_contains "$c" "team_guardrails_repo"
+  assert_not_contains "$c" "fallback_host"
+  assert_contains "$c" "agent_standards_repo: acme/standards"
+  assert_contains "$c" "workflow: ci.yml"
+  assert_contains "$c" "max_agents: 3"
+  local s; s=$(branch_file CODING_STANDARDS.md)
+  assert_not_contains "$s" "runs_locally"
+  assert_contains "$s" 'breaking: a build (needs: macos)'
+  assert_contains "$s" 'breaking: a flow (needs: ci)'
+  assert_not_contains "$s" 'a test (needs'
+  assert_eq build-box "$(jq -r .suite_host "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
+  merge_setup_pr
+  out=$(run_setup)
+  assert_not_contains "$out" "changed: team_guardrails_repo"
+  assert_contains "$out" "unchanged: no old config keys"
+}
+
+test_a_rerun_keeps_a_suite_host_the_machine_already_names() {
+  seed
+  seed_old_keys
+  "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host other-box >/dev/null
+  local out; out=$(run_setup)
+  assert_contains "$out" "kept: this machine's suite_host is other-box"
+  assert_not_contains "$(branch_file .artisan-agent/config.yml)" "fallback_host"
+  assert_eq other-box "$(jq -r .suite_host "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
+}

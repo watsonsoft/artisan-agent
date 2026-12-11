@@ -115,6 +115,19 @@ test_run_alone_the_skill_opens_its_own_pr() {
   grep -q 'pr create' "$TEST_TMPDIR/gh.log" || fail "no PR was opened"
 }
 
+test_the_pr_a_rerun_opens_rewrites_old_config_keys() {
+  setup
+  build
+  printf 'max_agents: 3\nci_gate:\n  fallback_host: build-box\n' >"$R/.artisan-agent/config.yml"
+  git -C "$R" add -A && git -C "$R" commit -qm "old key"
+  local gh="$TEST_TMPDIR/gh"
+  printf '#!/usr/bin/env bash\necho https://example.com/pr/1\n' >"$gh"; chmod +x "$gh"
+  export HOME="$TEST_TMPDIR/home" CLAUDE_CONFIG_DIR="$TEST_TMPDIR/home/.claude"; mkdir -p "$HOME"
+  GH_BIN="$gh" "$CI" pr --repo "$R" >/dev/null || fail "ci.sh pr failed"
+  assert_eq "max_agents: 3
+ci_gate:" "$(git -C "$TEST_TMPDIR/origin.git" show artisan/ci-harness:.artisan-agent/config.yml)"
+}
+
 test_the_gate_has_a_lockfile_for_npm_ci_even_with_no_dev_dependencies() {
   setup
   build

@@ -350,6 +350,14 @@ def pr(repo, gh):
     if git(repo, "rev-parse", "--abbrev-ref", "HEAD") != BRANCH:
         raise BuildError("not on %s: run ci.sh build first" % BRANCH)
     base = (git(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False) or "refs/remotes/origin/main").rsplit("/", 1)[-1]
+    # Old config keys are rewritten in this PR (#561); the keys read as before until then.
+    migrate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "setup", "scripts", "project-setup.sh")
+    p = run(["bash", migrate, "migrate", repo], repo)
+    if p.returncode:
+        raise BuildError("migrating the old config keys failed: %s" % p.stderr.strip())
+    if git(repo, "status", "--porcelain"):
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "Rewrite the old config keys")
     git(repo, "push", "-q", "-u", "origin", BRANCH)
     body = ("The CI harness from /artisan-agent:ci: the test runner and its smoke test, coverage at the floor, "
             "linters, type checker, scanners, the quarantine list and the starter workflow (third-party actions "
