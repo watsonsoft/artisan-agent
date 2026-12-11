@@ -1024,17 +1024,17 @@ test_old_keys_keep_working_until_a_rerun_rewrites_them() {
 test_a_rerun_rewrites_every_old_key_in_the_pr() {
   seed
   seed_old_keys
-  local out; out=$(run_setup)
+  local out=; out=$(run_setup)
   assert_contains "$out" "changed: team_guardrails_repo is now agent_standards_repo"
   assert_contains "$out" "changed: ci_gate.fallback_host moved to suite_host"
   assert_contains "$out" "changed: runs_locally is now needs in 3 checks"
-  local c; c=$(branch_file .artisan-agent/config.yml)
+  local c=; c=$(branch_file .artisan-agent/config.yml)
   assert_not_contains "$c" "team_guardrails_repo"
   assert_not_contains "$c" "fallback_host"
   assert_contains "$c" "agent_standards_repo: acme/standards"
   assert_contains "$c" "workflow: ci.yml"
   assert_contains "$c" "max_agents: 3"
-  local s; s=$(branch_file CODING_STANDARDS.md)
+  local s=; s=$(branch_file CODING_STANDARDS.md)
   assert_not_contains "$s" "runs_locally"
   assert_contains "$s" 'breaking: a build (needs: macos)'
   assert_contains "$s" 'breaking: a flow (needs: ci)'
@@ -1050,7 +1050,7 @@ test_a_rerun_keeps_a_suite_host_the_machine_already_names() {
   seed
   seed_old_keys
   "$PLUGIN_ROOT/skills/setup/scripts/machine-setup.sh" suite-host other-box >/dev/null
-  local out; out=$(run_setup)
+  local out=; out=$(run_setup)
   assert_contains "$out" "kept: this machine's suite_host is other-box"
   assert_not_contains "$(branch_file .artisan-agent/config.yml)" "fallback_host"
   assert_eq other-box "$(jq -r .suite_host "$CLAUDE_CONFIG_DIR/artisan-agent/host.json")"
