@@ -750,11 +750,11 @@ cmd_migrate() { # WT: rewrite the keys #538 renamed, in files of WT only (#561);
     fi
     # With an Agent standards repo named, a top-level key equal to the plugin default masks the
     # standards repo's value (#568): remove it, in the PR for the Artisan to accept or revert.
-    if [ -n "$(sed -n 's/^\(agent_standards_repo\|team_guardrails_repo\):[[:space:]]*\([^[:space:]#].*\)$/\2/p' "$f" | head -1 | tr -d "\"' ")" ]; then
+    if [ -n "$(sed -nE 's/^(agent_standards_repo|team_guardrails_repo):[[:space:]]*([^[:space:]#].*)$/\2/p' "$f" | head -1 | tr -d "\"' ")" ]; then
       drop=$(jq -nr --argjson d "$("$ROOT/scripts/config.sh" defaults)" --argjson p "$(python3 -I "$ROOT/scripts/lib/yaml-subset.py" "$f")" \
         '$p | to_entries[] | select(.key != "agent_standards_repo" and .key != "team_guardrails_repo" and .value != null and .value == $d[.key]) | .key') || die "cannot read $f"
       if [ -n "$drop" ]; then
-        awk -v keys="$drop" 'BEGIN { n = split(keys, a, "\n"); for (i = 1; i <= n; i++) k[a[i]] = 1 }
+        MIGRATE_DROP=$drop awk 'BEGIN { n = split(ENVIRON["MIGRATE_DROP"], a, "\n"); for (i = 1; i <= n; i++) k[a[i]] = 1 }
           /^[^#[:space:]]/ { key = $0; sub(/:.*/, "", key); skip = (key in k); if (skip) next; print; next }
           skip && /^[[:space:]]/ { next }
           { skip = 0; print }' "$f" >"$tmp"
