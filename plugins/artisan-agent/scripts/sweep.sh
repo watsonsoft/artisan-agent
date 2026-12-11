@@ -17,7 +17,9 @@
 #      Until then the worker may still rewrite it, so it stays in flight.
 #   2. an exit record results/<ticket>.<attempt>.exit.json and no result -> failed attempt
 #   3. past its deadline -> the worker is stopped, failed attempt
-#   4. its runner pid and its session's process group are gone -> failed attempt
+#   4. its runner pid and its session's process group are gone -> failed attempt,
+#      unless the run's orchestrator vanished or crashed too (a host restart):
+#      then requeued, no attempt used, event `requeued` (#824)
 # Two requests are read from files the chat leaves while a wave holds the
 # lock (scripts/lever.sh): an attempt the Artisan stopped
 # (steering/<ticket>.<attempt>.json) is steering, not a failed attempt, and
@@ -185,6 +187,17 @@ RESULT_FILTER="$STATE_JQ_DEFS"'
 IN_FLIGHT_ROWS='([.tickets | to_entries[] | select(.value.status == "in_flight")
     | "\(.key)\u001f\(.value.pid // "")\u001f\(.value.attempts)\u001f\(.value.deadline_at // "")\n"] | add // "")'
 
+# lost_with_orchestrator: the run's latest orchestrator ended as vanished or
+# crashed (classify-worker.sh on it), so its workers died with it (#824).
+lost_with_orchestrator() {
+  local o="" cls=""
+  o=$(jq -r '(.orchestrators // []) | last | if . == null then "" else "\(.id) \(.attempt)" end' "$tmp" 2>/dev/null) || return 1
+  [ -n "$o" ] || return 1
+  # shellcheck disable=SC2086
+  cls=$("$SCRIPT_DIR/classify-worker.sh" "$RUN_DIR" $o 2>/dev/null) || return 1
+  case "$cls" in "failed vanished"*|"failed crashed"*) return 0 ;; *) return 1 ;; esac
+}
+
 sweep() {
   local file= tmp= now= tickets= t= status= pid= attempt= deadline= result= exit_record= session_cost=
   file=$(state_file "$RUN_DIR")
@@ -312,6 +325,10 @@ sweep() {
         # (#805): steering, not a failure.
         step "$STATE_JQ_DEFS"'steered($t; $note; $now)' --arg t "$t" --argjson now "$now" \
           --arg note "$(jq -r '.note // ""' "$RUN_DIR/steering/$t.$attempt.json")"
+      elif lost_with_orchestrator; then
+        # The orchestrator is gone too, with no exit record (vanished) or a
+        # crashed one: a host restart, not this worker's failure (#824).
+        step "$STATE_JQ_DEFS"'requeued($t; $cause; $now)' --arg t "$t" --arg cause host-restart --argjson now "$now"
       else
         step "$FAIL_FILTER" --arg t "$t" --arg reason "worker gone without a result or exit record" --argjson now "$now"
       fi
