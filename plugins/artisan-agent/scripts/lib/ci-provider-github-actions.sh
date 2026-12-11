@@ -512,7 +512,7 @@ op_apply_ruleset() {
 op_create_repo() {
   local push=()
   git -C "$1" rev-parse -q --verify HEAD >/dev/null && push=(--push)
-  gh repo create "$2" "--$3" --source "$1" --remote origin "${push[@]}" >/dev/null
+  gh repo create "$2" "--$3" --source "$1" --remote origin ${push[@]+"${push[@]}"} >/dev/null
 }
 
 # transfer-command SLUG OWNER: the command that moves SLUG to OWNER. Printed

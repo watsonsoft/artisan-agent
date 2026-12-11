@@ -47,6 +47,7 @@ jobs:
     steps:
       - run: npm run lint
   test:
+    name: Unit tests
     runs-on: ubuntu-latest
     steps:
       - run: npm test
@@ -70,7 +71,7 @@ test_show_lists_the_ruleset_and_the_pr_settings_that_differ_and_changes_nothing(
   assert_eq '["pr-settings","ruleset"]' "$(jq -c '[.changes[].id] | sort' <<<"$out")"
   assert_eq '[{"setting":"auto_merge","current":true,"wanted":false},{"setting":"delete_branch_on_merge","current":false,"wanted":true},{"setting":"merge_commits","current":false,"wanted":true}]' \
     "$(jq -c '.changes[] | select(.id == "pr-settings") | .differences | sort_by(.setting)' <<<"$out")"
-  assert_eq '{"pull_request":true,"required_approvals":0,"required_checks":["lint","test"],"block_force_push":true,"block_deletion":true}' \
+  assert_eq '{"pull_request":true,"required_approvals":0,"required_checks":["Unit tests","lint"],"block_force_push":true,"block_deletion":true}' \
     "$(jq -c '.changes[] | select(.id == "ruleset") | .wanted' <<<"$out")"
   assert_eq null "$(jq -c '.changes[] | select(.id == "ruleset") | .current' <<<"$out")"
   assert_eq '' "$(writes)" "show writes nothing outside the repo"
@@ -97,7 +98,7 @@ test_apply_applies_the_approved_ruleset_and_pr_settings_through_the_adapter() {
   assert_eq '["~DEFAULT_BRANCH"]' "$(jq -c .conditions.ref_name.include <<<"$body")"
   assert_eq '["deletion","non_fast_forward","pull_request","required_status_checks"]' "$(jq -c '[.rules[].type] | sort' <<<"$body")"
   assert_eq 1 "$(jq '.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count' <<<"$body")"
-  assert_eq '["lint","test"]' "$(jq -c '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]' <<<"$body")"
+  assert_eq '["Unit tests","lint"]' "$(jq -c '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]' <<<"$body")" "a named job's check is its name"
 }
 
 test_an_approval_for_one_change_applies_only_that_change() {
@@ -112,7 +113,7 @@ test_a_ruleset_already_as_wanted_and_team_pr_settings_are_no_change() {
   seed
   echo '{"allow_merge_commit":true,"delete_branch_on_merge":true,"allow_auto_merge":false,"visibility":"private","owner":{"login":"team-org"}}' >"$G/repo.json"
   echo '[{"id":7,"name":"artisan-agent default branch"}]' >"$G/rulesets.json"
-  echo '{"id":7,"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"},{"type":"pull_request","parameters":{"required_approving_review_count":0}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"lint"}]}}]}' >"$G/ruleset-7.json"
+  echo '{"id":7,"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"},{"type":"pull_request","parameters":{"required_approving_review_count":0}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Unit tests"},{"context":"lint"}]}}]}' >"$G/ruleset-7.json"
   assert_eq '[]' "$(show | jq -c .changes)"
 }
 
@@ -144,6 +145,10 @@ test_a_folder_with_no_remote_is_offered_a_private_repo_in_the_organization() {
   git -C "$P" remote remove origin
   out=$(show)
   assert_eq no-remote "$(jq -r .repo.state <<<"$out")"
+  assert_eq '["NPM_TOKEN"]' "$(jq -c '[.secrets[].name]' <<<"$out")"
+  answers '{"ci_gate_workflow":"ci.yml"}'
+  assert_eq '["gh secret set NPM_TOKEN --repo OWNER/NAME"]' "$(show | jq -c '[.secrets[].command]')" "with no repo yet, the secrets are still listed"
+  answers '{"team_org":"team-org","ci_gate_workflow":"ci.yml"}'
   assert_eq '{"id":"create-repo","repo":"team-org/proj","visibility":"private"}' "$(jq -c '.changes[] | select(.id == "create-repo")' <<<"$out")"
   apply >/dev/null
   assert_eq '' "$(writes)" "no repo is created without approval"
@@ -179,6 +184,11 @@ jobs:
     runs-on: self-hosted
     steps:
       - run: make
+  step-guard-only:
+    runs-on: self-hosted
+    steps:
+      - run: make
+        if: github.repository == 'team-org/proj'
   deploy:
     runs-on: self-hosted
     steps:
@@ -190,7 +200,7 @@ jobs:
       - run: ./deploy.sh
 EOF
   out=$(show)
-  assert_eq '[{"job":"build","rule":"fork-prs-on-self-hosted"},{"job":"deploy","rule":"deploy-on-self-hosted"},{"job":"deploy","rule":"deploy-without-environment"},{"job":"deploy","rule":"fork-prs-on-self-hosted"},{"job":"deploy-prod","rule":"deploy-environment-unprotected"}]' \
+  assert_eq '[{"job":"build","rule":"fork-prs-on-self-hosted"},{"job":"deploy","rule":"deploy-on-self-hosted"},{"job":"deploy","rule":"deploy-without-environment"},{"job":"deploy","rule":"fork-prs-on-self-hosted"},{"job":"deploy-prod","rule":"deploy-environment-unprotected"},{"job":"step-guard-only","rule":"fork-prs-on-self-hosted"}]' \
     "$(jq -c '[.flags[] | select(.file == ".github/workflows/deploy.yml") | {job, rule}] | sort_by(.job, .rule)' <<<"$out")"
   assert_eq '[]' "$(jq -c '[.flags[] | select(.file == ".github/workflows/ci.yml")]' <<<"$out")"
   echo '{"protection_rules":[{"type":"required_reviewers"}]}' >"$G/env-production.json"

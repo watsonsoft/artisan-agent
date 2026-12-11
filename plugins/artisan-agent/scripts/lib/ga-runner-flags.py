@@ -56,12 +56,14 @@ def flags(path, name):
     out = []
     for job, body in blocks(top.get("jobs", ["jobs:"]), 1, 0).items():
         text = "\n".join(body)
-        m =re.search(r"^\s*runs-on\s*:(.*(?:\n\s+-.*)*)", text, re.M)
+        m = re.search(r"^\s*runs-on\s*:(.*(?:\n\s+-.*)*)", text, re.M)
         runs_on = m.group(1) if m else ""
         self_hosted = "self-hosted" in runs_on
-        guard = re.search(r"^\s{1,8}if\s*:(.*)$", text, re.M)
+        # only the job's own if: (at its keys' indent), never a step's
+        keys = min((indent(l) for l in body[1:] if l.strip()), default=0)
+        guard = re.search(r"^ {%d}if\s*:(.*)$" % keys, text, re.M)
         guarded = guard is not None and OWN_REPO.search(guard.group(1)) is not None
-        env = re.search(r"^\s{1,8}environment\s*:\s*(\S.*)?$", text, re.M)
+        env = re.search(r"^ {%d}environment\s*:\s*(\S.*)?$" % keys, text, re.M)
         steps = "\n".join(l for l in body if re.match(r"^\s*(-\s*)?(run|uses|name)\s*:", l))
         deploys = DEPLOY.search(job) is not None or DEPLOY.search(steps) is not None
         row = {"file": name, "job": job}

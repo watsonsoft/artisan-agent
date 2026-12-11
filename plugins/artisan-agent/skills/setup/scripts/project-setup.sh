@@ -779,7 +779,7 @@ outside_plan() { # repo answers -> the plan JSON
     wf=$("$ROOT/scripts/config.sh" get ci_gate --file "$cfg" | jq -r '.workflow // ""')
   fi
   if [ -n "$wf" ]; then
-    checks=$(provider_op gate-jobs "$repo" "$wf" | jq -c '[.[] | select(.blocks) | .id] | sort') ||
+    checks=$(provider_op gate-jobs "$repo" "$wf" | jq -c '[.[] | select(.blocks) | .name // .id] | sort') ||
       die "could not read the gate workflow $wf's jobs"
   fi
   if slug=$(provider_op repo-id "$repo" origin) && [ -n "$slug" ]; then
@@ -794,7 +794,7 @@ outside_plan() { # repo answers -> the plan JSON
   else
     state=no-remote slug=
     [ -z "$org" ] || slug=$org/$(basename "$(cd "$repo" && pwd)")
-    [ -z "$slug" ] || secrets=$(provider_op secrets "$repo" "$slug")
+    secrets=$(provider_op secrets "$repo" "${slug:-OWNER/NAME}")
   fi
   flags=$(provider_op runner-flags "$repo" ${slug:+"$slug"}) || die "could not read the workflows' runners"
   jq -nc --arg state "$state" --arg slug "$slug" --arg vis "$vis" --argjson approvals "$approvals" \
