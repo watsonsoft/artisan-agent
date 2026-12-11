@@ -116,20 +116,48 @@ design_team() {
 # standards_starter dir: the starter Agent standards repo, laid out where the pipeline reads it:
 # CODING_STANDARDS.md with the starter catalogue (the sections ci.sh plan reads) and the runner
 # rules, ci/github-actions/ with the starter workflow (ci.sh build), and the team config defaults
-# in .artisan-agent/config.yml (config.sh), from the plugin's own defaults.
+# in .artisan-agent/config.yml (config.sh). The config keys are commented out at the plugin's
+# defaults, so landing the draft unchanged pins nothing: a key the team sets is one it uncomments.
 standards_starter() {
   local dir=$1 tpl="$HERE/../../../templates"
   mkdir -p "$dir/ci/github-actions" "$dir/.artisan-agent"
   {
     printf '# Team coding standards\n\nTeam level: these apply to every product the team builds. A product'"'"'s own standards win a contradiction; these win over an individual'"'"'s. Drafted from the plugin'"'"'s starter catalogue: change a pick to the team'"'"'s own, or add a stack.\n\n'
+    # the line formats, then the catalogue
+    sed -n '/^A category line/p' "$tpl/ci/starter-standards.md"
+    echo
     sed -n '/^## Check categories$/,$p' "$tpl/ci/starter-standards.md"
     printf '\n## Runner rules\n\n- Deploy jobs never run on a shared self-hosted pool.\n- Fork pull requests never run on self-hosted runners.\n'
   } >"$dir/CODING_STANDARDS.md"
   cp "$tpl/ci/github-actions/ci.yml" "$dir/ci/github-actions/ci.yml"
-  {
-    printf '# .artisan-agent/config.yml in the Agent standards repo: the team config defaults.\n#\n# A key a project leaves empty takes its value from here, before the plugin'"'"'s own\n# default. Drafted from the plugin'"'"'s defaults: keep the keys the team sets and\n# delete the rest.\n\n'
-    sed '1,/^$/d' "$tpl/config.yml"
-  } >"$dir/.artisan-agent/config.yml"
+  cat >"$dir/.artisan-agent/config.yml" <<'YAML'
+# .artisan-agent/config.yml in the Agent standards repo: the team config defaults.
+#
+# A key a project leaves empty takes its value from here, before the plugin's own
+# default. Each key below is commented out at the plugin's default, so nothing is
+# pinned until the team uncomments a key and sets its own value. Every key and
+# what it means: templates/config.yml in the artisan-agent plugin.
+
+# Workers in flight at once.
+# max_agents: 5
+
+# Failed attempts allowed before a ticket is blocked.
+# attempts_per_ticket: 2
+
+# Minutes a merge gate's CI run may take before a ticket is proposed to bring it back under.
+# merge_gate_minutes_limit: 6
+
+# Days before a deferred gate comes back for review.
+# deferral_review_days: 30
+
+# Occurrences of a lesson before it is proposed as a guardrail.
+# evidence_threshold: 3
+
+# The CI provider and how long a gate run may take.
+# ci_gate:
+#   provider: github-actions
+#   timeout_minutes: 30
+YAML
 }
 
 cmd_init() {

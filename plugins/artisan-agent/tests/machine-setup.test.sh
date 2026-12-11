@@ -599,8 +599,13 @@ test_init_drafts_a_starter_agent_standards_repo_and_prints_where() {
   # the GitHub Actions starter, where ci.sh build looks for it
   assert_eq "$(cat "$PLUGIN_ROOT/templates/ci/github-actions/ci.yml")" "$(cat "$d/ci/github-actions/ci.yml")"
   # team config defaults that config.sh can read
-  assert_contains "$(cat "$d/.artisan-agent/config.yml")" "max_agents:"
-  assert_eq "5" "$("$PLUGIN_ROOT/scripts/config.sh" get max_agents --file "$d/.artisan-agent/config.yml" --project-only)"
+  # team config defaults: offered, readable by config.sh, and pinning nothing until the team sets a key
+  local cfg="$d/.artisan-agent/config.yml"
+  assert_contains "$(cat "$cfg")" "# merge_gate_minutes_limit: 6"
+  assert_not_contains "$(cat "$cfg")" "host_configured"
+  assert_eq "$("$PLUGIN_ROOT/scripts/config.sh" defaults)" "$("$PLUGIN_ROOT/scripts/config.sh" show --file "$cfg" --project-only)"
+  # the line formats a team needs to edit its picks
+  assert_contains "$(cat "$d/CODING_STANDARDS.md")" "A pick line is"
   # a rerun neither overwrites the draft nor repeats the offer
   echo "edited" >"$d/CODING_STANDARDS.md"
   out=$("$SCRIPT" init)
@@ -608,7 +613,7 @@ test_init_drafts_a_starter_agent_standards_repo_and_prints_where() {
   assert_not_contains "$out" "$d"
 }
 
-test_init_leaves_a_partly_removed_standards_draft_alone() {
+test_init_leaves_an_existing_standards_draft_folder_alone() {
   seed_machine
   local d="$CLAUDE_CONFIG_DIR/artisan-agent-drafts/agent-standards"
   mkdir -p "$d"
