@@ -36,7 +36,7 @@ fake_ssh() {
   cat >"$TEST_TMPDIR/bin/ssh" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
-[ -n "${FAKE_SSH_UP:-}" ] || { echo "ssh: connect to host home-wsl port 22: Operation timed out" >&2; exit 255; }
+[ -n "${FAKE_SSH_UP:-}" ] || { echo "ssh: connect to host suite-box port 22: Operation timed out" >&2; exit 255; }
 for last; do :; done
 exec sh -c "$last"
 SH
@@ -45,7 +45,7 @@ SH
 }
 
 OUT= RC=
-ws_run() { RC=0; OUT=$(cd "$W" && "$WS" run --host home-wsl --log "$TEST_TMPDIR/suite.log" "$@" 2>"$TEST_TMPDIR/ws.err") || RC=$?; }
+ws_run() { RC=0; OUT=$(cd "$W" && "$WS" run --host suite-box --log "$TEST_TMPDIR/suite.log" "$@" 2>"$TEST_TMPDIR/ws.err") || RC=$?; }
 
 test_ws_reachable_runs_the_full_suite_there_on_the_workers_commit() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
@@ -54,8 +54,8 @@ test_ws_reachable_runs_the_full_suite_there_on_the_workers_commit() {
   assert_eq "$(git -C "$W" rev-parse HEAD)" "$(cat "$TEST_TMPDIR/ran")" "the suite ran on the worker's commit"
   [ "$(git -C "$P" rev-parse HEAD)" != "$(cat "$TEST_TMPDIR/ran")" ] || fail "ran on the main checkout's branch"
   case $(cat "$TEST_TMPDIR/ran-in") in "$W"|"$P") fail "ran in a local checkout, not a clone on the host" ;; esac
-  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "home-wsl true"
-  assert_eq "home-wsl true true 10 0 ./suite.sh" \
+  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "suite-box true"
+  assert_eq "suite-box true true 10 0 ./suite.sh" \
     "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed) \(.counts.failed) \(.command)"' <<<"$OUT")"
   assert_eq "$(git -C "$W" rev-parse HEAD)" "$(jq -r .commit <<<"$OUT")"
   assert_eq "10 passed, 0 failed" "$(jq -r .summary <<<"$OUT")"
@@ -77,7 +77,7 @@ test_ws_unreachable_runs_nothing_and_says_to_run_guard_and_covering_tests_here()
   assert_eq 17 "$RC" "$OUT"
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the full suite ran though the PC is unreachable"
   assert_eq "local false" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
-  assert_contains "$(jq -r .why <<<"$OUT")" "home-wsl did not answer ssh"
+  assert_contains "$(jq -r .why <<<"$OUT")" "suite-box did not answer ssh"
   assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
 }
 
@@ -195,20 +195,20 @@ test_ws_a_silent_suite_that_exits_1_is_red_not_a_fallback() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   ws_run --command "exit 1"
   assert_eq 7 "$RC" "$OUT"
-  assert_eq "home-wsl true false" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+  assert_eq "suite-box true false" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
 }
 
 # #423: the preflight wave.sh launch runs before it dispatches anyone. The
 # recorded suite starts on the host and is given a few seconds: failing in
 # them is a host whose build is broken (dotnet not on PATH in a
 # non-interactive shell), which would fail every worker the same way.
-ws_preflight() { RC=0; OUT=$(cd "$P" && "$WS" preflight --host home-wsl --log "$TEST_TMPDIR/pre.log" "$@" 2>"$TEST_TMPDIR/ws.err") || RC=$?; }
+ws_preflight() { RC=0; OUT=$(cd "$P" && "$WS" preflight --host suite-box --log "$TEST_TMPDIR/pre.log" "$@" 2>"$TEST_TMPDIR/ws.err") || RC=$?; }
 
 test_ws_preflight_a_suite_that_fails_within_seconds_is_a_broken_host() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   ws_preflight --command "echo 'dotnet: command not found' >&2; exit 127"
   assert_eq 7 "$RC" "$OUT"
-  assert_eq "home-wsl false" "$(jq -r '"\(.where) \(.ok)"' <<<"$OUT")"
+  assert_eq "suite-box false" "$(jq -r '"\(.where) \(.ok)"' <<<"$OUT")"
   assert_contains "$(jq -r .why <<<"$OUT")" "failed within"
   assert_contains "$(jq -r .tail <<<"$OUT")" "dotnet: command not found"
   assert_eq "$(git -C "$P" rev-parse HEAD)" "$(jq -r .commit <<<"$OUT")"
@@ -218,7 +218,7 @@ test_ws_preflight_a_suite_still_running_after_its_seconds_is_a_working_host() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   ws_preflight --seconds 1 --command "sleep 5; exit 1"
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.ok)"' <<<"$OUT")"
+  assert_eq "suite-box true" "$(jq -r '"\(.where) \(.ok)"' <<<"$OUT")"
 }
 
 test_ws_preflight_runs_the_recorded_suite_on_the_checkouts_commit() {
@@ -278,10 +278,10 @@ test_ws_preflight_without_timeout_stops_a_suite_still_running_after_its_seconds(
 # ARTISAN_SUITE_HOST_NAMES (a machine setting) lists the host's name.
 test_ws_on_the_suite_host_it_runs_locally_in_a_fresh_clone_with_no_ssh() {
   setup_project; fake_ssh; unset FAKE_SSH_UP
-  export ARTISAN_SUITE_HOST_NAMES="other-name home-wsl"
+  export ARTISAN_SUITE_HOST_NAMES="other-name suite-box"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true true 10" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed)"' <<<"$OUT")"
+  assert_eq "suite-box true true 10" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed)"' <<<"$OUT")"
   assert_eq "$(git -C "$W" rev-parse HEAD)" "$(cat "$TEST_TMPDIR/ran")" "ran on the worker's commit"
   case $(cat "$TEST_TMPDIR/ran-in") in "$W"|"$P") fail "ran in the worktree, not a fresh clone" ;; esac
   [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called on the suite host: $(cat "$FAKE_SSH_LOG")"
@@ -300,7 +300,7 @@ test_ws_the_hostname_alone_makes_the_machine_the_suite_host() {
 
 test_ws_on_the_suite_host_a_red_suite_is_red_not_skipped() {
   setup_project; fake_ssh; unset FAKE_SSH_UP
-  export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  export ARTISAN_SUITE_HOST_NAMES=suite-box
   touch "$W/FAIL_SUITE"; git -C "$W" add -A; git -C "$W" commit -q -m "breaks a test"
   ws_run
   assert_eq 7 "$RC" "$OUT"
@@ -309,10 +309,10 @@ test_ws_on_the_suite_host_a_red_suite_is_red_not_skipped() {
 
 test_ws_a_different_host_still_goes_over_the_remote_transport() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
-  export ARTISAN_SUITE_HOST_NAMES="not-home-wsl"
+  export ARTISAN_SUITE_HOST_NAMES="not-suite-box"
   ws_run
   assert_eq 0 "$RC" "$OUT"
-  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "home-wsl true"
+  assert_contains "$(head -1 "$FAKE_SSH_LOG")" "suite-box true"
 }
 
 # #570: the machine's own names, recorded in host.json at machine setup, make it
@@ -324,16 +324,16 @@ own_names() { # json array: host.json's own_names
 
 test_ws_a_suite_host_among_host_jsons_own_names_runs_locally_with_no_ssh() {
   setup_project; fake_ssh; unset FAKE_SSH_UP ARTISAN_SUITE_HOST_NAMES
-  suite_host_setting home-wsl; own_names '["pc","home-wsl"]'
+  suite_host_setting suite-box; own_names '["pc","suite-box"]'
   ws_default
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+  assert_eq "suite-box true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
   [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called: $(cat "$FAKE_SSH_LOG")"
 }
 
 test_ws_a_suite_host_not_among_the_own_names_is_reached_with_plain_ssh() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1; unset ARTISAN_SUITE_HOST_NAMES
-  suite_host_setting build-box; own_names '["home-wsl","build-box-2"]'
+  suite_host_setting build-box; own_names '["suite-box","build-box-2"]'
   ws_default
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_contains "$(head -1 "$FAKE_SSH_LOG")" "build-box true"
@@ -341,10 +341,10 @@ test_ws_a_suite_host_not_among_the_own_names_is_reached_with_plain_ssh() {
 
 test_ws_preflight_on_the_suite_host_runs_locally() {
   setup_project; fake_ssh; unset FAKE_SSH_UP
-  export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  export ARTISAN_SUITE_HOST_NAMES=suite-box
   ws_preflight
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.ok)"' <<<"$OUT")"
+  assert_eq "suite-box true" "$(jq -r '"\(.where) \(.ok)"' <<<"$OUT")"
   assert_eq "$(git -C "$P" rev-parse HEAD)" "$(cat "$TEST_TMPDIR/ran")"
   [ ! -s "$FAKE_SSH_LOG" ] || fail "ssh was called"
   ws_preflight --command "echo 'dotnet: command not found' >&2; exit 127"
@@ -374,7 +374,7 @@ test_ws_the_clone_runs_worktree_setup_before_the_suite() {
 }
 
 test_ws_on_the_suite_host_the_clone_runs_worktree_setup_too() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   set_setup 'echo ready >setup-ran'
   printf '#!/bin/sh\n[ -e setup-ran ] || exit 127\necho "3 passed, 0 failed"\n' >"$W/suite.sh"
   git -C "$W" commit -q -am "suite needs setup"
@@ -406,7 +406,7 @@ test_ws_a_setup_past_its_time_limit_is_a_setup_failure() {
 }
 
 test_ws_preflight_a_failing_setup_is_reported_as_setup() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   set_setup 'echo "npm ERR! network" >&2; exit 3'
   ws_preflight
   assert_eq 7 "$RC" "$OUT"
@@ -416,7 +416,7 @@ test_ws_preflight_a_failing_setup_is_reported_as_setup() {
 }
 
 test_ws_preflight_a_command_not_found_names_the_missing_tool() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   ws_preflight --command "echo 'sh: 1: vitest: not found' >&2; exit 127"
   assert_eq 7 "$RC" "$OUT"
   assert_eq "missing-tool" "$(jq -r .reason <<<"$OUT")"
@@ -427,7 +427,7 @@ test_ws_preflight_a_command_not_found_names_the_missing_tool() {
 }
 
 test_ws_preflight_a_setup_that_cannot_find_its_tool_names_it() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   set_setup 'npm ci'
   mkdir -p "$TEST_TMPDIR/nobin"; printf '#!/bin/sh\necho "sh: 1: npm: not found" >&2; exit 127\n' >"$TEST_TMPDIR/nobin/npm"; chmod +x "$TEST_TMPDIR/nobin/npm"
   PATH="$TEST_TMPDIR/nobin:$PATH" ws_preflight
@@ -438,7 +438,7 @@ test_ws_preflight_a_setup_that_cannot_find_its_tool_names_it() {
 }
 
 test_ws_preflight_not_found_text_in_a_suite_that_did_not_exit_127_is_no_missing_tool() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   ws_preflight --command "echo 'Error: not found' >&2; exit 1"
   assert_eq 7 "$RC" "$OUT"
   assert_eq "" "$(jq -r '.reason // ""' <<<"$OUT")"
@@ -464,7 +464,7 @@ test_ws_the_suites_result_goes_into_the_ledger() {
   entry=$(jq -r .ledger <<<"$OUT")
   assert_contains "$entry" "$TEST_TMPDIR/run/ledger/"
   [ -f "$entry" ] || fail "the record's ledger names no file: $entry"
-  assert_eq "$(git -C "$W" rev-parse 'HEAD^{tree}') ./suite.sh true home-wsl" \
+  assert_eq "$(git -C "$W" rev-parse 'HEAD^{tree}') ./suite.sh true suite-box" \
     "$(jq -r '"\(.tree) \(.command) \(.passed) \(.environment.host)"' "$entry")"
   assert_contains "$(cat "$(jq -r .log "$entry")")" "10 passed, 0 failed"
   tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
@@ -507,7 +507,7 @@ test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   rm -f "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 7 "$RC" "$OUT"
-  assert_eq "home-wsl false false 1" "$(jq -r '"\(.where) \(.passed) \(.command) \(.ledger_reused | length)"' <<<"$OUT")"
+  assert_eq "suite-box false false 1" "$(jq -r '"\(.where) \(.passed) \(.command) \(.ledger_reused | length)"' <<<"$OUT")"
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
 }
 
@@ -522,7 +522,7 @@ test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   rm "$TEST_TMPDIR/flaky"; rm -f "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
+  assert_eq "suite-box true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
   : >"$FAKE_SSH_LOG"; ws_run
   assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
@@ -541,7 +541,7 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the red checks ran again, joined"
+  assert_eq "suite-box true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the red checks ran again, joined"
   : >"$FAKE_SSH_LOG"; ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "ledger true 2" "$(jq -r '"\(.where) \(.passed) \(.ledger | length)"' <<<"$OUT")" "each check's green entry is reused"
@@ -559,7 +559,7 @@ test_ws_a_green_joined_rerun_beside_a_reused_check_is_ledgered_under_each_comman
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true 1" "$(jq -r '"\(.where) \(.passed) \(.ledger_reused | length)"' <<<"$OUT")" "two checks rerun joined, one reused"
+  assert_eq "suite-box true 1" "$(jq -r '"\(.where) \(.passed) \(.ledger_reused | length)"' <<<"$OUT")" "two checks rerun joined, one reused"
   : >"$FAKE_SSH_LOG"; ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "ledger true 3" "$(jq -r '"\(.where) \(.passed) \(.ledger | length)"' <<<"$OUT")" "every check's green entry is reused"
@@ -580,7 +580,7 @@ test_ws_a_red_joined_rerun_adds_no_entry_under_a_checks_own_command() {
   assert_eq 0 "$(cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$tree" --command false | jq length)"
   : >"$FAKE_SSH_LOG"; ws_run
   assert_eq 7 "$RC" "$OUT"
-  assert_eq "home-wsl 0" "$(jq -r '"\(.where) \(.ledger_reused | length)"' <<<"$OUT")" "both checks run again, none reused"
+  assert_eq "suite-box 0" "$(jq -r '"\(.where) \(.ledger_reused | length)"' <<<"$OUT")" "both checks run again, none reused"
   assert_contains "$(jq -r .command <<<"$OUT")" "echo a"
   assert_contains "$(jq -r .command <<<"$OUT")" "false"
   [ -s "$FAKE_SSH_LOG" ] || fail "nothing sent to the host on the next run"
@@ -637,7 +637,7 @@ test_ws_a_check_the_host_lacks_a_capability_for_is_left_out_and_named() {
   [ ! -e "$TEST_TMPDIR/ksp-ran" ] || fail "ran a check the host can't run"
   assert_eq "true ./suite.sh" "$(jq -r '"\(.passed) \(.command)"' <<<"$OUT")"
   assert_eq '[{"command":"./ksp.sh","needs":["ksp"],"missing":["ksp"]}]' "$(jq -c .left_out <<<"$OUT")"
-  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "left out ./ksp.sh (needs: ksp; home-wsl lacks ksp)"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "left out ./ksp.sh (needs: ksp; suite-box lacks ksp)"
 }
 
 # A red entry for a check the host can't run stands: nothing can rerun it
@@ -728,19 +728,19 @@ slow_suite() {
 }
 
 test_ws_on_the_suite_host_a_suite_past_timeout_minutes_is_stopped_as_a_timeout() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   slow_suite 30
   local t0=$SECONDS
   ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
   [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
   assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true null true" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.timed_out)"' <<<"$OUT")"
+  assert_eq "suite-box true null true" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.timed_out)"' <<<"$OUT")"
   assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 2 seconds"
   assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
 }
 
 test_ws_the_timeout_counts_the_setup_too() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   set_setup 'sleep 30'
   local t0=$SECONDS
   ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
@@ -761,14 +761,14 @@ test_ws_over_ssh_a_suite_past_timeout_minutes_is_stopped_too() {
 }
 
 test_ws_a_suite_within_timeout_minutes_is_unchanged() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   ws_run --timeout-minutes 9
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-  assert_eq "home-wsl true true 10 null" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed) \(.timed_out)"' <<<"$OUT")"
+  assert_eq "suite-box true true 10 null" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.counts.passed) \(.timed_out)"' <<<"$OUT")"
 }
 
 test_ws_a_setup_stopped_at_the_run_limit_does_not_keep_running() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   set_setup "sleep 4; touch '$TEST_TMPDIR/setup-finished'"
   ARTISAN_SUITE_TIMEOUT_SECONDS=1 ws_run --timeout-minutes 9
   assert_eq 19 "$RC" "$OUT"
@@ -777,7 +777,7 @@ test_ws_a_setup_stopped_at_the_run_limit_does_not_keep_running() {
 }
 
 test_ws_a_suite_that_exits_124_itself_within_the_limit_is_red_not_a_timeout() {
-  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=home-wsl
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   printf '#!/bin/sh\necho "9 passed, 1 failed"\nexit 124\n' >"$W/suite.sh"
   git -C "$W" commit -q -am "a suite whose own timeout fired"
   ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9

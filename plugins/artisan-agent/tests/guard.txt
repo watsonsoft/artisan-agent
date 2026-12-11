@@ -21,7 +21,7 @@ guard version
 guard state
 guard state-compat
 guard doc-layout
-guard ci-workflow
+
 guard capability-terms
 guard adr-check
 guard implement-plan
@@ -31,4 +31,5 @@ guard main-checkout
 guard guard-list
 guard merge-gate-criteria
 guard pipe-grep-q
+guard owner-text
 exclude project-setup one static grep for the old block text; the file's tests are otherwise single-seam setup tests

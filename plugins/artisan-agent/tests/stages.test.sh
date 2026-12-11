@@ -96,7 +96,7 @@ test_tool_failures_a_worker_worked_around_are_counted_per_ticket() {
   printf '{"ticket":"10","attempt":1,"permission_denials":2}' >"$RUN_DIR/results/10.1.exit.json"
   printf '{"ticket":"10","attempt":2,"permission_denials":0}' >"$RUN_DIR/results/10.2.exit.json"
   jq -n '{ticket: "10", status: "complete",
-      tests: {full_suite: {ran: false, why: "home-wsl did not answer ssh within 10 seconds"}}}' \
+      tests: {full_suite: {ran: false, why: "suite-box did not answer ssh within 10 seconds"}}}' \
     >"$RUN_DIR/results/10.2.result.json"
   jq -n '{ticket: "11", status: "complete", tests: {full_suite: {ran: false, why: "no suite host is set"}}}' \
     >"$RUN_DIR/results/11.1.result.json"

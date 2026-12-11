@@ -26,7 +26,7 @@ scanning_tests() {
 
 test_the_list_names_the_whole_tree_rule_tests() {
   local n=
-  for n in version state state-compat bare-local jq-args doc-layout guard-list tracker ci-workflow main-checkout; do
+  for n in version state state-compat bare-local jq-args doc-layout guard-list tracker main-checkout; do
     in_list "$n" "$(listed guard)" || fail "$n is not in tests/guard.txt as a guard test"
   done
 }
@@ -123,6 +123,6 @@ test_the_implement_skill_has_workers_run_the_guard_and_ticket_tests() {
 }
 
 test_the_implement_skill_says_not_to_run_the_full_suite_locally() {
-  # #376: a full local suite is the slow case; #406 sends it to the home PC.
+  # #376: a full local suite is the slow case; #406 sends it to the suite host.
   assert_contains "$(cat "$PLUGIN_ROOT/skills/implement/SKILL.md")" "Never start the full suite on this machine yourself"
 }

@@ -270,7 +270,7 @@ test_a_failed_result_marked_environment_parks_without_a_retry() {
   local pid=
   pid=$(start_worker)
   "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid"
-  printf '{"ticket":"10","status":"failed","environment":{"why":"home-wsl: dotnet not on PATH for non-interactive ssh"}}' \
+  printf '{"ticket":"10","status":"failed","environment":{"why":"suite-box: dotnet not on PATH for non-interactive ssh"}}' \
     >"$RUN_DIR/results/10.1.result.json"
   printf '{"ticket":"10","exit_status":0}' >"$RUN_DIR/results/10.1.exit.json"
   "$SCRIPTS/sweep.sh" "$RUN_DIR"

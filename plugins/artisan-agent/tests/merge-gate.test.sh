@@ -1631,3 +1631,22 @@ test_mg_local_with_every_check_left_out_passes_and_says_nothing_ran() {
   assert_contains "$(cat gate.log)" "left out false (needs: ci; this machine lacks ci)"
   assert_contains "$(cat gate.log)" "nothing run"
 }
+
+# The merge gate judges a CI run by its overall conclusion alone, never by a
+# job name, so a workflow split into shards needs no change here (#166).
+test_merge_gate_judges_the_run_by_its_overall_conclusion_only() {
+  local mg="$PLUGIN_ROOT/scripts/merge-gate.sh" branch=
+  # Job names are recorded, never matched on (failed jobs' logs are read
+  # only to name the failing tests, after the verdict).
+  grep -q 'select(.name' "$mg" && fail "merge-gate.sh must not select on a job name"
+  # The verdict is a case on the run's overall conclusion.
+  grep -qF 'conclusion=$(jq -r '"'"'.conclusion // ""'"'"' <<<"$view")' "$mg" \
+    || fail "the verdict must come from the run's overall .conclusion"
+  grep -qF 'case "$conclusion" in' "$mg" || fail "the verdict must be a case on \$conclusion"
+  # Its failure | timed_out branch, up to its ;;, records the run and is red.
+  branch=$(awk '/^ *failure \| timed_out\)/ {on=1} on {print} on && /;;/ {exit}' "$mg")
+  [ -n "$branch" ] || fail "no failure | timed_out branch in the verdict"
+  grep -qF 'record "$view" ""' <<<"$branch" || fail "a failed run must be recorded"
+  grep -qF 'return 7' <<<"$branch" || fail "a failed run must be red (exit 7)"
+  return 0
+}

@@ -248,8 +248,8 @@ test_a_relay_from_the_orchestrator_does_not_mention_another_worker() {
 # to that ticket as another occurrence; a different cause still files.
 test_a_finding_with_the_same_script_and_error_comments_on_the_first_ticket() {
   setup
-  finding 10 '{"title":"worker-suite.sh ssh to itself","why":"ssh home-wsl fails on the PC.","blocks":[],"script":"worker-suite.sh","error":"ssh: connect to host home-wsl port 22: Connection refused"}'
-  finding 11 '{"title":"Suite host unreachable","why":"Same on 11.","blocks":[],"script":"worker-suite.sh","error":"ssh: connect to host home-wsl  port 22: Connection refused "}'
+  finding 10 '{"title":"worker-suite.sh ssh to itself","why":"ssh suite-box fails on the PC.","blocks":[],"script":"worker-suite.sh","error":"ssh: connect to host suite-box port 22: Connection refused"}'
+  finding 11 '{"title":"Suite host unreachable","why":"Same on 11.","blocks":[],"script":"worker-suite.sh","error":"ssh: connect to host suite-box  port 22: Connection refused "}'
   "$SCRIPTS/findings.sh" mark "$RUN_DIR" 10 1 "" triage
   "$SCRIPTS/findings.sh" mark "$RUN_DIR" 11 1 "" triage
   [ ! -e "$FAKE_GH_DIR/issue-14.json" ] || fail "filed a second ticket for the same cause"

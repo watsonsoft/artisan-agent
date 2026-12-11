@@ -181,7 +181,7 @@ running_app_phrases: []
 # Example:
 #   tracker:
 #     board:
-#       owner: arathianevasion
+#       owner: your-login
 #       number: 1
 #       fields_at_filing: [Area]
 # The rules: references/tracker-board.md.
