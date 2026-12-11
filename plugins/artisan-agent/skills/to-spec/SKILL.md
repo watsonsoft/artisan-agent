@@ -15,7 +15,7 @@ The issue tracker and triage label vocabulary should have been provided to you (
 
 2. **Sketch the seams** at which the feature will be tested. Existing seams are preferred to new ones. Use the highest seam possible. If new seams are needed, propose them at the highest point you can. The fewer seams across the codebase, the better; the ideal number is one. Check with the Artisan that these seams match their expectations before drafting.
 
-3. **Draft the spec** with the template below, plus an Experience section when a design package exists (see "Experience section" below). As you write, keep a running list of every addition: any user story, implementation decision, testing decision or out-of-scope line that did not come from the conversation (something you inferred, filled in for completeness, or took from the codebase). A line that restates something the Artisan said or agreed to is not an addition. When unsure, count it as an addition.
+3. **Draft the spec** with the template below, plus an Experience section when a design package exists (see "Experience section" below), plus a CI impact section when the repo has an architecture sketch (see "CI impact section" below). As you write, keep a running list of every addition: any user story, implementation decision, testing decision or out-of-scope line that did not come from the conversation (something you inferred, filled in for completeness, or took from the codebase). A line that restates something the Artisan said or agreed to is not an addition. When unsure, count it as an addition.
 
 4. **Check the draft against the motivation.** Before showing it, read the individual and project `PRODUCT_STANDARDS.md` "Always ask" lines, as `${CLAUDE_PLUGIN_ROOT}/ARTISAN.md` "Tuning" says to read standards at the point of use. Then read `motivations/<repo>.md` in the individual home (`~/.claude/artisan-agent/`), if it exists. List each place the motivation conflicts with a user story, decision or out-of-scope line, or could sharpen the spec's wording or boundaries, and each line that trips an "Always ask" item, for step 5. With no motivation file, nothing changes: skip the motivation check and step 5 shows only the additions.
 
@@ -70,6 +70,18 @@ Read the package from the design ticket, and put the section after "Solution" in
 - **Whys**: for each changed step, why the experience changes this way, in the Artisan's words from the design stage. A why you inferred is an addition (step 3).
 
 The step names here are the names tickets cite, so use them exactly as the journey files write them.
+
+## CI impact section
+
+Write it only when `.artisan-agent/ci.md` holds an architecture sketch (`/artisan-agent:ci` wrote it). With no sketch there is no CI impact section: don't write an empty one or a placeholder.
+
+Compare the spec's decisions against the sketch and put the section after "Implementation Decisions", with:
+
+- **What's new**: each thing the change adds that the sketch lacks: a component, a stack, I/O a component owns, a user journey a component serves, or a deploy target. Name the sketch row it changes, or say it is a new row.
+- **The checks it needs**: for each, the checks the CI plan in `.artisan-agent/ci.md` would give it (unit tests always, integration tests where a component owns I/O, end-to-end tests where it serves a user journey), and whether the plan already has them.
+- **Rerun `/artisan-agent:ci`?** Recommend a rerun only for a big shift, such as a new deploy target or a second stack. Otherwise say no rerun is needed: the CI work is sliced with the rest of the spec.
+
+When nothing is new against the sketch, the section is one line saying so. CI work found here arrives as ordinary tickets, sliced by `/mattpocock-skills:to-tickets` like any other, and those tickets also update `.artisan-agent/ci.md` so the sketch stays current. The section is advisory: it adds tickets and acceptance criteria, and nothing waits on it.
 
 <spec-template>
 

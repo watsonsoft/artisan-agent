@@ -174,3 +174,20 @@ test_jobs_list_has_design_the_experience_and_job_8_covers_the_package() {
   grep -q '^| 8 | Approve the spec, including its design package |' "$jobs" || fail "job 8 does not cover the design package"
   grep -q '^| 21 | Decide which lessons become guardrails' "$jobs" || fail "job 21 was renumbered"
 }
+
+# The CI impact section (#562, spec #538 stories 77, 80, 81): advisory, only when a sketch exists.
+test_to_spec_adds_a_ci_impact_section_when_a_sketch_exists() {
+  local sec=""
+  sec="$(sed -n '/^## CI impact section$/,/^## /p' "$TOSPEC")"
+  [ -n "$sec" ] || fail "to-spec has no CI impact section"
+  assert_contains "$sec" '.artisan-agent/ci.md'
+  assert_contains "$sec" 'architecture sketch'
+  assert_contains "$sec" 'no CI impact section'
+  assert_contains "$sec" 'checks it needs'
+  assert_contains "$sec" '/artisan-agent:ci'
+  assert_contains "$sec" 'new deploy target'
+  assert_contains "$sec" 'second stack'
+  assert_contains "$sec" 'also update `.artisan-agent/ci.md`'
+  assert_contains "$sec" 'advisory'
+  grep -q 'plus a CI impact section' "$TOSPEC" || fail "the draft step does not name the CI impact section"
+}
