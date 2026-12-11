@@ -2,6 +2,20 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.19.0 (2026-12-11)
+
+A run you can see into: where each ticket is and what it waits on, findings as they happen, and the bookkeeping fixes run p717-1210 turned up.
+
+- **Status view:** `wave.sh status` shows each open ticket's stage, the minutes it has spent there and what it waits on (a gate issue, a CI run, a worker pid). A summary line totals the run's time by stage, and the wave report and the retro carry the same totals. The retro also gets the share of tickets whose first attempt passed the verifier (#710).
+- **Findings as they happen:** a finding logged mid-wave wakes the Run chat's wait, and findings that arrive together are reported together. The wave digest and the end gate packet list every finding with its ticket and triage state (#603). A finding with the same cause as an earlier one in the run is added as a comment on the first ticket instead of filing another (#615), and worker briefs list the run's findings so a worker can name one in `same_as` (#738). A finding from an orchestrator or verifier files once (#592), without a `#` before its source (#735), with wording that fits a non-worker source (#749), and is shown as agent-filed by the sweep (#750, #766).
+- **Notifications:** the sweep sends one push notification for each decision a run waits on at every `next: decide`, whether or not the terminal is idle, and never twice for the same decision (#701).
+- **Plan changes mid-run:** `state.sh set-plan` changes a ticket's `expected_files` or the plan's gates under the run lock and logs the change (#700). It refuses to drop a gate that is open or that a ticket waits on, and checks each gate's fields (#733).
+- **ADRs in briefs:** worker and verifier briefs name every ADR whose subject a ticket touches, including ADRs written after the ticket, from `docs/adr/subjects.json` (#613). Project setup drafts subject entries for you to approve, and the plan step flags an ADR without one (#739).
+- **Hand-in and the sweep:** a red ledger entry is never reused, so a flaky suite can be rerun on the same tree (#723). A joined rerun records an entry per check (#740), and entries written in the same second no longer tie (#747). A suite-host run honours `--timeout-minutes` (#763), and workers run the full suite as a background task (#746, #758). The sweep takes a worker's result only once the worker has exited, so a result rewritten before exit no longer blocks verification (#745, #760). `check-evidence-record.sh` accepts a record whose only recorded check is the suite (#769).
+- **Handoff:** `drain.sh handoff` launches an orchestrator only when a queued ticket can dispatch (#721), counting a `ready-for-human` ticket as held (#736), and `human.sh parked` and `status.json` report it (#744).
+- **Flaky tests fixed:** guard-time (#724), guard-list (#722), voice-default, and every pipe into `grep -q` under `pipefail`, in scripts and tests, now caught by one guard (#737, #742, #762). The bare-local guard lints extensionless files under a path with a dot (#761).
+- **Plan step and docs:** `gate-plan.sh propose` no longer prints a jq error, and the skill proposes gates before building the plan (#732). `gate-plan.sh render` handles a draft with no scope (#743) and a slice gate with no ticket (#759). The references describe the batched merge gate (#719, #734).
+
 ## 0.18.0 (2026-12-10)
 
 Faster runs: one merge gate for every ticket waiting, risk gates reviewed at the end gate, and orchestrators that restart themselves.
