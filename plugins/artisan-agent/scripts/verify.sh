@@ -460,7 +460,7 @@ cmd_start() {
   "$SCRIPT_DIR/page-check.sh" run --repo "$wt" --base "$base" --tip "$tip" --file "$MAIN/.artisan-agent/config.yml" \
     >"$pcfile" 2>"$pcfile.err" || pcrc=$?
   if [ "$pcrc" -gt 1 ] || ! jq -e '.passed | type == "boolean"' "$pcfile" >/dev/null 2>&1; then
-    jq -n --arg e "$(tail -n 5 "$pcfile.err" 2>/dev/null)" '{checked: false, ran: null, passed: true, pages: [], errors: [], skipped: "the page-script check itself failed: \($e)"}' >"$pcfile"
+    tail -n 5 "$pcfile.err" 2>/dev/null | jq -Rs '{checked: false, ran: null, passed: true, pages: [], errors: [], skipped: "the page-script check itself failed: \(.)"}' >"$pcfile"
   fi
   apply '.tickets[$t].verifications[-1].page_check = ($pc[0])' --arg t "$t" --slurpfile pc "$pcfile" \
     || die "could not record #$t's page-script check"
