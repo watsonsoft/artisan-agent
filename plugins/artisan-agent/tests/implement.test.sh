@@ -240,7 +240,7 @@ test_the_checker_accepts_what_checks_sh_writes_when_the_only_recorded_check_is_t
   local checks= out=
   checks=$(ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$PLUGIN_ROOT/scripts/checks.sh" run --worker --dir p --in p) \
     || fail "checks.sh run --worker failed: $checks"
-  assert_eq "[]" "$(printf '%s' "$checks" | jq -c .results)" "the suite check was run by the worker"
+  assert_eq "[]" "$(printf '%s' "$checks" | jq -c .results)" "the worker skipped the suite check"
   example_record | jq --argjson c "$checks" '.checks = $c' > suite-from-checks-sh.json
   out=$("$CHECK" suite-from-checks-sh.json) || fail "a record whose only recorded check is the suite was refused: $out"
 }
