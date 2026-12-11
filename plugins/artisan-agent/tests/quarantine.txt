@@ -4,4 +4,6 @@
 #   <file>: <test> #<issue> <why>
 #
 # e.g. "harness: test_parallel_jobs_really_overlap #123 slow runners take 9s".
+# A merge gate that goes red and passes on its rerun adds its failing tests
+# here itself, with the run, ticket and CI run (ci_gate.quarantine_file, #791).
 # CI's quarantine job fails once the issue is closed: then take the line out.

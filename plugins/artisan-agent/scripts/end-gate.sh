@@ -551,6 +551,8 @@ packet() {
   "$SCRIPT_DIR/findings.sh" table "$RUN_DIR"
   echo
   human_checks_section
+  quarantined_section
+  echo
   echo "## Cards carried from gates closed on GitHub"
   echo
   "$SCRIPT_DIR/gate.sh" carried "$RUN_DIR"
@@ -635,6 +637,18 @@ end_checks_json() {
          + (($s.tickets[.].human_check.deferral // null) | if . then {deferral: .} else {} end)
          + (($s.tickets[.].human_check.gate // null) | if . then {carried_from: .} else {} end)
          + (($s | check_rework($c)) | if . then {waiting_on: split(" ")[1]} else {} end)]'
+}
+
+# quarantined_section: the tests a flaky merge gate quarantined in this run
+# (#791, wave.sh's quarantine_flaky), each with its fix ticket.
+quarantined_section() {
+  echo "## Tests quarantined in this run"
+  echo
+  get -r 'if (.quarantined // []) == [] then "No test was quarantined."
+    else "They still run and report, but can'"'"'t fail a gate until their fix ticket closes and their line comes out.\n\n| Test | Fix ticket | Flaked on | CI run |\n|---|---|---|---|\n"
+      + ([.quarantined | group_by(.test)[]
+          | "| \(.[0].test) | #\(.[-1].issue) | \(map(.label // ("#" + .ticket)) | join(", ")) | \(map(.url) | join(", ")) |"]
+         | join("\n")) end'
 }
 
 human_checks_section() {
