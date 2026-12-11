@@ -100,6 +100,15 @@ jq -n --arg c "$(git rev-parse HEAD)" '{ticket: "1", status: "complete", commit:
   review: {ran: true, remarks: []}, findings: []}
   + (if $m == null then {} else {integration_merge: $m} end)' --argjson m "$merged" >"$ARTISAN_RESULT_FILE"
 "$TESTS_DIR/helpers/process-record.sh" "$ARTISAN_RESULT_FILE"
+# WORKER_BUILT_SCREENSHOT names a journey step the worker captures from its
+# build with built-screenshot.sh (capture command in WORKER_CAPTURE_CONFIG)
+# into its record's built_screenshots, as /artisan-agent:implement does (#333).
+if [ -n "${WORKER_BUILT_SCREENSHOT:-}" ]; then
+  shot=$("$PLUGIN_ROOT/scripts/built-screenshot.sh" capture --run-dir "$ARTISAN_RUN_DIR" --ticket 1 --attempt 1 \
+    --step "$WORKER_BUILT_SCREENSHOT" --file "$WORKER_CAPTURE_CONFIG")
+  jq --argjson e "$shot" '.built_screenshots = [$e]' "$ARTISAN_RESULT_FILE" >"$ARTISAN_RESULT_FILE.tmp"
+  mv "$ARTISAN_RESULT_FILE.tmp" "$ARTISAN_RESULT_FILE"
+fi
 # WORKER_CI=1 runs the CI-only checks on CI on its branch (worker-ci.sh, #194)
 # and puts the run in its ci_runs, as /artisan-agent:implement does.
 if [ -n "${WORKER_CI:-}" ]; then
@@ -120,7 +129,8 @@ EOF
 # gave it, after VERIFIER_SLEEP seconds, each met unless VERIFIER_UNMET names
 # it (naming VERIFIER_GUARDRAIL on it, if set), or "human" (needs a human
 # check) if VERIFIER_HUMAN names it ("|" between names), or "gate" (checked by
-# the merge gate) if VERIFIER_GATE names it. VERIFIER_MODE=garbage writes something that is not a verdict.
+# the merge gate) if VERIFIER_GATE names it. VERIFIER_DIFFERENCES (a JSON
+# array) is its screenshot_differences (#333). VERIFIER_MODE=garbage writes something that is not a verdict.
 write_verifier_script() {
   export FAKE_CLAUDE_SCRIPT_VERIFIER="$TEST_TMPDIR/verifier.sh"
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF'
@@ -138,7 +148,9 @@ jq --arg unmet "${VERIFIER_UNMET:-}" --arg g "${VERIFIER_GUARDRAIL:-}" --arg hum
     + (if . == $unmet and $g != "" then {guardrail: $g} else {} end)
     + (if . as $c | $human | split("|") | index($c) then {met: "human", evidence: {why: "only play shows it"}} else {} end)
     + (if . as $c | $gate | split("|") | index($c) then {met: "gate", evidence: {why: "only the merge gate shows it"}} else {} end)],
-  unsure: [], notes: "checked by behaviour"}' "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
+  unsure: [], notes: "checked by behaviour"}
+  + (if $diffs == null then {} else {screenshot_differences: $diffs} end)' --argjson diffs "${VERIFIER_DIFFERENCES:-null}" \
+  "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
 EOF
 }
 

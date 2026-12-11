@@ -1498,6 +1498,14 @@ EOF
   if [ -n "$adrs" ]; then
     printf -- '- ADRs that govern this ticket, including any written after it was published. Read each before you build and build to it. Where the ticket cannot be built without working against one, that is an open decision (criterion 8, case adr) to file, not a choice to make:\n%s\n' "$adrs" >>"$prompt"
   fi
+  # A journey-step ticket (its plan entry's steps, from its Steps line) proves
+  # each changed step with a built screenshot as well as tests (#333).
+  local steps=
+  steps=$(get --arg t "$t" '(.plan.tickets[$t].steps // []) | if type == "array" then map(strings) | join(", ") else "" end')
+  if [ -n "$steps" ]; then
+    printf -- '- Journey steps this ticket changes: %s. Prove each with tests and meet its built-screenshot criterion: once the step is built, capture it from your build with %s capture --run-dir %s --ticket %s --attempt %s --step "<step>", and put each entry it prints in your record'"'"'s built_screenshots. The screenshot stays in the run folder; the verifier counts it as that criterion'"'"'s evidence and lists any difference from the design screenshot for the Human check, which decides whether it matches.\n' \
+      "$steps" "$SCRIPT_DIR/built-screenshot.sh" "$RUN_DIR" "$t" "$n" >>"$prompt"
+  fi
   # A risk gate reviewed after the fact (#705) didn't hold this ticket: it
   # builds on the gate's cards as they stand, which the end gate reviews.
   if [ "$n_provisional" -gt 0 ]; then

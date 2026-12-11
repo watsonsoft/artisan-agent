@@ -811,6 +811,27 @@ cmd_judge() {
   [ ! -f "$record" ] || record_json=$(jq -c 'if type == "object" then . else error("not an object") end' "$record" 2>/dev/null || echo "$record_json")
   acc=$(python3 -I "$SCRIPT_DIR/lib/criteria.py" align "$RUN_DIR/prompts/$id.$v.criteria.json" "$verdict" "$record") \
     || die "could not line the verdict up with #$t's criteria"
+  # The built-screenshot criterion (#333): judged from the run folder, not by
+  # the verifier. Met when every journey step the ticket changes (its plan
+  # entry's steps; with none, any one) has a built screenshot stored there,
+  # the files its evidence; unmet otherwise, naming the steps without one.
+  # Matching the design is the Human check's call (screenshot_differences).
+  local shots="" steps=""
+  shots=$("$SCRIPT_DIR/built-screenshot.sh" stored --run-dir "$RUN_DIR" --record "$record") \
+    || die "could not read #$t's built screenshots"
+  steps=$(get --arg t "$t" '(.plan.tickets[$t].steps // []) | if type == "array" then map(strings) else [] end | tojson')
+  acc=$(printf '%s' "$acc" | jq -c --argjson shots "$shots" --argjson steps "$steps" '
+    def name: split(": ") | last | ascii_downcase;
+    def has($s): any($shots[]; .step == $s or (.step | name) == ($s | name));
+    (if $steps == [] then (if $shots == [] then ["the changed step"] else [] end)
+     else [$steps[] | select(has(.) | not)] end) as $missing
+    | map(if (.criterion | test("built[- ]screenshot"; "i")) | not then .
+      elif $missing == [] then .met = true | del(.human) | del(.gate)
+        | .evidence = ((.evidence | objects // {}) + {screenshots: [$shots[].files[]]})
+      else .met = false | del(.human) | del(.gate)
+        | .evidence = ((.evidence | objects // {})
+            + {why: "no built screenshot stored in the run folder for \($missing | join(", ")) (built-screenshot.sh capture puts it there and in the record'"'"'s built_screenshots)"})
+      end)') || die "could not apply the built screenshots to #$t's criteria"
   # A red recorded check: every criterion marked met that cites it is unmet;
   # one no criterion cites leaves no criterion shown met, nor any left to a
   # Human check or the merge gate (a broken build is not passed on to the
