@@ -1229,3 +1229,91 @@ test_prs_warns_when_a_slice_boundary_gives_one_pr_per_ticket() {
   assert_contains "$err" "one PR per ticket"
   assert_contains "$err" "end-gate.sh boundary"
 }
+
+# The full suite before the PRs (#840): it runs on the integration tip, cut
+# refuses a red, missing or stale result for the tip, the packet shows both.
+
+suite_ready() { # command: the plan's suite, then the gate approved
+  setup_end
+  product_boundary ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' --arg c "$1"
+}
+
+test_cut_refuses_while_the_full_suite_is_missing_and_names_the_tip() {
+  suite_ready 'true'
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  # open ran it, so make the result missing again.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" 'del(.end_gate.suite)'
+  local err= tip=
+  tip=$(git -C "$PROJECT" rev-parse --short=7 run/r1)
+  err=$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1) && fail "cut passed with no suite result"
+  assert_contains "$err" "has not run on the integration tip $tip"
+  assert_eq 0 "$(ls "$FAKE_GH_DIR"/pr-*.json 2>/dev/null | wc -l | tr -d ' ')"
+}
+
+test_a_red_full_suite_stops_cut_and_a_green_one_after_the_fix_allows_it() {
+  suite_ready 'test -f fixed.txt'
+  "$E" open "$RUN_DIR" >/dev/null   # red: shows in the packet, does not stop open
+  assert_eq "false" "$(state_get '.end_gate.suite.passed')"
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  assert_contains "$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1 || true)" "full suite is red on the integration tip"
+  assert_status 7 "$E" suite "$RUN_DIR"
+  # A fix merges into the integration branch: the suite runs again on the new tip.
+  local wt="$TEST_TMPDIR/project-wt/run-r1"
+  echo ok >"$wt/fixed.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "fix"
+  assert_contains "$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1 || true)" "last ran on"
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_eq "$(git -C "$wt" rev-parse run/r1)" "$(state_get '.end_gate.suite.tip')"
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/pr-*.json | wc -l | tr -d ' ')"
+}
+
+test_a_new_merge_makes_a_green_suite_stale_for_cut() {
+  suite_ready 'true'
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_eq "true" "$(state_get '.end_gate.suite.passed')"
+  "$E" approve "$RUN_DIR" >/dev/null
+  local wt="$TEST_TMPDIR/project-wt/run-r1"
+  echo more >"$wt/more.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "late merge"
+  echo body >b.md
+  assert_status 6 "$E" cut "$RUN_DIR" 1 --body-file b.md
+  "$E" suite "$RUN_DIR" >/dev/null
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+}
+
+test_suite_is_not_rerun_for_a_tip_that_is_already_green() {
+  suite_ready 'echo ran >>"$PWD/../suite-runs.txt"'
+  "$E" suite "$RUN_DIR" >/dev/null
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/project-wt/suite-runs.txt" | tr -d ' ')"
+}
+
+test_the_packet_shows_the_full_suite_result_and_its_tip() {
+  suite_ready 'true'
+  local tip= packet=
+  tip=$(git -C "$PROJECT" rev-parse --short=7 run/r1)
+  packet=$("$E" packet "$RUN_DIR")
+  assert_contains "$packet" "## Full suite on the integration tip"
+  assert_contains "$packet" "**Not run.** The integration tip is \`$tip\`"
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_contains "$("$E" packet "$RUN_DIR")" "**Green** on \`$tip\`"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.end_gate.suite.passed = false'
+  assert_contains "$("$E" packet "$RUN_DIR")" "**Red** on \`$tip\`"
+}
+
+test_a_plan_with_no_suite_command_is_not_held_by_the_full_suite() {
+  setup_end
+  product_boundary ticket
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+  assert_contains "$("$E" packet "$RUN_DIR")" "no suite command"
+}
