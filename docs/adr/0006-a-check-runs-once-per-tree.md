@@ -17,3 +17,4 @@ On chorebucks (2026-12-06), one ticket's checks ran up to five times: the worker
 
 - A merge gate in local mode can't reuse anything, so it runs the suite every time.
 - Each ticket's record carries seconds per stage, so the retro can measure the effect of this decision.
+- Amended by ADR 0008: change risk decides whether a tree runs its test selection or the full suite at hand-in and at the merge gate. The end gate runs the full suite on the integration branch.
