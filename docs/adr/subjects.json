@@ -27,5 +27,9 @@
   "0007": {
     "terms": [["merge gate", "CI"], "CI provider", "ci-provider.sh", "worker-ci.sh", "merge-gate.sh", "gate workflow", "/artisan-agent:ci", "GitHub Actions"],
     "paths": ["plugins/artisan-agent/scripts/ci-provider.sh", "plugins/artisan-agent/scripts/lib/ci-provider-*", "plugins/artisan-agent/scripts/worker-ci.sh", "plugins/artisan-agent/scripts/merge-gate.sh", "plugins/artisan-agent/skills/ci/*"]
+  },
+  "0008": {
+    "terms": ["test selection", "change risk", "learned floor", "test index", "selected_tests_command", "selection.sh"],
+    "paths": ["plugins/artisan-agent/scripts/selection.sh"]
   }
 }
