@@ -1044,3 +1044,20 @@ test_a_draft_with_no_gates_builds_a_plan_with_the_end_gate_placed() {
   (cd "$PROJECT" && plan build --draft "$TEST_TMPDIR/d3.json") >"$TEST_TMPDIR/plan.json"
   assert_eq '[]' "$(jq -c .gates "$TEST_TMPDIR/plan.json")"
 }
+
+# Test selection (#837, ADR 0008): on by default; shadow and off are the other
+# modes, and any other value is refused naming the key. selected_tests_command
+# is empty until project setup records a proven one.
+test_config_reads_test_selection_and_selected_tests_command() {
+  assert_eq '"on"' "$(config defaults | jq -c .test_selection)" "default mode"
+  assert_eq null "$(config defaults | jq -c .selected_tests_command)" "no command by default"
+  make_project
+  printf 'test_selection: shadow\nselected_tests_command: bash tests/run.sh {tests}\n' >>"$PROJECT/.artisan-agent/config.yml"
+  assert_eq '"shadow"' "$(cd "$PROJECT" && config get test_selection)"
+  assert_eq '"bash tests/run.sh {tests}"' "$(cd "$PROJECT" && config get selected_tests_command)"
+  local err=
+  printf 'test_selection: sometimes\n' >"$PROJECT/.artisan-agent/config.yml"
+  assert_status 1 config show --file "$PROJECT/.artisan-agent/config.yml"
+  err=$(config show --file "$PROJECT/.artisan-agent/config.yml" 2>&1 || true)
+  assert_contains "$err" "test_selection must be on, shadow or off, not sometimes"
+}

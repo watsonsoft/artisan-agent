@@ -365,3 +365,21 @@ end_gate:
 # Example:
 #   page_check_command: npx playwright test e2e/pages.spec.ts
 page_check_command:
+
+# Test selection (ADR 0008, #793): whether a change runs its test selection in
+# place of the full suite. on (the default) runs it, shadow computes it and
+# compares it with the full suite's results without gating on it, off always
+# runs the full suite. It takes effect only with a selected_tests_command;
+# with none, every stage runs the full suite.
+test_selection: on
+
+# A command that runs a given list of test files, the project's suite limited
+# to those files (#837). The test files, each shell-quoted and space-separated,
+# replace {tests}; a command without {tests} gets them appended. Project setup
+# drafts it from the recorded suite and proves it: a broken test inside the
+# selection fails it, and a selection of one test runs only that test. Empty
+# means none is recorded, and every stage runs the full suite. The pipeline
+# never guesses a runner.
+# Example:
+#   selected_tests_command: bash plugins/artisan-agent/tests/run.sh --files {tests}
+selected_tests_command:

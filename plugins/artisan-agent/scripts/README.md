@@ -212,6 +212,8 @@ With an `agent_standards_repo`, a key left out or left empty takes the value in 
 | merge gate time limit (#200), in minutes | `merge_gate_minutes_limit` | 6: the plan step on a CI machine says so in one line when the expected CI minutes per merge are over it; the retro says so when the run's median merge gate was, and proposes a ticket to bring it back under. Nothing refuses, blocks or fails over it (source in `templates/config.yml`) |
 | runtime folders the main-checkout guard lets sessions write (#191) | `main_checkout_runtime` (a list of folders relative to the repo root, each ending in `/`; runtime files only, never source; `references/main-checkout.md`) | none; this repo lists `.claude/orchestrator/` |
 | release skip on the CI merge gate | `merge_gate_skip_paths` (a list of globs, `*` crossing `/`; the last match wins, a leading `!` means never skip) | none (every merge runs CI); this repo lists its version files, the plugin's changelog and `*.md` outside `plugins/` (the plugin's own files come after `!plugins/*`, which would otherwise deny them) |
+| test selection (ADR 0008, #793) | `test_selection` (`on`, `shadow` or `off`; any other value is refused naming the key) | `on`: a change runs its test selection in place of the full suite; `shadow` computes it and compares it with the full suite's results; `off` always runs the full suite. It takes effect only with a `selected_tests_command` |
+| the command that runs a list of test files (#837) | `selected_tests_command` (the test files, each shell-quoted, replace `{tests}`, or are appended when it has none) | none: every stage runs the full suite; project setup drafts and proves one |
 
 ## Overrides are for this run only
 
