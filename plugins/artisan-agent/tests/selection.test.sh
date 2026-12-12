@@ -143,3 +143,137 @@ test_a_header_over_several_lines_gives_its_first_sentence_on_one_line() { # revi
   assert_contains "$out" "tests/billing.test.sh: Exports the CSV for billing
 "
 }
+
+# ---- risk (#839): the verifier's change-risk step ----
+
+# stub_claude risk-json: a `claude` first on PATH that records its arguments
+# in claude.args and its stdin in claude.prompt, and answers the judgment
+# risk-json the way `claude -p --output-format json` does.
+stub_claude() {
+  mkdir -p "$TEST_TMPDIR/bin"
+  printf '%s\n' "$1" >"$TEST_TMPDIR/judgment.json"
+  cat >"$TEST_TMPDIR/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+printf '[%s]\n' "$@" >"$TEST_TMPDIR/claude.args"
+cat >"$TEST_TMPDIR/claude.prompt"
+jq -n --rawfile j "$TEST_TMPDIR/judgment.json" '{type: "result", subtype: "success", is_error: false, total_cost_usd: 0.04,
+  result: ("Here is my judgment:\n```json\n" + $j + "```")}'
+STUB
+  chmod +x "$TEST_TMPDIR/bin/claude"
+  PATH="$TEST_TMPDIR/bin:$PATH"
+  export TEST_TMPDIR
+}
+
+# selection_on [config lines]: test selection on, with a command that
+# records the test files it was given in ran.txt, and a suite that records
+# that it ran in suite.txt; committed.
+selection_on() {
+  {
+    printf 'selected_tests_command: sh %s/runner.sh {tests}\n' "$TEST_TMPDIR"
+    printf '%s\n' "$@"
+  } >.artisan-agent/config.yml
+  printf 'printf "%%s\\n" "$@" >>%s/ran.txt\n' "$TEST_TMPDIR" >"$TEST_TMPDIR/runner.sh"
+  git add -A
+  git commit -qm "selection on"
+}
+
+risk() { # args...: selection.sh risk on main~1...HEAD, its record in risk.json
+  printf '# Ticket 9: Export JSON\n- [ ] the export writes JSON\n' >"$TEST_TMPDIR/ticket.md"
+  "$SEL" risk --base main~1 --ticket "$TEST_TMPDIR/ticket.md" --suite "echo suite >>$TEST_TMPDIR/suite.txt" \
+    --out "$TEST_TMPDIR/risk.json" "$@" >/dev/null 2>"$TEST_TMPDIR/risk.err"
+}
+
+test_risk_runs_the_extra_tests_the_judgment_lists_and_not_the_floor_again() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one function in the export", "tests": ["tests/billing.test.sh", "tests/export.test.sh", "tests/no-such.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "tests/billing.test.sh" "$(cat "$TEST_TMPDIR/ran.txt")" "only the extra test the floor lacks"
+  [ ! -e "$TEST_TMPDIR/suite.txt" ] || fail "the full suite ran for a low-risk change"
+  local args= prompt=
+  args=$(cat "$TEST_TMPDIR/claude.args")
+  assert_contains "$args" "[--model]
+[claude-sonnet-5-5]"
+  assert_contains "$args" "[--max-budget-usd]
+[0.25]"
+  prompt=$(cat "$TEST_TMPDIR/claude.prompt")
+  assert_contains "$prompt" "+echo export v2" "the diff"
+  assert_contains "$prompt" "the export writes JSON" "the ticket"
+  assert_contains "$prompt" "tests/billing.test.sh: billing.sh: charges the card" "the test index"
+  assert_eq 'low|one function in the export|tests/billing.test.sh|tests|true' \
+    "$(jq -r '[.risk, .reason, (.tests | join(" ")), .ran, .passed] | map(tostring) | join("|")' "$TEST_TMPDIR/risk.json")"
+}
+
+test_risk_runs_the_full_suite_for_a_high_risk_judgment() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "high", "reason": "changes the CSV format every reader parses", "tests": ["tests/billing.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq suite "$(cat "$TEST_TMPDIR/suite.txt")"
+  [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran as well as the suite"
+  assert_eq 'high|suite|true' "$(jq -r '[.risk, .ran, .passed] | map(tostring) | join("|")' "$TEST_TMPDIR/risk.json")"
+}
+
+test_an_area_floor_above_the_judgment_raises_it_and_one_below_leaves_it() {
+  seed_repo
+  selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low' '  billing:' '    paths: [src]' '    risk: high'
+  stub_claude '{"risk": "medium", "reason": "the export feeds billing", "tests": []}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "high|medium" "$(jq -r '[.risk, .judged.risk] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "the export feeds billing; raised to high by the area billing's risk floor"
+  assert_eq suite "$(cat "$TEST_TMPDIR/suite.txt")" "high after the floor runs the full suite"
+  # Without the high area, the low one leaves the judgment as it was.
+  selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low'
+  printf 'echo export v3\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "medium|the export feeds billing|none" "$(jq -r '[.risk, .reason, .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+}
+
+test_a_docs_only_change_is_low_by_the_generic_default_unless_an_area_floor_raises_it() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "high", "reason": "never asked", "tests": []}'
+  printf '# More notes\n' >docs/notes.md
+  git commit -qam docs
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  [ ! -e "$TEST_TMPDIR/claude.args" ] || fail "a docs-only change was judged"
+  assert_eq "low|null|none" "$(jq -r '[.risk, (.judged | tostring), .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "docs-only"
+  selection_on 'areas:' '  handbook:' '    paths: [docs/]' '    risk: medium'
+  printf '# Even more notes\n' >docs/notes.md
+  git commit -qam docs
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq medium "$(jq -r .risk "$TEST_TMPDIR/risk.json")"
+}
+
+test_a_judgment_that_cannot_be_read_is_medium_and_says_why() {
+  seed_repo
+  selection_on
+  stub_claude 'I think it is fine.'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq medium "$(jq -r .risk "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "the judgment failed"
+}
+
+test_risk_judges_nothing_with_selection_off_or_no_command() {
+  seed_repo
+  stub_claude '{"risk": "high", "reason": "never asked", "tests": []}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "null|none" "$(jq -r '[(.risk | tostring), .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "no selected_tests_command"
+  selection_on 'test_selection: off'
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "test selection is off"
+  [ ! -e "$TEST_TMPDIR/claude.args" ] || fail "judged with selection off"
+}

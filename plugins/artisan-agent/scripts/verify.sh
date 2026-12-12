@@ -323,6 +323,20 @@ cmd_start() {
 
   cfile="$RUN_DIR/prompts/$id.$v.criteria.json"
   printf '%s\n' "$criteria" >"$cfile"
+  # The change-risk step (#839) only where test selection is in effect: on
+  # or shadow, with a selected_tests_command recorded. Its ticket: the
+  # title, the expected output and the criteria.
+  local riskout="" tfile="" sel=""
+  sel=$("$SCRIPT_DIR/config.sh" show --file "$MAIN/.artisan-agent/config.yml" 2>/dev/null \
+    | jq -r 'if (.test_selection | tostring) != "off" and (.test_selection | tostring) != "false"
+        and (.selected_tests_command // "" | tostring) != "" then "on" else "" end') || sel=""
+  if [ -n "$sel" ]; then
+    riskout="verify/risk/$t.$v.json"
+    tfile="$RUN_DIR/prompts/$id.$v.ticket.md"
+    mkdir -p "$RUN_DIR/verify/risk"
+    { printf '# %s\n\nExpected output: %s\n\n## Acceptance criteria\n\n' "$title" "$expected"
+      printf '%s' "$criteria" | jq -r '.[] | "- \(.)"'; } >"$tfile"
+  fi
   # The recorded checks, read at the point of use from what the run has
   # merged (the integration worktree), so a worker's branch can't change the
   # checks it is judged by. Only checks.sh reads them.
@@ -405,6 +419,14 @@ cmd_start() {
       printf '    $ %q run --file %q --out %q\n' "$PLUGIN_DIR/scripts/checks.sh" "$std" "$cout"
       printf '  Begin your notes with "no recorded checks: found <the commands>".\n'
     fi
+    # The change risk (#839, ADR 0008): with test selection in effect, the
+    # verifier judges it through selection.sh risk, which runs the extra
+    # tests (the full suite when high) and writes what ran for the judge.
+    if [ -n "$riskout" ]; then
+      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
+      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
+        "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" "$RUN_DIR/$riskout"
+    fi
     # A journey-step ticket's built screenshots (#333): the verifier compares
     # each with its design screenshot and lists what differs; the judge
     # counts the stored files for the built-screenshot criterion.
@@ -445,13 +467,14 @@ cmd_start() {
     .tickets[$t].verifications = ((.tickets[$t].verifications // [])
       + [{attempt: $v, worker_attempt: $n, commit: $c, base: $b, model: $m, worktree: $wt, name: $vname, started_at: $now, verdict: null,
           integration_tip: (if $itip == "" then null else $itip end), integration_branch: $ibranch,
+          risk_file: (if $ro == "" then null else $ro end),
           checks: ($ck | {recorded, file, reason, commands: [.checks[].command | select(. as $c | $c != $leave and ($ci | index($c) | not))], results: $co}
                    + (if $leave != "" and ([.checks[].command] | index($leave)) != null
                       then {left_to_merge_gate: [$leave]} else {} end)
                    + (if $ci == [] then {} else {ci_only: $ci} end))}])
     | event({event: "verify", ticket: $t, attempt: $n, verifier: $v}; $now)' \
     --arg t "$t" --argjson v "$v" --argjson n "$n" --arg c "$tip" --arg b "$base" --arg m "$model" --arg wt "$wt" \
-    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip" --arg ibranch "$ibranch"
+    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip" --arg ibranch "$ibranch" --arg ro "$riskout"
   trap - EXIT   # recorded: the claim stays, and the state file speaks for it
   local pid=
   # The project's worktree_setup (#173) runs before the verifier starts. A
@@ -657,6 +680,7 @@ CONTRACT_FILTER='
       criteria_total: ($acc | length),
       acceptance: $acc,
       tests: ($record.tests // null),
+      risk: $risk,
       integration: $integ,
       diff: {summary: $shortstat, files: $files},
       unsure: (($record.unsure // []) + [screenshot_differences[]
@@ -715,13 +739,14 @@ cmd_judge() {
   # What judging reads of the state, in one read (#185). The writes below
   # touch the costs, the verifications' verdicts, the evidence and the
   # status, never these; an error ends the call (say_again).
-  local wt= ck= ck_results= ck_recorded= result_file= commit= base= vmodel= tpath= repo= ttitle= hands_on=
-  fields entry wt ck ck_results ck_recorded result_file commit base vmodel tpath repo ttitle hands_on -- '
+  local wt= ck= ck_results= ck_recorded= result_file= commit= base= vmodel= tpath= repo= ttitle= hands_on= risk_file=
+  fields entry wt ck ck_results ck_recorded result_file commit base vmodel tpath repo ttitle hands_on risk_file -- '
     .tickets[$t] as $k | ($k.verifications[-1].checks // {recorded: false, reason: "not read for this verifier"}) as $ck
     | [((($k.verifications // []) | last) as $l | if $l then "\($l.attempt) \($l.worker_attempt) \($l.verdict // "-")" else "" end),
        ($k.verifications[-1].worktree // ""), $ck, ($ck.results // "verify/checks/\($t).\((($k.verifications // []) | last).attempt).json"), $ck.recorded, ($k.result.file // ""),
        $k.verifications[-1].commit, $k.verifications[-1].base, ($k.verifications[-1].model // ""),
-       (.plan.tickets[$t].ticket_path // ""), .repo, (.plan.tickets[$t].title // "#\($t)"), ($k.human != null)]' \
+       (.plan.tickets[$t].ticket_path // ""), .repo, (.plan.tickets[$t].title // "#\($t)"), ($k.human != null),
+       ($k.verifications[-1].risk_file // "")]' \
     --arg t "$t"
   [ -n "$entry" ] || die "no verifier has been started for #$t; run verify.sh start"
   set -- $entry
@@ -888,6 +913,24 @@ cmd_judge() {
         | .evidence = ((.evidence | objects // {})
             + {why: ("page-script check failed: " + ($pc.errors | map("\(.file): \(.message)") | join("; ")))}))
     end') || die "could not apply the page-script check to #$t's criteria"
+  # The change risk (#839): what selection.sh risk judged and ran, null where
+  # test selection is not in effect. A red run of its extra tests or suite
+  # makes every criterion unmet, as a red page-script check does.
+  local risk=null
+  if [ -n "$risk_file" ]; then
+    risk=$(jq -c 'if type == "object" then . else error("not a record") end' "$RUN_DIR/$risk_file" 2>/dev/null) \
+      || risk='{"risk": null, "reason": "not judged: the verifier did not run the change-risk step", "ran": "none"}'
+    acc=$(printf '%s' "$acc" | jq -c --argjson r "$risk" '
+      if $r.ran == "none" or $r.passed != false then . else
+        map(.met = false | del(.human) | del(.gate)
+          | .evidence = ((.evidence | objects // {})
+              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.command)` exited \($r.exit_code)"}))
+      end') || die "could not apply the change risk to #$t's criteria"
+    apply 'attempt_cost($t; "verify.\($v).risk"; $c)
+      | .costs.workers_usd = ([.tickets[].cost_usd // 0] | add // 0)
+      | .costs.total_usd = (.costs.workers_usd + .costs.orchestrator_usd)' --arg t "$t" --argjson v "$v" \
+      --argjson c "$(printf '%s' "$risk" | jq '.judged.cost_usd // null')"
+  fi
   shortstat=$(git -C "$MAIN" diff --shortstat "$base...$commit" | sed 's/^ *//')
   files=$(git -C "$MAIN" diff --numstat "$base...$commit" \
     | awk -F '\t' '{ printf "%s%s +%s -%s", (NR > 1 ? ", " : ""), $3, $1, $2 }')
@@ -899,7 +942,7 @@ cmd_judge() {
     --arg shortstat "$shortstat" --arg files "$files" --argjson now "$(state_now)" \
     --arg model "$vmodel" \
     --slurpfile st "$FILE" --slurpfile verdict "$verdict" \
-    --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" --argjson integ "$integ" \
+    --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" --argjson integ "$integ" --argjson risk "$risk" \
     '$st[0] | ($verdict[0]) as $verdict | '"$CONTRACT_FILTER" >"$contract" \
     || die "could not build the evidence contract for #$t"
 
