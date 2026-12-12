@@ -229,7 +229,8 @@ integration_detach() {
 
 # integration_at worktree commit: put the integration worktree at commit,
 # never moving the branch: on the branch when commit is its tip, detached
-# otherwise.
+# otherwise. Files a suite run left untracked go too (#853): the next merge
+# refuses a worktree with uncommitted changes. Ignored files stay.
 integration_at() {
   local wt="$1" c= ib= tip=
   c=$(git -C "$wt" rev-parse --verify "$2^{commit}") || return 1
@@ -237,6 +238,7 @@ integration_at() {
   tip=$(git -C "$wt" rev-parse -q --verify "refs/heads/$ib")
   integration_detach "$wt"
   git -C "$wt" reset -q --hard "$c"
+  git -C "$wt" clean -fdq
   [ "$c" != "$tip" ] || git -C "$wt" symbolic-ref HEAD "refs/heads/$ib"
 }
 

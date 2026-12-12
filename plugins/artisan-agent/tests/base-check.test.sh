@@ -678,6 +678,20 @@ test_bc_the_miss_rework_merges_through_the_park_and_its_merge_clears_the_park() 
   assert_eq "merged 1" "$(state_get '.tickets["1"] | "\(.status) \(.attempts)"')"
 }
 
+test_bc_a_miss_split_leaves_no_untracked_suite_output_in_the_integration_worktree() {
+  setup_ci
+  verified_ticket
+  # The suite writes a file the repo's .gitignore does not cover.
+  earlier_merge 2 BROKEN 'echo junk >suite-output.tmp; [ ! -e BROKEN ] && echo "suite ok"'
+  earlier_merge 3 c.txt
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '.misses | length')"
+  assert_eq "" "$(git -C "$IWT_844" status --porcelain)"
+}
+
 test_bc_a_named_ticket_that_passes_on_its_own_branch_is_an_interaction_miss_naming_both() {
   setup_ci
   verified_ticket
