@@ -1741,11 +1741,10 @@ test_mg_a_red_selection_gate_undoes_the_merge_as_a_red_suite_does() {
   assert_eq "false selection" "$(state_get '.tickets["1"].suite | "\(.passed) \(.scope)"')"
 }
 
-# select_ci risk [workflow-inputs]: an all-`risk` CI gate with test selection
-# on, and a gate workflow at ci.yml in the project declaring those inputs
-# (#842).
+# select_ci [workflow-inputs]: a gate workflow at ci.yml in the project
+# declaring those inputs (#842); select_local sets the selection on.
 select_ci() {
-  local inputs="${2-      tests:}"
+  local inputs="${1-      tests:}"
   mkdir -p "$PROJECT/.github/workflows"
   printf 'name: gate\non:\n  workflow_dispatch:\n    inputs:\n%s\n' "$inputs" >"$PROJECT/.github/workflows/ci.yml"
   git_quiet -C "$PROJECT" add .github && git_quiet -C "$PROJECT" commit -m "gate workflow" && git_quiet -C "$PROJECT" push origin HEAD
@@ -1755,7 +1754,7 @@ ci_gate_inputs() { jq -c '.inputs // {}' "$FAKE_GH_DIR/run-9001.json"; }
 
 test_mg_a_ci_gate_for_an_all_low_batch_dispatches_with_its_selection_in_the_tests_input() {
   setup_ci
-  select_ci low
+  select_ci
   verified_ticket
   select_local low
   export ARTISAN_MERGE_GATE=ci
@@ -1763,11 +1762,12 @@ test_mg_a_ci_gate_for_an_all_low_batch_dispatches_with_its_selection_in_the_test
   assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq '{"tests":"check.sh"}' "$(ci_gate_inputs)" "the workflow got the selection"
   assert_eq "selection check.sh" "$(state_get '[.events[] | select(.event == "merge-gate")][0] | "\(.scope) \(.tests // "")"')"
+  assert_eq "selection" "$(state_get '.tickets["1"].suite.scope')" "the suite record says the gate ran a selection"
 }
 
 test_mg_a_ci_gate_for_a_medium_risk_ticket_dispatches_with_no_tests_input() {
   setup_ci
-  select_ci low
+  select_ci
   verified_ticket
   select_local medium
   export ARTISAN_MERGE_GATE=ci
@@ -1779,7 +1779,7 @@ test_mg_a_ci_gate_for_a_medium_risk_ticket_dispatches_with_no_tests_input() {
 
 test_mg_a_ci_gate_whose_workflow_has_no_tests_input_gets_no_input_and_runs_in_full() {
   setup_ci
-  select_ci low "      other:"
+  select_ci "      other:"
   verified_ticket
   select_local low
   export ARTISAN_MERGE_GATE=ci

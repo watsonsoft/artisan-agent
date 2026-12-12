@@ -527,6 +527,17 @@ gate_start() {
   return "$rc"
 }
 
+# gate_start_full branch sha deadline: gate_start without the tests input (#842).
+# The base check and a new full run run the whole suite: a selected test may not
+# exist on the base, and the base is compared with the merge's failures.
+gate_start_full() {
+  local saved="$CI_TESTS" rc=0
+  CI_TESTS=
+  gate_start "$@" || rc=$?
+  CI_TESTS=$saved
+  return "$rc"
+}
+
 # cancel_late branch sha deadline before: look for a run of sha on branch other
 # than before (the newest listed ahead of the start) for up to ARTISAN_CI_LATE_RUN_SECONDS (default 90, never past a deadline
 # other than 0) and cancel it. Sets START_RUN, the run found, and START_LATE,
@@ -581,7 +592,7 @@ rerun_work() {
     *) RERUN_WHY="the rerun did not start (gh run rerun failed)"; return 1 ;;
   esac
   RERUN_AFTER=0
-  if gate_start "$2" "$CI_SHA" 0 && [ -n "$START_ID" ]; then RERUN_ID=$START_ID; return 0; fi
+  if gate_start_full "$2" "$CI_SHA" 0 && [ -n "$START_ID" ]; then RERUN_ID=$START_ID; return 0; fi
   RERUN_WHY="the new full run did not start${START_ERR:+: $START_ERR}${START_LATE:+; $START_LATE}"
   return 1
 }
@@ -963,7 +974,7 @@ base_check() {
   fi
   if [ "$bdone" -ne 0 ]; then :
   elif ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_BASE" "$bbranch" >/dev/null 2>&1; then bdone=1
-  elif ! gate_start "$bbranch" "$CI_BASE" 0 || [ -z "$START_ID" ]; then
+  elif ! gate_start_full "$bbranch" "$CI_BASE" 0 || [ -z "$START_ID" ]; then
     bdone=1 bunjudged="its run did not start: $START_ERR${START_LATE:+; $START_LATE}"
   else bid=$START_ID
   fi

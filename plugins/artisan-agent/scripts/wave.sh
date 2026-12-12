@@ -1991,7 +1991,7 @@ local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else 
 # Anything it can't read is full.
 GATE_SCOPE=full GATE_COMMAND= GATE_TESTS=
 gate_scope() {
-  local mode="$1" tickets="$2" pre="$3" sha="$4" tsel= tcmd= files= extra= f= quoted= plain=
+  local mode="$1" tickets="$2" pre="$3" sha="$4" tsel= tcmd= files= extra= f= quoted= plain= plain_ok=true
   GATE_SCOPE=full GATE_COMMAND= GATE_TESTS=
   fields tsel tcmd -- '[(.plan.config.test_selection // "on"), (.plan.config.selected_tests_command // "")]'
   [ "$tsel" = on ] && [ -n "${tcmd//[[:space:]]/}" ] || return 0
@@ -2006,12 +2006,14 @@ gate_scope() {
   while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$(integration_worktree)/$f" ] || continue
     quoted="$quoted$(printf '%q' "$f") "
+    # The input is one space-separated value: a path with a space can't be told apart.
+    case "$f" in *[[:space:]]*) plain_ok=false ;; esac
     plain="$plain$f "
   done < <(printf '%s\n%s\n' "$files" "$extra" | sort -u)
   quoted=${quoted% }
   if [ "$mode" = ci ]; then
     # Nothing selected leaves the input out: the workflow runs the full suite.
-    [ -z "$plain" ] || { GATE_SCOPE=selection GATE_TESTS=${plain% }; }
+    if [ -n "$plain" ] && [ "$plain_ok" = true ]; then GATE_SCOPE=selection GATE_TESTS=${plain% }; fi
     return 0
   fi
   GATE_SCOPE=selection
@@ -2302,7 +2304,7 @@ finish_gate() {
         --arg t "$t" --argjson n "$n" --arg pre "$pre" --arg sha "$sha" --argjson m "$minutes" --argjson g "$GATE_JSON"
       state_die 19 "wave.sh: #$t not merged: $why; the run is parked on CI (wave.sh unpark-ci retries the gate)"
     fi
-    record=$(jq -c --arg c "$suite" '{command: $c, passed: true}
+    record=$(jq -c --arg c "$suite" --arg s "$(get '.merge_gate.scope // "full"')" '{command: $c, passed: true, scope: $s}
       + {mode, workflow, branch, sha, run_id, url, conclusion, jobs}
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .reused then {reused, relied_on, why} else {} end)
@@ -2542,7 +2544,7 @@ batch_outcome() {
     GATE_JSON=$(jq -c '.record' "$result")
     jq -e 'type == "object"' <<<"$GATE_JSON" >/dev/null 2>&1 \
       || GATE_JSON=$no_record
-    record=$(jq -c --arg c "$suite" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" '{command: $c, passed: $p}
+    record=$(jq -c --arg c "$suite" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" --arg s "$(get '.merge_gate.scope // "full"')" '{command: $c, passed: $p, scope: $s}
       + {mode, workflow, branch, sha, run_id, url, conclusion, jobs}
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .failing_tests then {failing_tests} else {} end)

@@ -362,7 +362,7 @@ cmd_build() {
     # input (#842). With selection on, a workflow that doesn't declare it runs
     # the full suite, and the plan says so.
     local tin=null
-    if [ -n "$wf" ] && [ "$(printf '%s' "$out" | jq -r '(.config.test_selection // "on") != "off" and ((.config.selected_tests_command // "") | test("^\\s*$") | not)')" = true ]; then
+    if [ -n "$wf" ] && [ "$(printf '%s' "$out" | jq -r '(.config.test_selection // "on") == "on" and ((.config.selected_tests_command // "") | test("^\\s*$") | not)')" = true ]; then
       tin=$("$SCRIPT_DIR/ci-provider.sh" --provider "$(printf '%s' "$out" | jq -r '.config.ci_gate.provider // "github-actions"')" \
           --repo "$(jq -r '.repo' "$draft")" --workflow "$wf" param-defaults . HEAD 2>/dev/null \
         | jq -c '.defaults | has("tests")' 2>/dev/null) || tin=false
