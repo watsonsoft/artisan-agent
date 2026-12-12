@@ -10,6 +10,12 @@
 #                     [--tighten REASON] [--learned FILE]
 #                                                the change risk, and the tests
 #                                                it runs (the verifier's step)
+#   selection.sh shadow --base REF [--head REF] --ticket T --out FILE
+#                       [--root DIR] [--results GLOB] [--also TEST]...
+#                       [--config FILE] [--learned FILE]
+#                                                shadow mode's comparison
+#                                                (a stage's selection against
+#                                                the full suite's results)
 #
 # Run inside the project's repo; paths are relative to its root.
 #
@@ -62,6 +68,23 @@
 # ran (tests, suite or none), why (when none ran), command, exit_code, passed
 # and log (the run's output, beside --out). A red run exits 0: the record
 # says so.
+#
+# shadow (#846) is shadow mode's comparison, run after a stage's full suite.
+# The selection it would have run is the floor of base...head plus each
+# --also TEST. The full suite's per-test results are the JUnit XML files
+# matching test_results in the project config (--results GLOB instead),
+# a glob relative to --root (default: the repo's root, where the suite ran).
+# Each testcase gives a file (its file attribute, else its testsuite's), a
+# name, an outcome (passed, failed, skipped; a failure or error is failed)
+# and a time in seconds. A failed test whose file is outside the selection is
+# a miss, {test, ticket}. A failure with no file can't be placed: it is
+# listed in unattributed, and counts as no miss. With no test_results, no
+# file matching, or a file that isn't JUnit XML, nothing is compared: measured
+# is false and why starts "not measured". With test_selection not shadow it
+# records mode only (measured null). The record, to --out and printed:
+# mode, ticket, measured, why, selection, files (the results files read),
+# results ([{file, name, outcome, time}]), failed (the test files that
+# failed), misses, unattributed. Exit status as for the others.
 #
 # A test file is a tracked file whose name matches *.test.*, *.spec.*,
 # *_test.*, *_spec.* or test_*.*.
@@ -365,6 +388,103 @@ cmd_risk() {
        else {command: $c, exit_code: $rc, passed: ($rc == 0), log: $log} end)' <<<"$rec" | tee "$out"
 }
 
+# read_junit files...: the testcases of each JUnit XML file as one JSON
+# object, {results: [{file, name, outcome, time}]}, or {error} naming the file
+# that is not readable.
+read_junit() {
+  python3 -I -c '
+import json, sys
+import xml.etree.ElementTree as ET
+root = sys.argv[1].rstrip("/") + "/"
+def norm(f):
+    if not f:
+        return None
+    if f.startswith(root):
+        f = f[len(root):]
+    while f.startswith("./"):
+        f = f[2:]
+    return f
+out = []
+for path in sys.argv[2:]:
+    try:
+        tree = ET.parse(path)
+    except Exception:
+        print(json.dumps({"error": "%s is not readable as JUnit XML" % norm(path)}))
+        sys.exit(0)
+    def walk(node, suite_file):
+        if node.tag == "testsuite":
+            suite_file = node.get("file") or suite_file
+        if node.tag == "testcase":
+            kids = {c.tag for c in node}
+            outcome = "failed" if kids & {"failure", "error"} else "skipped" if "skipped" in kids else "passed"
+            try:
+                secs = float(node.get("time") or 0)
+            except ValueError:
+                secs = 0
+            out.append({"file": norm(node.get("file") or suite_file), "name": node.get("name"),
+                        "outcome": outcome, "time": secs})
+        for c in node:
+            walk(c, suite_file)
+    walk(tree.getroot(), None)
+print(json.dumps({"results": out}))
+' "$@"
+}
+
+cmd_shadow() {
+  local base= head=HEAD ticket= out= root= results= config= cfg= mode= glob= f= sel= rec= read= why=
+  local -a also=() files=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base|--head|--ticket|--out|--root|--results|--config|--also|--learned)
+        [ $# -ge 2 ] || usage
+        case "$1" in
+          --base) base=$2 ;; --head) head=$2 ;; --ticket) ticket=$2 ;; --out) out=$2 ;;
+          --root) root=$2 ;; --results) results=$2 ;; --config) config=$2 ;;
+          --also) also+=("$2") ;; --learned) set_learned "$2" ;;
+        esac
+        shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$base" ] && [ -n "$ticket" ] && [ -n "$out" ] || usage
+  case "$out" in /*) ;; *) out="$PWD_AT_START/$out" ;; esac
+  case "$root" in "") root=$PWD ;; /*) ;; *) root="$PWD_AT_START/$root" ;; esac
+  cfg=$("$SCRIPT_DIR/config.sh" show ${config:+--file "$config"}) || die "could not read the project config"
+  mode=$(jq -r '.test_selection | tostring' <<<"$cfg")
+  if [ "$mode" != shadow ]; then
+    jq -n --arg m "$mode" --arg t "$ticket" '{mode: $m, ticket: $t, measured: null, why: "not in shadow mode"}' | tee "$out"
+    return 0
+  fi
+  sel=$( { cmd_floor --base "$base" --head "$head" ${EXTRA_LEARNED:+--learned "$EXTRA_LEARNED"}
+           [ "${#also[@]}" -eq 0 ] || printf '%s\n' "${also[@]}"; } | sort -u | sed '/^$/d' | jq -Rsc 'split("\n") | map(select(. != ""))')
+  [ -n "$results" ] || results=$(jq -r '.test_results // "" | tostring' <<<"$cfg")
+  if [ -z "$results" ]; then
+    why="not measured: no test_results is recorded, so there are no per-test results to compare"
+  else
+    # shellcheck disable=SC2206
+    files=($(cd "$root" && shopt -s nullglob && printf '%s\n' $results))
+    if [ "${#files[@]}" -eq 0 ]; then
+      why="not measured: no test results found at $results"
+    else
+      read=$(cd "$root" && read_junit "$root" "${files[@]}")
+      why=$(jq -r '.error // ""' <<<"$read")
+      [ -z "$why" ] || why="not measured: $why"
+    fi
+  fi
+  if [ -n "$why" ]; then
+    rec=$(jq -nc --arg t "$ticket" --argjson s "$sel" --arg why "$why" \
+      '{mode: "shadow", ticket: $t, measured: false, why: $why, selection: $s, files: [], results: [], failed: [], misses: [], unattributed: []}')
+  else
+    rec=$(jq -c --arg t "$ticket" --argjson s "$sel" --argjson files "$(printf '%s\n' "${files[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" '
+      [.results[] | select(.outcome == "failed")] as $f
+      | {mode: "shadow", ticket: $t, measured: true, selection: $s, files: $files, results: .results,
+         failed: ([$f[] | .file | select(. != null)] | unique),
+         misses: ([$f[] | .file | select(. != null and (. as $x | $s | index($x) | not))] | unique | map({test: ., ticket: $t})),
+         unattributed: [$f[] | select(.file == null) | .name]}' <<<"$read")
+  fi
+  printf '%s\n' "$rec" | tee "$out"
+}
+
 [ $# -ge 1 ] || usage
 cmd=$1
 PWD_AT_START=$PWD
@@ -375,5 +495,6 @@ case "$cmd" in
   floor) cmd_floor "$@" ;;
   index) cmd_index "$@" ;;
   risk) cmd_risk "$@" ;;
+  shadow) cmd_shadow "$@" ;;
   *) usage ;;
 esac
