@@ -570,3 +570,188 @@ test_bc_a_red_gate_that_cannot_name_tests_records_its_own_event_shown_in_status(
   assert_contains "$(state_get '[.events[] | select(.event == "gate-unnamed")][0].url')" "actions/runs/9001"
   assert_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR" 2>&1)" "unreadable merge gate: #1"
 }
+
+# A red base after selection-only merge gates is a miss (#844, ADR 0008): when
+# tickets merged on their selection since the last full green run, the base
+# check's red base is split to the ticket whose merge turned it red. The
+# batch that found it uses no attempt, and its park clears once the miss's
+# rework merges. When the named ticket passes on its own branch, the failure
+# needs an earlier merge too: an interaction miss names both tickets.
+
+IWT_844=
+# earlier_merge ticket file [check.sh-content]: ticket's branch (from the run's
+# base) adds file, and check.sh when given; merged into the integration
+# branch, recorded merged with a gate that ran a selection.
+earlier_merge() {
+  local t="$1" f="$2" check="${3:-}" wt="$TEST_TMPDIR/branch-$1" c=
+  IWT_844=$(state_get '.integration.worktree')
+  [ -f "$FAKE_GH_DIR/issue-$t.json" ] \
+    || jq -n --argjson n "$t" '{number: $n, title: "Ticket \($n)", state: "open", labels: [], body: "- [ ] it works"}' >"$FAKE_GH_DIR/issue-$t.json"
+  git_quiet -C "$PROJECT" worktree add -b "agent/$t" "$wt" "$MAIN_HEAD"
+  echo x >"$wt/$f"
+  [ -z "$check" ] || printf '%s\n' "$check" >"$wt/check.sh"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "ticket $t"
+  git_quiet -C "$IWT_844" merge --no-ff --no-edit -m "Merge #$t into run/r1" "agent/$t"
+  c=$(git -C "$IWT_844" rev-parse HEAD)
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets[$t] = ((.tickets[$t] // {attempts: 1, failures: []})
+      + {status: "merged", branch: $b, merge_commit: $c, suite: {passed: true, mode: "ci", scope: "selection"}})
+    | .plan.tickets[$t] = ((.plan.tickets[$t] // .plan.tickets["1"]) + {title: "Ticket \($t)"})' \
+    --arg t "$t" --arg b "agent/$t" --arg c "$c"
+}
+
+# Ticket 1 verified; #2's merge broke the base (BROKEN fails check.sh), #3's
+# merge came after; both gated on a selection.
+selection_miss_ready() {
+  setup_ci
+  verified_ticket
+  earlier_merge 2 BROKEN
+  earlier_merge 3 c.txt
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+}
+
+test_bc_a_red_base_after_selection_merges_is_a_miss_named_to_the_ticket_not_charged_to_the_merge() {
+  selection_miss_ready
+  local m2= m3=
+  m2=$(state_get '.tickets["2"].merge_commit'); m3=$(state_get '.tickets["3"].merge_commit')
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  # Recorded as a miss on #2, caught at #1's merge gate.
+  assert_eq 1 "$(state_get '.misses | length')"
+  assert_eq "2 merge $m2 $m3 false" "$(state_get '.misses[0] | "\(.ticket) \(.caught_at) \(.merge_commit) \(.tip) \(.interaction // false)"')"
+  assert_eq "tests/save.spec.ts:48 Save v3 › loads a v2 save" "$(state_get '.misses[0].test')"
+  assert_eq '["2","3"]' "$(state_get '.misses[0].merges | tostring')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "miss" and .caught_at == "merge")] | length')"
+  # #1 is not charged: returned, verified, no attempt used.
+  assert_eq "returned 1 0 pass" "$(state_get '.tickets["1"] | "\(.status) \(.attempts) \(.failures // [] | length) \(.evidence.verdict)"')"
+  # A high-risk rework of #2 joins the run; the park names it.
+  local rw=
+  rw=$(state_get '.misses[0].rework')
+  [ -n "$rw" ] && [ "$rw" != null ] || fail "no rework filed for the miss"
+  assert_eq "2 high" "$(state_get ".plan.tickets[\"$rw\"] | \"\(.rework_of) \(.risk_floor)\"")"
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-$rw.json")" "Rework #2"
+  assert_eq "$rw" "$(state_get '.base_park.miss.rework')"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "#$rw"
+  # The integration worktree is back on the branch at its tip.
+  assert_eq "refs/heads/run/r1" "$(git -C "$IWT_844" symbolic-ref -q HEAD)"
+  assert_eq "$m3" "$(git -C "$IWT_844" rev-parse HEAD)"
+}
+
+test_bc_a_red_base_after_full_gates_only_is_a_plain_red_base_with_no_miss() {
+  selection_miss_ready
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["2"].suite.scope = "full" | .tickets["3"].suite.scope = "full"'
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 0 "$(state_get '(.misses // []) | length')"
+  assert_eq null "$(state_get '.base_park.miss')"
+}
+
+test_bc_the_miss_rework_merges_through_the_park_and_its_merge_clears_the_park() {
+  selection_miss_ready
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  local rw=
+  rw=$(state_get '.misses[0].rework')
+  # The base is fixed by the rework (CI green from here on).
+  rm "$FAKE_GH_DIR/ci-red-if-file"
+  WORKER_FILE=fixed.txt WORKER_TEXT=hi "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$rw" >/dev/null
+  wait_for "$RUN_DIR/results/$rw.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" "$rw" >/dev/null
+  wait_for "$RUN_DIR/results/verify-$rw.1.exit.json" 30
+  "$SCRIPTS/verify.sh" judge "$RUN_DIR" "$rw" >/dev/null
+  # #1 still waits; the rework merges through the park.
+  merge_1
+  assert_eq 19 "$MERGE_STATUS"
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" "$rw" >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  assert_eq 0 "$MERGE_STATUS" "rework merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq merged "$(state_get ".tickets[\"$rw\"].status")"
+  # The park is cleared by the rework's merge; a miss's park asked the Artisan nothing.
+  assert_eq null "$(state_get '.base_park')"
+  assert_eq 0 "$(state_get '[.decisions[] | select(.kind == "base-red")] | length')"
+  assert_eq "base #$rw" "$(state_get '[.events[] | select(.event == "unparked")] | last | "\(.reason) #\(.by | ltrimstr("rework #"))"')"
+  # #1 then merges without using an attempt.
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged 1" "$(state_get '.tickets["1"] | "\(.status) \(.attempts)"')"
+}
+
+test_bc_a_miss_split_leaves_no_untracked_suite_output_in_the_integration_worktree() {
+  setup_ci
+  verified_ticket
+  # The suite writes a file the repo's .gitignore does not cover.
+  earlier_merge 2 BROKEN
+  # The repo excludes a file named x, and #3's suite writes both kinds of file.
+  echo x >>"$(git -C "$IWT_844" rev-parse --path-format=absolute --git-path info/exclude)"
+  earlier_merge 3 c.txt 'echo junk >suite-output.tmp; echo log >x; [ ! -e BROKEN ] && echo "suite ok"'
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '.misses | length')"
+  assert_eq "" "$(git -C "$IWT_844" status --porcelain)"
+  [ ! -e "$IWT_844/suite-output.tmp" ] || fail "the untracked suite output is still there"
+  # Ignored files are left alone.
+  [ -e "$IWT_844/x" ] || fail "the ignored file was removed"
+}
+
+test_bc_a_named_ticket_that_passes_on_its_own_branch_is_an_interaction_miss_naming_both() {
+  setup_ci
+  verified_ticket
+  # #2 adds A.txt, harmless alone; #3's check.sh fails with A.txt, but its own branch has none.
+  earlier_merge 2 A.txt
+  earlier_merge 3 c.txt 'echo junk >suite-output.tmp; [ ! -e A.txt ] && [ ! -e BROKEN ] && echo "suite ok"'
+  echo A.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "3 true 2" "$(state_get '.misses[0] | "\(.ticket) \(.interaction) \(.with)"')"
+  assert_eq '["3","2"]' "$(state_get '.misses[0].tickets | tostring')"
+  local rw= title=
+  rw=$(state_get '.misses[0].rework')
+  [ -n "$rw" ] && [ "$rw" != null ] || fail "no rework filed for the interaction miss"
+  title=$(jq -r .title "$FAKE_GH_DIR/issue-$rw.json")
+  assert_contains "$title" "#3"
+  assert_contains "$title" "#2"
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")" "#2"
+  assert_eq "3 2 high" "$(state_get ".plan.tickets[\"$rw\"] | \"\(.rework_of) \(.interaction_with) \(.risk_floor)\"")"
+  # The worktree is back on the branch at its tip, with no suite output left.
+  assert_eq "refs/heads/run/r1" "$(git -C "$IWT_844" symbolic-ref -q HEAD)"
+  assert_eq "" "$(git -C "$IWT_844" status --porcelain)"
+}
+
+test_bc_a_red_base_ci_finds_but_the_local_suite_passes_is_a_plain_red_base_not_a_miss() {
+  setup_ci
+  verified_ticket
+  earlier_merge 2 x.txt
+  earlier_merge 3 c.txt
+  # CI fails on c.txt; here check.sh passes on every commit, so no split can name a ticket.
+  echo c.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 0 "$(state_get '(.misses // []) | length')"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "base-red" and .status == "waiting")] | length')"
+}
+
+test_bc_a_miss_rework_whose_gate_finds_the_base_still_red_is_charged_and_the_park_holds() {
+  selection_miss_ready
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  local rw=
+  rw=$(state_get '.misses[0].rework')
+  WORKER_FILE=notfixed.txt WORKER_TEXT=hi "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$rw" >/dev/null
+  wait_for "$RUN_DIR/results/$rw.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" "$rw" >/dev/null
+  wait_for "$RUN_DIR/results/verify-$rw.1.exit.json" 30
+  "$SCRIPTS/verify.sh" judge "$RUN_DIR" "$rw" >/dev/null
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" "$rw" >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  # The rework didn't fix the base: its gate is red and charged to it, not a free re-park.
+  assert_eq 7 "$MERGE_STATUS" "rework merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get ".tickets[\"$rw\"].failures | length")"
+  assert_eq "$rw" "$(state_get '.base_park.miss.rework')"
+}

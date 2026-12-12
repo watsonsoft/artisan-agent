@@ -19,3 +19,6 @@
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Test results (tests/run.sh writes them)
+plugins/artisan-agent/tests/results/

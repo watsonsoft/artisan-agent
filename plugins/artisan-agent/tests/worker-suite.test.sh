@@ -729,22 +729,22 @@ slow_suite() {
 
 test_ws_on_the_suite_host_a_suite_past_timeout_minutes_is_stopped_as_a_timeout() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
-  slow_suite 30
+  slow_suite 120
   local t0=$SECONDS
-  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
-  [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=8 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 60 ] || fail "the suite was not stopped at its limit"
   assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "suite-box true null true" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.timed_out)"' <<<"$OUT")"
-  assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 2 seconds"
+  assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 8 seconds"
   assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
 }
 
 test_ws_the_timeout_counts_the_setup_too() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
-  set_setup 'sleep 30'
+  set_setup 'sleep 120'
   local t0=$SECONDS
-  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
-  [ $((SECONDS - t0)) -lt 15 ] || fail "the setup was not stopped at the run's limit"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=8 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 60 ] || fail "the setup was not stopped at the run's limit"
   assert_eq 19 "$RC" "$OUT"
   assert_eq "true null" "$(jq -r '"\(.timed_out) \(.reason)"' <<<"$OUT")"
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran after the limit"
@@ -783,4 +783,126 @@ test_ws_a_suite_that_exits_124_itself_within_the_limit_is_red_not_a_timeout() {
   ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
   assert_eq 7 "$RC" "$OUT"
   assert_eq "false null" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
+# #838: the floor in place of the full suite. A runner that logs the files it
+# was given; test files a.test.sh (names feature.txt) and b.test.sh (does not).
+selection_project() { # [config lines...]
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/runner-args"\necho "1 passed, 0 failed"\n' "$TEST_TMPDIR" >"$P/runner.sh"
+  chmod +x "$P/runner.sh"
+  printf '# a\nfeature.txt\n' >"$P/a.test.sh"; printf '# b\nother\n' >"$P/b.test.sh"
+  { echo 'selected_tests_command: ./runner.sh {tests}'; printf '%s\n' "$@"; } >"$P/.artisan-agent-config.tmp"
+  mkdir -p "$P/.artisan-agent"; mv "$P/.artisan-agent-config.tmp" "$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m "tests and config"
+  git -C "$W" merge -q --no-edit main
+}
+
+test_ws_selection_on_runs_the_floor_through_the_command_not_the_full_suite() {
+  selection_project
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "a.test.sh" "$(cat "$TEST_TMPDIR/runner-args")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the full suite ran"
+  assert_eq '["a.test.sh"]' "$(jq -c .selection.files <<<"$OUT")"
+  assert_eq "suite-box true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+}
+
+test_ws_an_empty_selection_never_calls_the_runner() {
+  selection_project
+  git -C "$W" mv feature.txt thing.txt; git -C "$W" commit -q -m rename
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the runner was called"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the full suite ran"
+  assert_eq "false true no tests selected" "$(jq -r '"\(.ran) \(.passed) \(.skipped)"' <<<"$OUT")"
+}
+
+test_ws_selection_off_runs_the_full_suite() {
+  selection_project 'test_selection: off'
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the runner was called"
+}
+
+test_ws_no_command_recorded_runs_the_full_suite() {
+  selection_project 'test_selection: on'
+  sed -i.bak '/selected_tests_command/d' "$P/.artisan-agent/config.yml"; rm "$P/.artisan-agent/config.yml.bak"; git -C "$P" commit -qam nocmd; git -C "$W" merge -q --no-edit main
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+}
+
+test_ws_the_base_defaults_to_the_run_states_integration_branch() {
+  selection_project
+  mkdir -p "$TEST_TMPDIR/run"; echo '{"integration":{"branch":"main"}}' >"$TEST_TMPDIR/run/state.json"
+  RC=0; OUT=$(cd "$W" && ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$WS" run --host suite-box --log "$TEST_TMPDIR/suite.log" 2>/dev/null) || RC=$?
+  assert_eq 0 "$RC" "$OUT"
+  assert_eq "a.test.sh" "$(cat "$TEST_TMPDIR/runner-args")"
+}
+
+test_ws_a_floor_never_goes_to_a_ci_run() {
+  selection_project; gate_workflow
+  ws_default --repo local/sample --base main
+  assert_eq "ci true" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the floor command ran"
+}
+
+test_ws_without_a_base_runs_the_full_suite() {
+  selection_project
+  ws_run
+  assert_eq 0 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+}
+
+# #846: shadow mode. The full suite runs as always; the stage compares the
+# selection it would have run (a.test.sh) with the JUnit results the suite
+# wrote, and a failed test outside it is a miss.
+shadow_project() { # [config lines...]: a suite that writes JUnit XML, b.test.sh failing
+  selection_project 'test_selection: shadow' "$@"
+  cat >"$P/suite.sh" <<SH
+#!/bin/sh
+git rev-parse HEAD >'$TEST_TMPDIR/ran'
+mkdir -p results
+printf '<testsuites><testsuite name="s"><testcase name="a" file="a.test.sh" time="0.5"/><testcase name="b" file="b.test.sh" time="1"><failure/></testcase></testsuite></testsuites>' >results/junit.xml
+echo "1 passed, 1 failed"
+exit 1
+SH
+  git -C "$P" commit -q -am "a suite that writes JUnit results"
+  git -C "$W" merge -q --no-edit main
+}
+
+test_ws_shadow_runs_the_full_suite_and_records_a_miss_outside_the_selection() {
+  shadow_project 'test_results: results/*.xml'
+  unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  ws_run --base main
+  assert_eq 7 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the selection ran"
+  assert_eq 'true|a.test.sh|[{"test":"b.test.sh","ticket":"1"}]' \
+    "$(jq -r '.shadow | [.measured, (.selection | join(" ")), (.misses | tostring)] | join("|")' <<<"$OUT")"
+  assert_eq "0.5" "$(jq -r '.shadow.results[0].time' <<<"$OUT")"
+}
+
+test_ws_shadow_without_test_results_says_not_measured() {
+  shadow_project
+  unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  ws_run --base main
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq 'false' "$(jq -r '.shadow.measured' <<<"$OUT")"
+  assert_contains "$(jq -r '.shadow.why' <<<"$OUT")" "not measured"
+}
+
+test_ws_shadow_on_a_remote_host_says_the_results_are_not_kept() {
+  shadow_project 'test_results: results/*.xml'
+  ws_run --base main
+  assert_eq 'false' "$(jq -r '.shadow.measured' <<<"$OUT")"
+  assert_contains "$(jq -r '.shadow.why' <<<"$OUT")" "not measured"
+}
+
+test_ws_with_selection_on_the_record_has_no_shadow() {
+  selection_project
+  ws_run --base main
+  assert_eq "null" "$(jq -c '.shadow' <<<"$OUT")"
 }

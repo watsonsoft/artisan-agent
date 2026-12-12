@@ -959,6 +959,29 @@ ci_draft() {
       "11": {title: "B", model: "claude-sonnet-5-5", blocked_by: [], expected: {input_tokens: 1000, output_tokens: 100, minutes: 10}}}}' >"$1"
 }
 
+test_mg_the_plan_step_says_in_one_line_when_the_gate_workflow_has_no_tests_input() {
+  make_project
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker" ARTISAN_MERGE_GATE=ci
+  mkdir -p "$FAKE_GH_DIR"
+  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+  printf 'ci_gate:\n  workflow: ci.yml\nselected_tests_command: bash run.sh {tests}\n' >>"$PROJECT/.artisan-agent/config.yml"
+  ci_draft "$TEST_TMPDIR/draft.json"
+  local out= line="has no \`tests\` input, so its CI gate runs the full suite even for an all-low batch"
+  # No workflow file to declare it: the plan says why.
+  (cd "$PROJECT" && "$SCRIPTS/plan.sh" build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq false "$(jq -c .merge_gate.tests_input "$TEST_TMPDIR/plan.json")"
+  out=$("$SCRIPTS/plan.sh" render "$TEST_TMPDIR/plan.json")
+  assert_contains "$out" "$line"
+  assert_eq 1 "$(grep -c 'has no `tests` input' <<<"$out")" "one line"
+  # A workflow that declares it: no line.
+  mkdir -p "$PROJECT/.github/workflows"
+  printf 'on:\n  workflow_dispatch:\n    inputs:\n      tests:\n' >"$PROJECT/.github/workflows/ci.yml"
+  git_quiet -C "$PROJECT" add .github && git_quiet -C "$PROJECT" commit -m wf
+  (cd "$PROJECT" && "$SCRIPTS/plan.sh" build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan2.json"
+  assert_eq true "$(jq -c .merge_gate.tests_input "$TEST_TMPDIR/plan2.json")"
+  assert_not_contains "$("$SCRIPTS/plan.sh" render "$TEST_TMPDIR/plan2.json")" "$line"
+}
+
 test_mg_on_a_ci_machine_the_plan_step_shows_expected_ci_minutes_per_merge() {
   make_project
   export FAKE_GH_DIR="$TEST_TMPDIR/tracker" ARTISAN_MERGE_GATE=ci
@@ -1649,4 +1672,182 @@ test_merge_gate_judges_the_run_by_its_overall_conclusion_only() {
   grep -qF 'record "$view" ""' <<<"$branch" || fail "a failed run must be recorded"
   grep -qF 'return 7' <<<"$branch" || fail "a failed run must be red (exit 7)"
   return 0
+}
+
+# A local gate's scope (#841): selection for an all-low batch, full otherwise.
+# The selected command leaves the tests it was given in a file.
+select_local() { # risk [extra-test]
+  export ARTISAN_MERGE_GATE=local
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "on"
+    | .plan.config.selected_tests_command = ("printf \"%s\\n\" > " + $out)' --arg out "$TEST_TMPDIR/selected-args"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].evidence.risk = {risk: $r, tests: $t}' \
+    --arg r "$1" --argjson t "$(jq -nc --arg t "${2:-check.sh}" '[$t]')"
+}
+
+test_mg_a_local_gate_for_a_low_risk_ticket_runs_its_selection_not_the_suite() {
+  setup_ci
+  verified_ticket
+  select_local low
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the full suite ran"
+  assert_eq "check.sh" "$(cat "$TEST_TMPDIR/selected-args")" "the selection ran"
+  assert_eq "local true selection" "$(state_get '.tickets["1"].suite | "\(.mode) \(.passed) \(.scope)"')"
+  assert_eq "selection" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_local_gate_for_a_medium_risk_ticket_runs_the_full_suite() {
+  setup_ci
+  verified_ticket
+  select_local medium
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the full suite did not run"
+  [ ! -e "$TEST_TMPDIR/selected-args" ] || fail "the selection ran"
+  assert_eq "full" "$(state_get '.tickets["1"].suite.scope')"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_local_gate_for_a_ticket_with_a_high_risk_floor_runs_the_full_suite() {
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.tickets["1"].risk_floor = "high"'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "a miss's rework ran a selection"
+  assert_eq "full" "$(state_get '.tickets["1"].suite.scope')"
+}
+
+test_mg_a_local_gate_after_a_miss_in_the_run_runs_the_full_suite_for_a_low_risk_ticket() { # #845
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.misses = [{ticket: "9", test: "tests/x.test.sh"}]'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the full suite did not run"
+  assert_eq "full" "$(state_get '.tickets["1"].suite.scope')"
+}
+
+test_mg_a_local_gate_with_selection_off_or_no_judged_risk_runs_the_full_suite() {
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "shadow"'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "shadow mode did not run the full suite"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_red_selection_gate_undoes_the_merge_as_a_red_suite_does() {
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.selected_tests_command = "sh -c \"exit 1\" --"'
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "$MAIN_HEAD" "$(git -C "$PROJECT" rev-parse run/r1)" "the merge was undone"
+  assert_eq "false selection" "$(state_get '.tickets["1"].suite | "\(.passed) \(.scope)"')"
+}
+
+# select_ci [workflow-inputs]: a gate workflow at ci.yml in the project
+# declaring those inputs (#842); select_local sets the selection on.
+select_ci() {
+  local inputs="${1-      tests:}"
+  mkdir -p "$PROJECT/.github/workflows"
+  printf 'name: gate\non:\n  workflow_dispatch:\n    inputs:\n%s\n' "$inputs" >"$PROJECT/.github/workflows/ci.yml"
+  git_quiet -C "$PROJECT" add .github && git_quiet -C "$PROJECT" commit -m "gate workflow" && git_quiet -C "$PROJECT" push origin HEAD
+}
+
+ci_gate_inputs() { jq -c '.inputs // {}' "$FAKE_GH_DIR/run-9001.json"; }
+
+test_mg_a_ci_gate_for_an_all_low_batch_dispatches_with_its_selection_in_the_tests_input() {
+  setup_ci
+  select_ci
+  verified_ticket
+  select_local low
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '{"tests":"check.sh"}' "$(ci_gate_inputs)" "the workflow got the selection"
+  assert_eq "selection check.sh" "$(state_get '[.events[] | select(.event == "merge-gate")][0] | "\(.scope) \(.tests // "")"')"
+  assert_eq "selection" "$(state_get '.tickets["1"].suite.scope')" "the suite record says the gate ran a selection"
+}
+
+test_mg_a_ci_gate_for_a_medium_risk_ticket_dispatches_with_no_tests_input() {
+  setup_ci
+  select_ci
+  verified_ticket
+  select_local medium
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '{}' "$(ci_gate_inputs)"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_ci_gate_whose_workflow_has_no_tests_input_gets_no_input_and_runs_in_full() {
+  setup_ci
+  select_ci "      other:"
+  verified_ticket
+  select_local low
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '{}' "$(ci_gate_inputs)"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_ci_gate_is_recorded_as_full() {
+  setup_ci
+  verified_ticket
+  select_local low
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+# Shadow mode at a local gate (#846): the gate runs the full suite; the
+# selection it would have run is compared with the JUnit results the suite
+# wrote, and a failed test outside it is a shadow miss on the state.
+shadow_local() { # [test_results glob]: shadow mode, a suite writing JUnit results
+  export ARTISAN_MERGE_GATE=local
+  cat >"$TEST_TMPDIR/write-results.sh" <<'SH'
+mkdir -p results
+cat >results/junit.xml <<'XML'
+<testsuite><testcase name="a" file="check.sh" time="0.5"/><testcase name="b" file="other.test.sh" time="1"><failure/></testcase></testsuite>
+XML
+SH
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "shadow"
+    | .plan.config.selected_tests_command = "true"
+    | .plan.suite_command = ("touch " + $mark + " && sh check.sh && sh " + $w)' \
+    --arg mark "$TEST_TMPDIR/suite-ran-here" --arg w "$TEST_TMPDIR/write-results.sh"
+  [ -z "${1:-}" ] || "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_results = $g' --arg g "$1"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].evidence.risk = {risk: "low", tests: ["check.sh"]}'
+}
+
+test_mg_a_shadow_gate_records_a_miss_for_a_failed_test_outside_the_selection() {
+  setup_ci
+  verified_ticket
+  shadow_local 'results/*.xml'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "shadow mode did not run the full suite"
+  assert_eq 'true|true' "$(state_get '.tickets["1"].shadow | [.measured, (.selection | index("check.sh") != null)] | map(tostring) | join("|")')"
+  assert_eq '[{"test":"other.test.sh","tickets":["1"]}]' "$(state_get '.shadow_misses | tojson')"
+  assert_eq 'other.test.sh' "$(state_get '[.events[] | select(.event == "shadow-miss")][0].tests[0]')"
+}
+
+test_mg_a_shadow_gate_without_test_results_says_not_measured() {
+  setup_ci
+  verified_ticket
+  shadow_local
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 'false' "$(state_get '.tickets["1"].shadow.measured')"
+  assert_contains "$(state_get '.tickets["1"].shadow.why')" "not measured"
+  assert_eq '0' "$(state_get '(.shadow_misses // []) | length')"
 }

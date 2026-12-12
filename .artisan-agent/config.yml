@@ -52,7 +52,25 @@ hands_on_nudge_runs: 5
 #     billing:
 #       paths: [src/billing/, db/migrations/]
 #       gates: [risk]
-areas: {}
+# Risk floors for test selection (ADR 0008, #849): a change touching one of an
+# area's paths is at least that risky, so a risk of high runs the full suite.
+# The CI workflows and the guard and hook scripts can stop every session, and
+# the gate scripts decide what runs; a miss there costs the most.
+areas:
+  ci:
+    paths: [.github/workflows/]
+    risk: high
+  guard:
+    paths: [plugins/artisan-agent/guard/, plugins/artisan-agent/hooks/]
+    risk: high
+  gates:
+    paths:
+      - plugins/artisan-agent/scripts/merge-gate.sh
+      - plugins/artisan-agent/scripts/end-gate.sh
+      - plugins/artisan-agent/scripts/selection.sh
+      - plugins/artisan-agent/scripts/worker-suite.sh
+      - plugins/artisan-agent/scripts/state.sh
+    risk: high
 
 # owner/name of the team guardrails repo, or empty for none.
 team_guardrails_repo:
@@ -114,3 +132,12 @@ merge_gate_skip_paths:
 # .claude/orchestrator/results/ in the main checkout; the folder stays
 # untracked but not ignored, so /move-session carries it (#191).
 main_checkout_runtime: [.claude/orchestrator/]
+
+# Test selection (ADR 0008, #849). Setup proved the command: a broken test
+# inside the selection fails it, and a selection of one test runs only that test.
+selected_tests_command: bash plugins/artisan-agent/tests/run.sh --files {tests}
+
+# Where the full suite writes its per-test results (ADR 0008, #846, #849):
+# tests/run.sh writes them as JUnit XML. Setup proved that a broken test shows
+# as failed in them, named by its file.
+test_results: plugins/artisan-agent/tests/results/*.xml

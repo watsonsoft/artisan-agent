@@ -529,3 +529,36 @@ test_mb_a_resolution_whose_merge_is_gone_blocks_the_ticket_and_puts_the_worktree
   assert_eq "refs/heads/run/r1" "$(git -C "$iwt" symbolic-ref -q HEAD)"
   assert_eq "$(state_get '.tickets["1"].merge_commit')" "$(git -C "$PROJECT" rev-parse run/r1)"
 }
+
+test_mb_a_red_selection_gate_on_an_all_low_local_batch_splits_and_retests() {
+  setup_batch
+  export ARTISAN_MERGE_GATE=local
+  ready 1 a.txt
+  ready 2 BROKEN
+  ready 3 c.txt
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "on"
+    | .plan.config.selected_tests_command = "sh -c \"[ ! -e BROKEN ]\" --"
+    | reduce ("1", "2", "3") as $t (.; .tickets[$t].evidence.risk = {risk: "low", tests: ["check.sh"]})'
+  merge_batch 1 2 3
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged blocked merged" "$(state_get '[.tickets["1","2","3"].status] | join(" ")')"
+  assert_eq '[["1","2","3"],["1"],["2"],["3"]]' \
+    "$(state_get '[.events[] | select(.event == "merge-gate") | .tickets] | tojson')"
+  assert_eq "selection" "$(state_get '[.events[] | select(.event == "merge-gate") | .scope] | unique | join(" ")')"
+  assert_eq "selection" "$(state_get '.tickets["1"].suite.scope')" "a batch gate's ticket record says what ran"
+  assert_eq "selection" "$(state_get '.tickets["2"].suite.scope')"
+}
+
+test_mb_a_local_batch_with_a_medium_ticket_runs_the_full_suite() {
+  setup_batch
+  export ARTISAN_MERGE_GATE=local
+  ready 1 a.txt
+  ready 2 b.txt
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "on"
+    | .plan.config.selected_tests_command = "sh -c \"exit 1\" --"
+    | .tickets["1"].evidence.risk = {risk: "low", tests: ["check.sh"]}
+    | .tickets["2"].evidence.risk = {risk: "medium", tests: []}'
+  merge_batch 1 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate") | .scope] | unique | join(" ")')"
+}

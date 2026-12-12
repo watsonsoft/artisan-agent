@@ -28,11 +28,17 @@ name: Script tests
 # inputs and always runs macOS, so the run's end-gate PR and every other PR are still
 # tested on Apple bash 3.2 before anything reaches main.
 #
-# A dispatch's run name carries the macos input (#212), because GitHub doesn't show a
-# run's inputs: the merge gate reuses a worker's green branch run only when its name
-# shows the default, macos=false, the way the gate's own dispatch runs. A pull request
-# keeps its title as the run name.
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Script tests (macos={0})', inputs.macos) || github.event.pull_request.title }}
+# A dispatch's tests input (#849) names test files, separated by spaces, to run in place
+# of the suite: the merge gate passes it when test selection is on and every ticket in its
+# batch is low risk (ADR 0008). Empty, and on every pull request, it runs the full suite.
+# A selection runs once, in shard 1; shards 2 and 3 have nothing to add. It runs the
+# files through tests/run.sh --files, the project's selected_tests_command.
+#
+# A dispatch's run name carries the macos and tests inputs (#212), because GitHub doesn't
+# show a run's inputs: the merge gate reuses a worker's green branch run only when its name
+# shows the defaults, macos=false and an empty tests=, the way the gate's own dispatch
+# runs. A pull request keeps its title as the run name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Script tests (macos={0}, tests={1})', inputs.macos, inputs.tests) || github.event.pull_request.title }}
 
 on:
   pull_request:
@@ -40,6 +46,10 @@ on:
     paths-ignore: ['*.md', 'docs/**']
   workflow_dispatch:
     inputs:
+      tests:
+        description: 'Test files to run, space-separated; empty runs the full suite'
+        required: false
+        default: ''
       runner:
         description: Linux runner (auto = the watsonsoft pool when it's online and takes the job within 10 minutes, else github; home-wsl = the pool, waiting for it; macOS always runs on macos-latest)
         type: choice
@@ -147,11 +157,13 @@ jobs:
       - name: Show bash
         run: bash --version | head -n 1
       - name: Run the script test harness (as a non-root user)
+        env:
+          TESTS: ${{ inputs.tests }}
         run: |
           chown -R tester "$GITHUB_WORKSPACE"
           # The tester user can't write the runner's step summary file, so run.sh
           # writes one it can and the next step appends it.
-          sudo -u tester -H env GITHUB_STEP_SUMMARY=/tmp/run-sh-summary.md bash -c 'git config --global user.name CI && git config --global user.email ci@example.invalid && git config --global init.defaultBranch main && git config --global --add safe.directory "*" && plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --shard ${{ matrix.shard }}/3'
+          sudo -u tester -H env GITHUB_STEP_SUMMARY=/tmp/run-sh-summary.md TESTS="$TESTS" bash -c 'git config --global user.name CI && git config --global user.email ci@example.invalid && git config --global init.defaultBranch main && git config --global --add safe.directory "*" && if [ -z "$TESTS" ]; then plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --shard ${{ matrix.shard }}/3; elif [ ${{ matrix.shard }} = 1 ]; then plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --files $TESTS; else echo "selection: shard 1 runs the selected tests"; fi'
       - name: Run this repo's own tests (workflow tests, first shard only)
         # tests/ at the repo root tests this repo's CI, not the plugin, so it isn't
         # shipped in the plugin or in its shards (#563). Static greps: one shard is enough.
@@ -181,12 +193,20 @@ jobs:
       - name: Show bash
         run: /bin/bash --version | head -n 1
       - name: Run the script test harness under /bin/bash
+        env:
+          TESTS: ${{ inputs.tests }}
         run: |
           command -v jq >/dev/null || brew install jq
           git config --global user.name CI
           git config --global user.email ci@example.invalid
           git config --global init.defaultBranch main
-          /bin/bash plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --shard ${{ matrix.shard }}/3
+          if [ -z "$TESTS" ]; then
+            /bin/bash plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --shard ${{ matrix.shard }}/3
+          elif [ ${{ matrix.shard }} = 1 ]; then
+            /bin/bash plugins/artisan-agent/tests/run.sh -j "$(getconf _NPROCESSORS_ONLN)" --rerun-failed --files $TESTS
+          else
+            echo "selection: shard 1 runs the selected tests"
+          fi
 
   quarantine:
     name: Quarantined tests' issues are open

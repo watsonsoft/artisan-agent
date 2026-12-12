@@ -1229,3 +1229,223 @@ test_prs_warns_when_a_slice_boundary_gives_one_pr_per_ticket() {
   assert_contains "$err" "one PR per ticket"
   assert_contains "$err" "end-gate.sh boundary"
 }
+
+# The full suite before the PRs (#840): it runs on the integration tip, cut
+# refuses a red, missing or stale result for the tip, the packet shows both.
+
+suite_ready() { # command: the plan's suite, then the gate approved
+  setup_end
+  product_boundary ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' --arg c "$1"
+}
+
+test_cut_refuses_while_the_full_suite_is_missing_and_names_the_tip() {
+  suite_ready 'true'
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  # open ran it, so make the result missing again.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" 'del(.end_gate.suite)'
+  local err= tip=
+  tip=$(git -C "$PROJECT" rev-parse --short=7 run/r1)
+  err=$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1) && fail "cut passed with no suite result"
+  assert_contains "$err" "has not run on the integration tip $tip"
+  assert_eq 0 "$(ls "$FAKE_GH_DIR"/pr-*.json 2>/dev/null | wc -l | tr -d ' ')"
+}
+
+test_a_red_full_suite_stops_cut_and_a_green_one_after_the_fix_allows_it() {
+  suite_ready 'test -f fixed.txt'
+  "$E" open "$RUN_DIR" >/dev/null   # red: shows in the packet, does not stop open
+  assert_eq "false" "$(state_get '.end_gate.suite.passed')"
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  assert_contains "$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1 || true)" "full suite is red on the integration tip"
+  assert_status 7 "$E" suite "$RUN_DIR"
+  # A fix merges into the integration branch: the suite runs again on the new tip.
+  local wt="$TEST_TMPDIR/project-wt/run-r1"
+  echo ok >"$wt/fixed.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "fix"
+  assert_contains "$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1 || true)" "last ran on"
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_eq "$(git -C "$wt" rev-parse run/r1)" "$(state_get '.end_gate.suite.tip')"
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+  assert_eq 1 "$(ls "$FAKE_GH_DIR"/pr-*.json | wc -l | tr -d ' ')"
+}
+
+test_a_new_merge_makes_a_green_suite_stale_for_cut() {
+  suite_ready 'true'
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_eq "true" "$(state_get '.end_gate.suite.passed')"
+  "$E" approve "$RUN_DIR" >/dev/null
+  local wt="$TEST_TMPDIR/project-wt/run-r1"
+  echo more >"$wt/more.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "late merge"
+  echo body >b.md
+  assert_status 6 "$E" cut "$RUN_DIR" 1 --body-file b.md
+  "$E" suite "$RUN_DIR" >/dev/null
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+}
+
+test_suite_is_not_rerun_for_a_tip_that_is_already_green() {
+  suite_ready 'echo ran >>"$PWD/../suite-runs.txt"'
+  "$E" suite "$RUN_DIR" >/dev/null
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/project-wt/suite-runs.txt" | tr -d ' ')"
+}
+
+test_the_packet_shows_the_full_suite_result_and_its_tip() {
+  suite_ready 'true'
+  local tip= packet=
+  tip=$(git -C "$PROJECT" rev-parse --short=7 run/r1)
+  packet=$("$E" packet "$RUN_DIR")
+  assert_contains "$packet" "## Full suite on the integration tip"
+  assert_contains "$packet" "**Not run.** The integration tip is \`$tip\`"
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_contains "$("$E" packet "$RUN_DIR")" "**Green** on \`$tip\`"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.end_gate.suite.passed = false'
+  assert_contains "$("$E" packet "$RUN_DIR")" "**Red** on \`$tip\`"
+}
+
+test_a_plan_with_no_suite_command_is_not_held_by_the_full_suite() {
+  setup_end
+  product_boundary ticket
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+  assert_contains "$("$E" packet "$RUN_DIR")" "no suite command"
+}
+
+test_open_still_opens_when_the_full_suite_cannot_start_and_cut_stays_refused() {
+  suite_ready 'true'
+  echo dirty >"$TEST_TMPDIR/project-wt/run-r1/untracked.txt"   # the suite refuses a dirty worktree
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  assert_status 6 "$E" cut "$RUN_DIR" 1 --body-file b.md
+}
+
+test_a_green_result_for_another_suite_command_does_not_allow_cut() {
+  suite_ready 'true'
+  "$E" suite "$RUN_DIR" >/dev/null
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = "true && true"'
+  echo body >b.md
+  assert_status 6 "$E" cut "$RUN_DIR" 1 --body-file b.md
+}
+
+# A miss (#843, ADR 0008): the end gate's full suite is red after merges that
+# ran a selection. The run splits the merges since the last full green run,
+# names the ticket, records the miss and files a high-risk rework in the run,
+# which the end gate waits for; after it merges the suite runs again.
+
+# Merge 2 breaks a test outside the selections: t2.txt makes the suite red.
+# #1 passed a full gate; #2 and #3 ran selections.
+miss_ready() {
+  suite_ready 'if [ -f t2.txt ] && [ ! -f fixed.txt ]; then echo "FAIL tests/t2.test.sh: test_two"; exit 1; fi'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .tickets["1"].suite = {passed: true, scope: "full"}
+    | .tickets["2"].suite = {passed: true, scope: "selection"}
+    | .tickets["3"].suite = {passed: true, scope: "selection"}'
+}
+
+test_a_red_end_suite_after_selection_merges_names_the_ticket_and_records_the_miss() {
+  miss_ready
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "false" "$(state_get '.end_gate.suite.passed')"
+  assert_eq 1 "$(state_get '.misses | length')"
+  assert_eq "2" "$(state_get '.misses[0].ticket')"
+  assert_eq "end" "$(state_get '.misses[0].caught_at')"
+  assert_eq "tests/t2.test.sh: test_two" "$(state_get '.misses[0].test')"
+  assert_eq "$M2" "$(state_get '.misses[0].merge_commit')"
+  # The split ran on the merges since the last full green run (#1's), not on #1.
+  assert_eq '["2","3"]' "$(state_get '.misses[0].merges | tostring')"
+  # The integration worktree is back on the branch, at its tip.
+  local wt="$TEST_TMPDIR/project-wt/run-r1"
+  assert_eq "refs/heads/run/r1" "$(git -C "$wt" symbolic-ref -q HEAD)"
+  assert_eq "$M3" "$(git -C "$wt" rev-parse HEAD)"
+}
+
+# A miss tightens the run (#845): the missed test joins the run's learned
+# floor for each path the ticket's merge changed.
+test_a_miss_adds_the_missed_test_to_the_runs_learned_floor_for_the_tickets_paths() {
+  suite_ready 'if [ -f t2.txt ] && [ ! -f fixed.txt ]; then echo "FAIL t1.txt: test_one"; exit 1; fi'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .tickets["1"].suite = {passed: true, scope: "full"}
+    | .tickets["2"].suite = {passed: true, scope: "selection"}
+    | .tickets["3"].suite = {passed: true, scope: "selection"}'
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "2" "$(state_get '.misses[0].ticket')"
+  assert_eq "t2.txt t1.txt" "$(cat "$RUN_DIR/learned-floor.txt")" "<path> <test file>"
+  assert_eq 1 "$(state_get '.misses[0].learned')"
+}
+
+test_a_miss_naming_no_test_file_adds_nothing_to_the_learned_floor() {
+  miss_ready
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  assert_eq 1 "$(state_get '.misses | length')"
+  [ ! -s "$RUN_DIR/learned-floor.txt" ] || fail "learned a test that is no file here"
+}
+
+test_a_red_end_suite_with_no_selection_merge_is_not_a_miss() {
+  suite_ready 'exit 1'
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "false" "$(state_get '.end_gate.suite.passed')"
+  assert_eq 0 "$(state_get '(.misses // []) | length')"
+}
+
+test_a_miss_files_a_high_risk_rework_in_the_run_that_the_end_gate_waits_for() {
+  miss_ready
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  local rw= err=
+  rw=$(state_get '.misses[0].rework')
+  [ -n "$rw" ] && [ "$rw" != null ] || fail "no rework filed for the miss"
+  assert_contains "$(jq -r .title "$FAKE_GH_DIR/issue-$rw.json")" "Rework #2: the end gate's full suite fails tests/t2.test.sh: test_two"
+  assert_contains "$(jq -r '.labels | map(.name) | join(" ")' "$FAKE_GH_DIR/issue-$rw.json")" "in-run"
+  assert_eq "2 high" "$(state_get ".plan.tickets[\"$rw\"] | \"\(.rework_of) \(.risk_floor)\"")"
+  assert_eq "true" "$(state_get ".plan.scope | index(\"$rw\") != null")"
+  assert_eq "queued" "$(state_get ".tickets[\"$rw\"].status")"
+  # The end gate waits for it: no approval, no cut.
+  err=$("$E" approve "$RUN_DIR" 2>&1) && fail "approved with the miss's rework open"
+  assert_contains "$err" "#$rw"
+  # Opening again (a rerun of open) files nothing new.
+  "$E" suite "$RUN_DIR" >/dev/null 2>&1 || true
+  assert_eq 1 "$(state_get '.misses | length')"
+}
+
+test_after_the_rework_merges_the_suite_reruns_on_the_new_tip_and_cut_waits_for_green() {
+  miss_ready
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  local rw= wt="$TEST_TMPDIR/project-wt/run-r1" err=
+  rw=$(state_get '.misses[0].rework')
+  # The rework merges, gated in full.
+  echo ok >"$wt/fixed.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "Merge #$rw"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets[$r] += {status: "merged", merge_commit: $c, suite: {passed: true, scope: "full"}}' \
+    --arg r "$rw" --arg c "$(git -C "$wt" rev-parse HEAD)"
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  err=$("$E" cut "$RUN_DIR" 1 --body-file b.md 2>&1) && fail "cut on a suite result for an earlier tip"
+  assert_contains "$err" "end-gate.sh suite"
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_eq "$(git -C "$wt" rev-parse run/r1) true" "$(state_get '.end_gate.suite | "\(.tip) \(.passed)"')"
+  "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
+}
+
+test_a_failed_miss_rework_raises_a_decision_as_any_blocked_ticket_does() {
+  miss_ready
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  local rw= n=
+  rw=$(state_get '.misses[0].rework')
+  n=$(state_get '.plan.attempts_per_ticket')
+  # Each attempt fails as a red merge gate fails one (wave.sh, verify.sh).
+  "$SCRIPTS/state.sh" update "$RUN_DIR" "$(. "$PLUGIN_ROOT/scripts/lib/state-lib.sh"; printf '%s' "$STATE_JQ_DEFS")
+    reduce range(\$n) as \$i (.; .tickets[\$r].attempts += 1 | failed_attempt(\$r; \"the full suite is red\"; 1))" \
+    --arg r "$rw" --argjson n "$n"
+  assert_eq "blocked" "$(state_get ".tickets[\"$rw\"].status")"
+  assert_eq "exception $rw" "$(state_get '.decisions[-1] | "\(.kind) \(.ticket)"')"
+}
