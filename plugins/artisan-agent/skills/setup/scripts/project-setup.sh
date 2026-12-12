@@ -25,6 +25,19 @@
 #                                          prove CHECK fails on a deliberate break in a throwaway worktree
 #   project-setup.sh prove-capture CMD    run capture command CMD once, here, into a throwaway folder:
 #                                          "proven<TAB><captured file>" or "failed<TAB><why>" (exit 1)
+#   project-setup.sh prove-selection [--ref REF] [--prepare CMD] --test FILE --other FILE --break CMD -- COMMAND...
+#                                          prove a selected_tests_command (#848) in a throwaway worktree: a
+#                                          test broken inside the selection fails it, and a selection of one
+#                                          test runs only that test (another test, broken, does not fail it).
+#                                          {tests} in COMMAND is replaced by the shell-quoted files, else
+#                                          they are appended; --break runs with TEST_FILE set to the file it breaks.
+#                                          proven (0), cannot-fail (1), already-failing (3), no-break (4),
+#                                          prepare-failed (5), over-selects (6)
+#   project-setup.sh prove-results [--ref REF] [--prepare CMD] --test FILE --results GLOB --break CMD -- SUITE...
+#                                          prove test_results GLOB: the full suite SUITE, with TEST_FILE broken,
+#                                          fails and GLOB's JUnit XML shows a failed test of that file.
+#                                          proven (0), cannot-fail (1), already-failing (3), no-break (4),
+#                                          prepare-failed (5), no-results (7), unattributed (8)
 #   project-setup.sh motivation get [REPO]          print the recorded motivation (exit 1: none)
 #   project-setup.sh motivation set [REPO] < TEXT   record it in the individual home and commit there
 #   project-setup.sh motivation update [REPO] < TEXT  replace it (the retro, on the Artisan's yes) and commit
@@ -220,6 +233,49 @@ cmd_scan() {
   capture_scan "$m"
   design_docs "$m"
   adr_subjects_scan "$m"
+  selection_scan "$m"
+}
+
+# selection_scan main: what the test selection (#848) still lacks, one
+# "selection<TAB>..." line each, so a rerun offers only what is missing:
+#   selected-tests-command<TAB>recorded<TAB>CMD, or missing[<TAB>draft<TAB>CMD]
+#   test-results<TAB>recorded<TAB>GLOB, or missing
+#   area-risk<TAB>AREA<TAB>recorded<TAB>RISK, or draft<TAB>RISK (from the area's name and paths)
+#   tests-input<TAB>WORKFLOW<TAB>present|missing|manual<TAB>why (the gate workflow, when one is recorded)
+selection_scan() {
+  local m=$1 f=$m/.artisan-agent/config.yml cfg= suite= draft= v= wf=
+  cfg=$("$ROOT/scripts/config.sh" show --project-only --file "$f" 2>/dev/null) || cfg='{}'
+  [ -f "$f" ] || cfg='{}'
+  v=$(jq -r '.selected_tests_command // empty' <<<"$cfg")
+  if [ -n "$v" ]; then printf 'selection\tselected-tests-command\trecorded\t%s\n' "$v"
+  else
+    suite=$(cd "$m" && "$ROOT/scripts/checks.sh" suite 2>/dev/null | head -n 1) || suite=
+    case "$suite" in
+      '') draft= ;;
+      *run.sh*) draft="$(printf '%s' "$suite" | sed -E 's#^(.*run\.sh).*$#\1#') --files {tests}" ;;
+      'npm test'*|'npm run test'*) draft="$suite -- {tests}" ;;
+      'yarn test'*|'pnpm test'*|*jest*|*vitest*|*pytest*) draft="$suite {tests}" ;;
+      *) draft= ;;
+    esac
+    if [ -n "$draft" ]; then printf 'selection\tselected-tests-command\tmissing\tdraft\t%s\n' "$draft"
+    else printf 'selection\tselected-tests-command\tmissing\n'; fi
+  fi
+  v=$(jq -r '.test_results // empty' <<<"$cfg")
+  if [ -n "$v" ]; then printf 'selection\ttest-results\trecorded\t%s\n' "$v"; else printf 'selection\ttest-results\tmissing\n'; fi
+  jq -r '(.areas // {}) | to_entries[] | [.key, (.value.risk // "-"), ((.key + " " + ((.value.paths // []) | join(" "))) | ascii_downcase)] | join("|")' <<<"$cfg" |
+  while IFS='|' read -r name risk text; do
+    [ "$risk" != - ] || risk=
+    if [ -n "$risk" ]; then printf 'selection\tarea-risk\t%s\trecorded\t%s\n' "$name" "$risk"
+    elif printf '%s' "$text" | grep -qiE 'billing|payment|auth|security|secret|migration|deploy|infra|crypto|account|permission'; then
+      printf 'selection\tarea-risk\t%s\tdraft\thigh\n' "$name"
+    elif printf '%s' "$text" | grep -qiE 'docs?([/ ]|$)|content|asset|copy|style|readme|i18n|locale'; then
+      printf 'selection\tarea-risk\t%s\tdraft\tlow\n' "$name"
+    else printf 'selection\tarea-risk\t%s\tdraft\tmedium\n' "$name"; fi
+  done
+  wf=$(jq -r '.ci_gate.workflow // empty' <<<"$cfg")
+  if [ -n "$wf" ] && [ -f "$m/.github/workflows/$wf" ]; then
+    printf 'selection\ttests-input\t%s\t%s\n' "$wf" "$(edit workflow-tests-input "$m/.github/workflows/$wf")"
+  fi
 }
 
 # adr_subjects_scan main: a drafted docs/adr/subjects.json entry for each ADR
@@ -428,6 +484,91 @@ cmd_upstream() {
   fi
 }
 
+# set_config_key FILE KEY VALUE: KEY: 'VALUE' in a config, in place of an empty KEY: line, else appended.
+set_config_key() {
+  local f=$1 key=$2 q= t=
+  q=$(printf '%s' "$3" | sed "s/'/''/g")
+  t=$(mktemp "${TMPDIR:-/tmp}/artisan-cfg.XXXXXX")
+  if grep -q "^$key:[[:space:]]*\$" "$f"; then
+    KV_LINE="$key: '$q'" awk -v k="$key" '$0 ~ "^" k ":[[:space:]]*$" { print ENVIRON["KV_LINE"]; next } { print }' "$f" >"$t"
+  else
+    { cat "$f"; printf "%s: '%s'\n" "$key" "$q"; } >"$t"
+  fi
+  cp "$t" "$f"; rm -f "$t"
+}
+
+# record_selection WT CONFIG ANSWERS: the answers' selected_tests_command (with selection_proof),
+# test_results (with results_proof), risk_floors and tests_input, each proven or checked first.
+record_selection() {
+  local wt=$1 f=$2 answers=$3 cmd= cur= out= rc=0 pt= po= pb= pp= res= suite= wf= area= risk= r=
+  cmd=$(jq -r '.selected_tests_command // ""' "$answers")
+  if [ -n "$cmd" ]; then
+    cur=$("$ROOT/scripts/config.sh" show --project-only --file "$f" | jq -r '.selected_tests_command // empty') || die "cannot read $f"
+    if [ "$cur" = "$cmd" ]; then echo "unchanged: selected_tests_command is $cmd"
+    elif [ -n "$cur" ]; then echo "kept: .artisan-agent/config.yml has selected_tests_command: $cur; change it by hand if you want $cmd"
+    else
+      IFS=$'\037' read -r pt po pb pp <<EOT
+$(jq -r '.selection_proof // {} | [.test // "", .other // "", .break_cmd // "", .prepare // ""] | join("\u001f")' "$answers")
+EOT
+      if [ -z "$pt" ] || [ -z "$po" ] || [ -z "$pb" ]; then
+        echo "not recorded: selected_tests_command needs selection_proof (test, other, break_cmd) in the answers"
+      else
+        out=$(cd "$wt" && cmd_prove_selection ${pp:+--prepare "$pp"} --test "$pt" --other "$po" --break "$pb" -- "$cmd") || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          set_config_key "$f" selected_tests_command "$cmd"
+          echo "changed: selected_tests_command is $cmd (proven: a broken test fails it, a one-test selection runs only that test)"
+        else
+          echo "not recorded: selected_tests_command ${out%%$'\t'*} (${out#*$'\t'})" | head -n 1
+        fi
+      fi
+    fi
+  fi
+  res=$(jq -r '.test_results // ""' "$answers")
+  if [ -n "$res" ]; then
+    cur=$("$ROOT/scripts/config.sh" show --project-only --file "$f" | jq -r '.test_results // empty') || die "cannot read $f"
+    if [ "$cur" = "$res" ]; then echo "unchanged: test_results is $res"
+    elif [ -n "$cur" ]; then echo "kept: .artisan-agent/config.yml has test_results: $cur; change it by hand if you want $res"
+    else
+      IFS=$'\037' read -r suite pt pb pp <<EOT
+$(jq -r '.results_proof // {} | [.suite // "", .test // "", .break_cmd // "", .prepare // ""] | join("\u001f")' "$answers")
+EOT
+      [ -n "$suite" ] || suite=$(cd "$wt" && "$ROOT/scripts/checks.sh" suite 2>/dev/null | head -n 1) || suite=
+      if [ -z "$suite" ] || [ -z "$pt" ] || [ -z "$pb" ]; then
+        echo "not recorded: test_results needs results_proof (suite, test, break_cmd) in the answers"
+      else
+        rc=0; out=$(cd "$wt" && cmd_prove_results ${pp:+--prepare "$pp"} --test "$pt" --results "$res" --break "$pb" -- "$suite") || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          set_config_key "$f" test_results "$res"
+          echo "changed: test_results is $res (proven: a broken test shows as failed)"
+        else
+          echo "not recorded: test_results ${out%%$'\t'*} (${out#*$'\t'})" | head -n 1
+        fi
+      fi
+    fi
+  fi
+  while IFS="$(printf '\t')" read -r area risk; do
+    [ -n "$area" ] || continue
+    case "$risk" in low|medium|high) ;; *) echo "not recorded: risk floor for $area must be low, medium or high, got: $risk"; continue ;; esac
+    r=$(edit area-risk "$f" "$area" "$risk")
+    case "$r" in manual*) echo "not recorded: risk floor for $area: ${r#*$'\t'}; add risk: $risk by hand" ;; *) echo "$r" ;; esac
+  done <<EOT
+$(jq -r '.risk_floors // {} | to_entries[] | [.key, .value] | @tsv' "$answers")
+EOT
+  if [ "$(jq -r '.tests_input // false' "$answers")" = true ]; then
+    wf=$("$ROOT/scripts/config.sh" show --project-only --file "$f" | jq -r '.ci_gate.workflow // empty') || wf=
+    if [ -z "$wf" ] || [ ! -f "$wt/.github/workflows/$wf" ]; then
+      echo "not changed: tests_input needs a recorded gate workflow (ci_gate.workflow)"
+    else
+      r=$(edit workflow-tests-input "$wt/.github/workflows/$wf" --add)
+      case "$r" in
+        added) echo "changed: added the tests input to $wf; its test step must run the selected tests when the input is not empty" ;;
+        present) echo "unchanged: $wf has the tests input" ;;
+        *) echo "not changed: $wf: ${r#*$'\t'}; add a tests input to its workflow_dispatch by hand" ;;
+      esac
+    fi
+  fi
+}
+
 cmd_apply() {
   local wt=$1 answers=$2 kind= f= login= line= team= boundary= level= item= tmp= check= break_cmd= break_desc= prepare= outcome= proven= who= gate_wf= cur_wf= ws= cur_ws= q= board= cur_board= cc= cur_cc=
   [ -d "$wt" ] || die "no worktree at $wt (run begin first)"
@@ -525,6 +666,10 @@ cmd_apply() {
       echo "not recorded: capture_command failed: ${outcome#failed$'\t'}"
     fi
   fi
+  # The test selection (#848). selected_tests_command and test_results are proven
+  # again here and recorded only when the proof holds and the config has none yet;
+  # a different one already there is kept.
+  record_selection "$wt" "$f" "$answers"
   # The board (#146): tracker.board from the answers' tracker_board, else from
   # the board the tracker doc describes. Recorded when the config has none;
   # a different one already there is kept. No board: nothing is written.
@@ -848,6 +993,151 @@ cmd_prove_check() {
   printf 'proven\t%s\t(exit %s after the break)\n' "$check" "$rc"
 }
 
+# sel_cmd COMMAND FILES...: COMMAND with the shell-quoted files in place of
+# {tests}, or after it when it has none (the rule selected_tests_command has).
+sel_cmd() {
+  local c=$1 q="" f=; shift
+  for f in "$@"; do q="${q:+$q }$(printf '%q' "$f")"; done
+  case "$c" in *'{tests}'*) printf '%s' "${c//\{tests\}/$q}" ;; *) printf '%s %s' "$c" "$q" ;; esac
+}
+
+# throwaway_wt REF PREPARE: a detached worktree in $PROVE_WT, removed on exit.
+# Returns 5 when the preparation fails.
+throwaway_wt() {
+  local ref=$1 prepare=$2
+  git rev-parse --git-dir >/dev/null 2>&1 || die "run this inside the repo"
+  PROVE_WT=$(mktemp -d "${TMPDIR:-/tmp}/artisan-prove.XXXXXX")/wt
+  git worktree add -q --detach "$PROVE_WT" "$ref" >&2 || die "cannot make a throwaway worktree at $ref"
+  # shellcheck disable=SC2064
+  trap "git worktree remove --force '$PROVE_WT' >/dev/null 2>&1 || true; rm -rf '$(dirname "$PROVE_WT")'" EXIT
+  if [ -n "$prepare" ]; then (cd "$PROVE_WT" && bash -c "$prepare") >/dev/null 2>&1 || return 5; fi
+}
+
+# break_in_wt CMD FILE: run the break with TEST_FILE=FILE; 4 when it changed no file.
+break_in_wt() {
+  (cd "$PROVE_WT" && TEST_FILE=$2 bash -c "$1") >/dev/null 2>&1 || true
+  [ -n "$(git -C "$PROVE_WT" status --porcelain)" ]
+}
+
+reset_wt() { git -C "$PROVE_WT" reset -q --hard && git -C "$PROVE_WT" clean -fdq; }
+
+cmd_prove_selection() {
+  local ref=HEAD prepare="" brk="" test="" other="" cmd= rc=0 out=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ref) ref=$2; shift 2 ;;
+      --prepare) prepare=$2; shift 2 ;;
+      --break) brk=$2; shift 2 ;;
+      --test) test=$2; shift 2 ;;
+      --other) other=$2; shift 2 ;;
+      --) shift; break ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$brk" ] && [ -n "$test" ] && [ -n "$other" ] && [ $# -gt 0 ] || usage
+  cmd="$*"
+  throwaway_wt "$ref" "$prepare" || { printf 'prepare-failed\t%s\n' "$cmd"; return 5; }
+  run_sel() { (cd "$PROVE_WT" && bash -c "$(sel_cmd "$cmd" "$@")" 2>&1); }
+  out=$(run_sel "$test" "$other") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'already-failing\t%s\t(exit %s on two untouched tests; fix it first)\n' "$cmd" "$rc"
+    printf '%s\n' "$out" | tail -n 5 | sed 's/^/  /'
+    return 3
+  fi
+  # 1: a test broken inside a selection fails the command.
+  break_in_wt "$brk" "$test" || { printf 'no-break\t%s\t(the break changed no file)\n' "$cmd"; return 4; }
+  rc=0; run_sel "$test" "$other" >/dev/null || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'cannot-fail\t%s\t(a broken test inside the selection still passes: not trusted)\n' "$cmd"
+    return 1
+  fi
+  reset_wt
+  # 2: with another test broken, a selection of one test still passes, and the
+  # broken one, selected alone, fails (so the break was seen).
+  break_in_wt "$brk" "$other" || { printf 'no-break\t%s\t(the break changed no file)\n' "$cmd"; return 4; }
+  rc=0; run_sel "$test" >/dev/null || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'over-selects\t%s\t(a selection of one test failed on another test: it runs more than it was given)\n' "$cmd"
+    return 6
+  fi
+  rc=0; run_sel "$other" >/dev/null || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'cannot-fail\t%s\t(a broken test selected alone still passes: not trusted)\n' "$cmd"
+    return 1
+  fi
+  printf 'proven\t%s\t(a broken test fails it; a selection of one test runs only that test)\n' "$cmd"
+}
+
+# junit_failed_for FILE GLOB...: "none" (no result file), "unreadable", "failed" (a failed testcase
+# whose file ends with FILE's name) or "unattributed" (a failed testcase, none naming FILE).
+junit_failed_for() {
+  python3 -I - "$@" <<'PY'
+import glob, sys
+import xml.etree.ElementTree as ET
+want = sys.argv[1]
+paths = sorted(p for g in sys.argv[2:] for p in glob.glob(g))
+if not paths:
+    print("none"); sys.exit()
+failed = []
+for p in paths:
+    try:
+        root = ET.parse(p).getroot()
+    except Exception:
+        print("unreadable"); sys.exit()
+    def walk(n, f):
+        if n.tag == "testsuite":
+            f = n.get("file") or f
+        if n.tag == "testcase" and {c.tag for c in n} & {"failure", "error"}:
+            failed.append(n.get("file") or f or "")
+        for c in n:
+            walk(c, f)
+    walk(root, None)
+if any(f and (f == want or f.endswith("/" + want) or want.endswith("/" + f)) for f in failed):
+    print("failed")
+else:
+    print("unattributed" if failed else "nofailure")
+PY
+}
+
+cmd_prove_results() {
+  local ref=HEAD prepare="" brk="" test="" results="" suite= rc=0 out= v=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ref) ref=$2; shift 2 ;;
+      --prepare) prepare=$2; shift 2 ;;
+      --break) brk=$2; shift 2 ;;
+      --test) test=$2; shift 2 ;;
+      --results) results=$2; shift 2 ;;
+      --) shift; break ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$brk" ] && [ -n "$test" ] && [ -n "$results" ] && [ $# -gt 0 ] || usage
+  suite="$*"
+  throwaway_wt "$ref" "$prepare" || { printf 'prepare-failed\t%s\n' "$suite"; return 5; }
+  out=$(cd "$PROVE_WT" && bash -c "$suite" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'already-failing\t%s\t(exit %s before any break; fix it first)\n' "$suite" "$rc"
+    printf '%s\n' "$out" | tail -n 5 | sed 's/^/  /'
+    return 3
+  fi
+  break_in_wt "$brk" "$test" || { printf 'no-break\t%s\t(the break changed no file)\n' "$suite"; return 4; }
+  # Stale results must not be read: remove what the pattern matches before the broken run.
+  (cd "$PROVE_WT" && for f in $results; do [ -f "$f" ] && rm -f "$f"; done) || true
+  rc=0; (cd "$PROVE_WT" && bash -c "$suite") >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'cannot-fail\t%s\t(still passes after the break: not trusted)\n' "$suite"
+    return 1
+  fi
+  v=$(cd "$PROVE_WT" && junit_failed_for "$test" $results)
+  case "$v" in
+    failed) printf 'proven\t%s\t(the broken test shows as failed in %s)\n' "$results" "$results" ;;
+    none|unreadable|nofailure)
+      printf 'no-results\t%s\t(the suite failed but %s holds no readable failed test: %s)\n' "$suite" "$results" "$v"; return 7 ;;
+    *) printf 'unattributed\t%s\t(a failed test in %s does not name %s: shadow mode could not compare by file)\n' "$suite" "$results" "$test"; return 8 ;;
+  esac
+}
+
 need_home() { [ -d "$HOME_DIR/.git" ] || die "no individual home at $HOME_DIR; run machine-level setup first (machine-setup.sh init)"; }
 
 write_motivation() { # file id text: the motivation record, staged in the individual home
@@ -1030,6 +1320,8 @@ case "$cmd" in
   hook-probe) cmd_hook_probe "$@" ;;
   prove-check) cmd_prove_check "$@" ;;
   prove-capture) cmd_prove_capture "$@" ;;
+  prove-selection) cmd_prove_selection "$@" ;;
+  prove-results) cmd_prove_results "$@" ;;
   motivation) cmd_motivation "$@" ;;
   individual) [ $# -eq 2 ] || usage; cmd_individual "$@" ;;
   finish) [ $# -eq 1 ] || usage; cmd_finish "$@" ;;

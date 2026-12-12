@@ -16,6 +16,14 @@ changed or removed. Each prints "changed: ..." or "unchanged: ..." lines.
   project_edit.py labels-doc FILE
       make sure the triage-labels doc records all eleven labels, then print
       "<tracker label><TAB><meaning>" per label, after a "labels:" line.
+  project_edit.py workflow-tests-input FILE [--add]
+      does the workflow's workflow_dispatch declare a `tests` input (#848)? Prints
+      "present", "missing", "manual<TAB>why" (no block-style workflow_dispatch to add
+      to), or with --add "added" after adding the input (an optional string, empty
+      by default; the workflow's own steps must use it).
+  project_edit.py area-risk FILE AREA RISK
+      add "risk: RISK" to AREA in the config's areas block; "kept: ..." when the area
+      has a risk, "manual<TAB>why" when the block isn't one this edit reads.
 """
 import json
 import os
@@ -274,6 +282,69 @@ def cmd_labels_doc(path):
         print("%s\t%s" % (r, m))
 
 
+def indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def cmd_workflow_tests_input(path, add):
+    lines = read_lines(path)
+    wd = next((i for i, l in enumerate(lines) if re.match(r"^\s*workflow_dispatch:\s*(#.*)?$", l)), None)
+    if wd is None:
+        print("manual\tno block-style workflow_dispatch trigger to add an input to")
+        return
+    base = indent_of(lines[wd])
+    end = wd + 1
+    while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > base):
+        end += 1
+    inputs = next((i for i in range(wd + 1, end) if re.match(r"^\s*inputs:\s*(#.*)?$", lines[i])), None)
+    if inputs is not None:
+        child = indent_of(lines[inputs + 1]) if inputs + 1 < end and lines[inputs + 1].strip() else indent_of(lines[inputs]) + 2
+        if any(indent_of(l) == child and re.match(r"^\s*tests:", l) for l in lines[inputs + 1:end]):
+            print("present")
+            return
+        at, pad = inputs + 1, child
+    else:
+        pad = base + 4
+        at = wd + 1
+    block = [" " * pad + "tests:",
+             " " * (pad + 2) + "description: 'Test files to run, space-separated; empty runs the full suite'",
+             " " * (pad + 2) + "required: false",
+             " " * (pad + 2) + "default: ''"]
+    if inputs is None:
+        block = [" " * (base + 2) + "inputs:"] + block
+    if not add:
+        print("missing")
+        return
+    write_lines(path, lines[:at] + block + lines[at:])
+    print("added")
+
+
+def cmd_area_risk(path, area, risk):
+    lines = read_lines(path)
+    top = next((i for i, l in enumerate(lines) if re.match(r"^areas:\s*(#.*)?$", l)), None)
+    if top is None:
+        print("manual\tno block-style areas: in the config")
+        return
+    end = top + 1
+    while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > 0):
+        end += 1
+    a = next((i for i in range(top + 1, end) if re.match(r"^\s+%s:\s*(#.*)?$" % re.escape(area), lines[i])), None)
+    if a is None:
+        print("manual\tno block-style area %s in the config" % area)
+        return
+    ai = indent_of(lines[a])
+    aend = a + 1
+    while aend < len(lines) and (not lines[aend].strip() or indent_of(lines[aend]) > ai):
+        aend += 1
+    cur = [l for l in lines[a + 1:aend] if re.match(r"^\s+risk:", l)]
+    if cur:
+        print("kept: area %s has %s" % (area, cur[0].strip()))
+        return
+    child = indent_of(lines[a + 1]) if a + 1 < aend else ai + 2
+    write_lines(path, lines[:a + 1] + [" " * child + "risk: " + risk] + lines[a + 1:])
+    print("changed: area %s has risk %s" % (area, risk))
+
+
 def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
@@ -292,6 +363,10 @@ def main(argv):
         cmd_section(args[0], args[1], args[2:])
     elif cmd == "labels-doc" and len(args) == 1:
         cmd_labels_doc(args[0])
+    elif cmd == "workflow-tests-input" and len(args) in (1, 2):
+        cmd_workflow_tests_input(args[0], "--add" in args[1:])
+    elif cmd == "area-risk" and len(args) == 3:
+        cmd_area_risk(*args)
     else:
         sys.exit(__doc__)
 

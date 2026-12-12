@@ -1110,3 +1110,71 @@ test_a_rerun_does_not_take_an_empty_quoted_standards_repo_as_named() {
   run_setup >/dev/null
   assert_contains "$(branch_file .artisan-agent/config.yml)" "attempts_per_ticket: 2"
 }
+
+# The test selection (#848): apply proves the command and the results again, and records only what holds.
+seed_selection_repo() {
+  seed
+  seed_workflow ci.yml '  workflow_dispatch:'
+  printf 'echo ok >/dev/null\n' >/dev/null
+  cat >"$P/run.sh" <<'RUN'
+#!/bin/bash
+files=()
+if [ "${1:-}" = --files ]; then shift; files=("$@"); else files=(t_*.sh); fi
+rc=0; for f in "${files[@]}"; do ! grep -q BROKEN "$f" || rc=1; done; exit $rc
+RUN
+  echo ok >"$P/t_a.sh"; echo ok >"$P/t_b.sh"
+  mkdir -p "$P/.artisan-agent"
+  printf 'areas:\n  billing:\n    paths: [src/billing/]\n' >"$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m sel && git -C "$P" push -q origin main
+}
+
+SEL_ANSWERS='{"ci_gate_workflow":"ci.yml","tests_input":true,"risk_floors":{"billing":"high"},"selected_tests_command":"bash run.sh --files {tests}","selection_proof":{"test":"t_a.sh","other":"t_b.sh","break_cmd":"echo BROKEN >>\"$TEST_FILE\""}}'
+
+test_apply_records_a_proven_selection_the_risk_floors_and_the_tests_input() {
+  seed_selection_repo
+  local wt= out=; wt=$("$PS" begin "$P")
+  answers "$SEL_ANSWERS"
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "changed: selected_tests_command is bash run.sh --files {tests}"
+  assert_contains "$out" "changed: area billing has risk high"
+  assert_contains "$out" "added the tests input to ci.yml"
+  local cfg="$wt/.artisan-agent/config.yml"
+  assert_eq '"bash run.sh --files {tests}"' "$("$PLUGIN_ROOT/scripts/config.sh" get selected_tests_command --file "$cfg")"
+  assert_eq '"high"' "$("$PLUGIN_ROOT/scripts/config.sh" get areas.billing.risk --file "$cfg")"
+  assert_contains "$(cat "$wt/.github/workflows/ci.yml")" "tests:"
+  # a rerun offers and changes nothing
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "unchanged: selected_tests_command"
+  assert_contains "$out" "kept: area billing has risk: high"
+  assert_contains "$out" "unchanged: ci.yml has the tests input"
+}
+
+test_apply_does_not_record_a_selection_that_runs_the_whole_suite() {
+  seed_selection_repo
+  local wt= out=; wt=$("$PS" begin "$P")
+  answers '{"selected_tests_command":"bash run.sh","selection_proof":{"test":"t_a.sh","other":"t_b.sh","break_cmd":"echo BROKEN >>\"$TEST_FILE\""}}'
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "not recorded: selected_tests_command over-selects"
+  assert_not_contains "$(cat "$wt/.artisan-agent/config.yml")" "selected_tests_command: '"
+}
+
+test_apply_records_test_results_only_when_a_broken_test_shows_as_failed() {
+  seed_selection_repo
+  cat >"$P/suite.sh" <<'S'
+#!/bin/bash
+mkdir -p reports; rc=0; { echo '<testsuites><testsuite name="s">'
+for f in t_*.sh; do
+  if grep -q BROKEN "$f"; then echo "<testcase file=\"$f\" name=\"t\"><failure/></testcase>"; rc=1
+  else echo "<testcase file=\"$f\" name=\"t\"/>"; fi
+done; echo '</testsuite></testsuites>'; } >reports/junit.xml
+exit $rc
+S
+  git -C "$P" add -A && git -C "$P" commit -q -m suite && git -C "$P" push -q origin main
+  local wt= out=; wt=$("$PS" begin "$P")
+  answers '{"test_results":"reports/*.xml","results_proof":{"suite":"bash suite.sh","test":"t_a.sh","break_cmd":"echo BROKEN >>\"$TEST_FILE\""}}'
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "changed: test_results is reports/*.xml"
+  answers '{"test_results":"nowhere/*.xml","results_proof":{"suite":"bash suite.sh","test":"t_a.sh","break_cmd":"echo BROKEN >>\"$TEST_FILE\""}}'
+  out=$("$PS" apply "$wt" "$TEST_TMPDIR/answers.json")
+  assert_contains "$out" "kept: .artisan-agent/config.yml has test_results: reports/*.xml"
+}
