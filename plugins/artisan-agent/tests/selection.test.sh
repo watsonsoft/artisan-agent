@@ -236,6 +236,17 @@ test_an_area_floor_above_the_judgment_raises_it_and_one_below_leaves_it() {
   assert_eq "medium|the export feeds billing|none" "$(jq -r '[.risk, .reason, .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
 }
 
+test_a_ticket_risk_floor_raises_the_judgment_and_runs_the_full_suite() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one line", "tests": []}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk --risk-floor high || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "high|low|suite" "$(jq -r '[.risk, .judged.risk, .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "raised to high by the ticket's risk floor"
+}
+
 test_a_docs_only_change_is_low_by_the_generic_default_unless_an_area_floor_raises_it() {
   seed_repo
   selection_on

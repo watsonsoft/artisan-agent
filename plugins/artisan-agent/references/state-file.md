@@ -122,6 +122,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 - and on CI also `{workflow, branch, minutes, deadline}` and, when the verified worker ran the gate workflow on its branch (the gate reads the run before it reuses it, #212)
 - `reuse {run_id, sha}` (#194), written before the gate starts and cleared with its outcome.
 - A local gate's `suite` record also has `scope` (`selection` or `full`, #841) and, for a selection, `selected_command`.
+- `plan.tickets.<t>.risk_floor` (`low`, `medium` or `high`; #843) is the ticket's own risk floor: the verifier's `selection.sh risk --risk-floor` raises the judged risk to it, and a local merge gate runs the full suite for a floor above `low`. A miss's rework has `high`, with `miss: true` and `rework_of`.
 - The gate runs detached (`merge-gate.sh start`); `result` (`results/merge-<t>.<n>.g<gate>.json`) is where its outcome lands and `pid_file` names its runner.
 - The next `wave.sh merge` finishes a gate with an outcome, waits on one whose runner lives
 - resumes a CI gate whose runner died but whose run was dispatched (same branch, same run; event `merge-gate-resumed`)
@@ -227,6 +228,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `lessons` | `[]` |
 | `review_gates` | `[]` |
 | `end_gate` | absent: the end gate is not open |
+| `misses` | absent: no miss (#843). `[{ticket, test, tests, caught_at: "end", tip, good, merges, merge_commit, log, rework, at}]`: a red end-gate suite after selection merges, split to the ticket whose merge fails it; `rework` is the rework ticket filed for it |
 | `end_gate.suite` | absent: the full suite has not run on the integration tip (`{tip, command, passed, log, at}`, set by `end-gate.sh suite` and `open`; `cut` wants `passed` for the current tip and `suite_command`; #840) |
 | `end_gate.remote_cleanup` | absent: not approved, so no branch on the remote is deleted (`{approved}`, set by `end-gate.sh approve`; #649) |
 | `overrun_gates` | `[]`: no overrun gate opened |
@@ -336,7 +338,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `gate-opened` with `kind: "exception"` (or `"end"`)
 - the end gate's `advisory-review` (`n`, `skill`, `status`: done or not-run, `cost_usd`, also added to `costs.orchestrator_usd`), one per advisory skill `end-gate.sh open` ran or left out (#320)
 - the end gate's `end-gate-approved`, and `kept-cards-filed` (`issue`, `cards`, `left_out`) when approving it filed the run's kept-cards ticket (#426; also `end_gate.kept_cards`: `{issue, cards, left_out, at}`)
-- `pr-boundary-changed` (`from`, `to`, `by`; `end-gate.sh boundary --set`, #614), `end-suite` (`tip`, `passed`, `log`; #840), `pr-cut` and `run-ended` (`references/end-gate.md`)
+- `pr-boundary-changed` (`from`, `to`, `by`; `end-gate.sh boundary --set`, #614), `end-suite` (`tip`, `passed`, `log`; #840), `end-split` (`sha`, `passed`, `log`) and `miss` (`ticket`, `test`, `caught_at`, `merge_commit`; #843), `pr-cut` and `run-ended` (`references/end-gate.md`)
 - `end-gate-setup-failed` (`n`, `branch`, `command`, `exit`, `stderr`, `decision`: a PR's `worktree_setup` failed at the end gate, #182)
 - `integration-setup-failed` (`branch`, `worktree`, `command`, `exit`, `stderr`: the run's `worktree_setup` failed in a new integration worktree at `wave.sh start`, which removed the worktree, and the branch if it made it, and exited 6, #252)
 - `gate-redirected`
