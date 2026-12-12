@@ -16,6 +16,7 @@
 # Usage:
 #   worker-suite.sh run [--dir D] [--host H] [--command CMD] [--log FILE]
 #                       [--repo O/N] [--timeout-minutes M] [--wait-run ID]
+#                       [--base REF]
 #       run CMD (default: checks.sh suite in D, the recorded checks) on H
 #       (default: the suite host; "" for none) against
 #       D's HEAD (D defaults to the top of the checkout holding the current
@@ -71,6 +72,21 @@
 #       timed_out: true, counts: {passed: null, failed: null}, why, instead,
 #       log, seconds}, exit 19, and no ledger entry. Without it a run on H has
 #       no limit.
+#       Test selection (ADR 0008, #838): with no --command, test_selection on
+#       and a selected_tests_command recorded, the run is the floor of the
+#       change REF...HEAD (selection.sh floor) in place of the full suite: the
+#       floor's test files, each shell-quoted, replace {tests} in the command
+#       (or are appended), and the record adds selection: {base, files}.
+#       REF is --base, else the run state's integration.branch (under
+#       ARTISAN_RUN_DIR); with neither, or when the floor can't be read, the
+#       full suite runs. An empty floor never reaches the runner: nothing runs
+#       and the record is {where: "selection", ran: false, commit, command,
+#       passed: true, skipped: "no tests selected", selection}, exit 0, with
+#       no ledger entry. With selection off, or no command recorded, the full
+#       suite runs as above. A floor run is not the recorded checks, so it
+#       writes no ledger entry (and a ledger hit for the recorded checks
+#       still wins, since that is a full run). It applies
+#       to a run on a suite host; a CI run is still the gate workflow.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -192,7 +208,7 @@ last_count() {
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   local -a ci_args=()
-  local default_suite=0 entry="" out="" limit=""
+  local default_suite=0 entry="" out="" limit="" base="" selected=0
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -203,6 +219,7 @@ cmd_run() {
       --timeout-minutes) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2")
         case "$2" in ''|*[!0-9]*) die "--timeout-minutes must be a whole number" ;; esac
         limit=$(( $2 * 60 )); shift 2 ;;
+      --base) [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
       --repo|--wait-run) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2"); shift 2 ;;
       *) usage ;;
     esac
@@ -230,6 +247,13 @@ cmd_run() {
     [ "$REUSED" = '[]' ] || cmd=$(jq -r 'if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end' <<<"$MISSING")
   fi
   [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
+  if [ "$default_suite" = 1 ] && [ "$REUSED" = '[]' ] && [ -n "$host" ]; then
+    select_floor "$base" "$cmd"
+    case "$SEL_STATE" in
+      empty) selected_skip "$sha" "$cmd"; return 0 ;;
+      run) cmd=$SEL_CMD; selected=1 ;;
+    esac
+  fi
   if [ -z "$host" ]; then ci_suite "$sha" "$cmd" ${ci_args[@]+"${ci_args[@]}"}; return; fi
   [ -n "$log" ] || log=$(mktemp "${TMPDIR:-/tmp}/artisan-worker-suite.XXXXXX")
   mkdir -p "$(dirname "$log")"; : >"$log"
@@ -269,20 +293,68 @@ cmd_run() {
   [ "$rc" -eq 0 ] && jq -e 'all(.passed)' <<<"$REUSED" >/dev/null || passed=false
   np=$(last_count passed "$log"); nf=$(last_count failed "$log")
   summary=$(grep -E '[0-9]+ (passed|failed)' "$log" | tail -1 || true)
-  echo "worker-suite.sh: full suite on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
-  entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
-    --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
-    || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
-  [ "$rc" -ne 0 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(( $(date +%s) - started ))"
+  echo "worker-suite.sh: $([ "$selected" = 1 ] && echo "floor" || echo "full suite") on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
+  if [ "$selected" = 1 ]; then
+    entry=$(jq -nc '{ledger: null, ledger_why: "a floor run is not the recorded checks: no ledger entry"}')
+  else
+    entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
+      --exit-code "$rc" --log "$log" --host "$host" --seconds "$(( $(date +%s) - started ))") \
+      || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
+  fi
+  [ "$rc" -ne 0 ] || [ "$selected" = 1 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(( $(date +%s) - started ))"
   jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
+    --argjson sel "$([ "$selected" = 1 ] && jq -nc --arg b "$SEL_BASE" --argjson f "$SEL_FILES" '{base: $b, files: $f}' || echo null)" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
     --argjson secs "$(( $(date +%s) - started ))" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
       summary: $sum, log: $l, seconds: $secs} + $e
-      + (if $reused == [] then {} else {ledger_reused: $reused} end)' | with_left_out
+      + (if $reused == [] then {} else {ledger_reused: $reused} end)
+      + (if $sel == null then {} else {selection: $sel} end)' | with_left_out
   [ "$passed" = true ] || return 7
+}
+
+# select_floor base command: whether the run is the floor of the change (#838).
+# Sets SEL_STATE: "run" (SEL_CMD is selected_tests_command with the floor's
+# test files in it, SEL_BASE and SEL_FILES say what it was), "empty" (the floor
+# has no test file) or "" (the full suite runs: selection off, no command, no
+# base, or a floor that can't be read).
+SEL_STATE="" SEL_CMD="" SEL_BASE="" SEL_FILES='[]'
+select_floor() {
+  local base=$1 mode="" tcmd="" files="" quoted="" f=""
+  SEL_STATE=""
+  mode=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get test_selection 2>/dev/null | jq -r '. // "on"') || mode=on
+  [ "$mode" = on ] || return 0
+  tcmd=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get selected_tests_command 2>/dev/null | jq -r '. // ""') || tcmd=
+  [ -n "${tcmd//[[:space:]]/}" ] || return 0
+  if [ -z "$base" ] && [ -n "${ARTISAN_RUN_DIR:-}" ] && [ -f "$ARTISAN_RUN_DIR/state.json" ]; then
+    base=$(jq -r '.integration.branch // ""' "$ARTISAN_RUN_DIR/state.json" 2>/dev/null) || base=
+  fi
+  [ -n "$base" ] || return 0
+  if ! files=$(cd "$DIR" && "$SCRIPT_DIR/selection.sh" floor --base "$base" 2>/dev/null); then
+    echo "worker-suite.sh: could not read the floor against $base; running the full suite" >&2
+    return 0
+  fi
+  SEL_BASE=$base
+  SEL_FILES=$(printf '%s' "$files" | jq -Rsc 'split("\n") | map(select(. != ""))')
+  if [ -z "$files" ]; then SEL_STATE=empty; return 0; fi
+  while IFS= read -r f; do quoted="$quoted$(printf '%q' "$f") "; done <<<"$files"
+  quoted=${quoted% }
+  case "$tcmd" in
+    *'{tests}'*) SEL_CMD=${tcmd//\{tests\}/$quoted} ;;
+    *) SEL_CMD="$tcmd $quoted" ;;
+  esac
+  SEL_STATE=run
+}
+
+# selected_skip commit command: the record of an empty floor: nothing ran.
+selected_skip() {
+  echo "worker-suite.sh: no tests selected: the floor of $SEL_BASE...HEAD is empty, so nothing runs" >&2
+  jq -nc --arg s "$1" --arg c "$2" --arg b "$SEL_BASE" \
+    '{where: "selection", ran: false, commit: $s, command: $c, passed: true,
+      skipped: "no tests selected", counts: {passed: null, failed: null},
+      summary: "no tests selected", selection: {base: $b, files: []}}'
 }
 
 # timed_out host commit command log limit started: the record of a run on host
