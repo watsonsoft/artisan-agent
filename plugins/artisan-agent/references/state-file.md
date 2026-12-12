@@ -98,7 +98,7 @@ Top level:
 | `quarantined` | top-level | the tests a flaky merge gate quarantined in this run (#791, `wave.sh` with `ci_gate.quarantine_file` set), in order: `[{test, issue, ticket, label, run_id, url, at}]`: the test as the quarantine file names it (`tests/run.sh`'s or `quarantine-check.sh`'s format, #806), its fix ticket, the ticket (`label`: the gate, a ticket or a merge batch) whose gate flaked, and the CI run. The end gate packet lists them |
 | `restart_pending` | top-level | `null`, or after an unclean orchestrator exit restarted without a decision (#707): `{wave, cause, tickets, restart, cap, at}`, `restart` counting this wave's restarts up to `cap` (`orchestrator_restarts` in the config, default 2). It makes `wave.sh status` say `next: launch` once no park, waiting decision or unreadable tracker comes first, and `wave.sh launch` sets it back to `null` as it launches the same wave again |
 | `ci_park` | top-level | `null`, or while the run is parked on CI (19, #139): the merge gate on CI got no verdict for a merge (CI unreachable, none within `ci_gate.timeout_minutes`, a run that concluded neither `success` nor `failure`/`timed_out`, such as `cancelled`, or a run still short of runners after its reruns, its `why` starting `no runner:` and naming the jobs, #258), so the merge was undone and nothing merges or dispatches: `{ticket, attempt, pre, sha, minutes, at, workflow, branch, run_id, url, conclusion, why}`, with a `ci` decision waiting. `wave.sh unpark-ci` (the Artisan's word) clears it and gives the ticket a `ci_retry` |
-| `merge_gate` | top-level | `null`, or while a merge gate is in progress (#142): `{ticket, attempt, gate, mode, pre, sha, result, pid_file, log, at, timed?}` (`timed`: its seconds are already in `stage_seconds`, #549), |
+| `merge_gate` | top-level | `null`, or while a merge gate is in progress (#142): `{ticket, attempt, gate, mode, scope, command, pre, sha, result, pid_file, log, at, timed?}` (`timed`: its seconds are already in `stage_seconds`, #549; `scope` is `selection` when a local gate runs the union of its tickets' selections (#841: test selection on, a `selected_tests_command` recorded, every ticket judged low risk) with `command` the command it runs, else `full` and `command` null), |
 | `usage_verdict` | top-level | `null` until the plan-window guard first runs, then the guard's current verdict `{ok, line, at}`, where `at` is when that verdict was first seen. `budget.sh guard` writes it only when the verdict (`ok` and `line`) changes, so a repeat reading leaves the file untouched and a second sweep changes nothing. `wave.sh status` only reads it (#120) |
 | `merge_batch` | top-level | `null`, or while a merge batch is settling (#167, `wave.sh merge` with several tickets): `{id, tickets, attempts, pre, order, commits, red, red_record, rebuild, merged, red_tickets, left_out, gates, at}`. `tickets` and `attempts` (ticket → attempt) are the batch as asked; |
 | `chat_session` | top-level | the Claude session id of the chat that holds the run (#192), from its environment (`CLAUDE_CODE_SESSION_ID`, else `CLAUDE_SESSION_ID`): `state.sh init` records it and each `wave.sh launch` (not `--handoff`) updates it; `null` when the environment gives none. Only the run status file reads it |
@@ -121,6 +121,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 
 - and on CI also `{workflow, branch, minutes, deadline}` and, when the verified worker ran the gate workflow on its branch (the gate reads the run before it reuses it, #212)
 - `reuse {run_id, sha}` (#194), written before the gate starts and cleared with its outcome.
+- A local gate's `suite` record also has `scope` (`selection` or `full`, #841) and, for a selection, `selected_command`.
 - The gate runs detached (`merge-gate.sh start`); `result` (`results/merge-<t>.<n>.g<gate>.json`) is where its outcome lands and `pid_file` names its runner.
 - The next `wave.sh merge` finishes a gate with an outcome, waits on one whose runner lives
 - resumes a CI gate whose runner died but whose run was dispatched (same branch, same run; event `merge-gate-resumed`)
@@ -377,11 +378,11 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `unparked` (`reason: "base"`, `ticket`, `how: "merge"`, `by`) and
 - for every CI merge gate `ci-wait` (`ticket`, or `batch` and `tickets`; `gate`, `sha`, `minutes` from the gate's start to its outcome, `outcome`: `success`, `red`, `infrastructure` (#420: red with no test failed, only infrastructure steps; parked on CI) or `no-verdict`)
 - which `wave.sh report` (`ci_wait`) and the run digest add up per merge and in total
-- and for the detached merge gate (#142) `merge-gate` (`ticket`, `attempt`, `gate`, `mode`, `sha`: a gate started, between `verified` and `merge`)
+- and for the detached merge gate (#142) `merge-gate` (`ticket`, `attempt`, `gate`, `mode`, `scope`, `sha`: a gate started, between `verified` and `merge`)
 - `merge-gate-resumed` (`ticket`, `branch`, `run_id`)
 - and `merge-gate-abandoned` (`ticket`, `branch: null`)
 - and for a merge batch (#167) `merge-batch` (`batch`, `tickets`: the batch asked, recorded before it is built)
-- one `merge-gate` per gate it runs (`batch`, `tickets`: every ticket in the commit it judges, `gate`, `mode`, `sha`; no `ticket`, so it counts against no ticket)
+- one `merge-gate` per gate it runs (`batch`, `tickets`: every ticket in the commit it judges, `gate`, `mode`, `scope`, `sha`; no `ticket`, so it counts against no ticket)
 - `merge-batch-ended` (`batch`, `tickets`, `merged`, `red`, `left_out`, `not_merged`, `gates`)
 - and `batch` and `tickets` added to its `parked`
 - `unparked`

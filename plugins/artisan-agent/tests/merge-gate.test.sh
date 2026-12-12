@@ -1650,3 +1650,69 @@ test_merge_gate_judges_the_run_by_its_overall_conclusion_only() {
   grep -qF 'return 7' <<<"$branch" || fail "a failed run must be red (exit 7)"
   return 0
 }
+
+# A local gate's scope (#841): selection for an all-low batch, full otherwise.
+# The selected command leaves the tests it was given in a file.
+select_local() { # risk [extra-test]
+  export ARTISAN_MERGE_GATE=local
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "on"
+    | .plan.config.selected_tests_command = ("printf \"%s\\n\" > " + $out)' --arg out "$TEST_TMPDIR/selected-args"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].evidence.risk = {risk: $r, tests: $t}' \
+    --arg r "$1" --argjson t "$(jq -nc --arg t "${2:-check.sh}" '[$t]')"
+}
+
+test_mg_a_local_gate_for_a_low_risk_ticket_runs_its_selection_not_the_suite() {
+  setup_ci
+  verified_ticket
+  select_local low
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the full suite ran"
+  assert_eq "check.sh" "$(cat "$TEST_TMPDIR/selected-args")" "the selection ran"
+  assert_eq "local true selection" "$(state_get '.tickets["1"].suite | "\(.mode) \(.passed) \(.scope)"')"
+  assert_eq "selection" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_local_gate_for_a_medium_risk_ticket_runs_the_full_suite() {
+  setup_ci
+  verified_ticket
+  select_local medium
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the full suite did not run"
+  [ ! -e "$TEST_TMPDIR/selected-args" ] || fail "the selection ran"
+  assert_eq "full" "$(state_get '.tickets["1"].suite.scope')"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_local_gate_with_selection_off_or_no_judged_risk_runs_the_full_suite() {
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "shadow"'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "shadow mode did not run the full suite"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_red_selection_gate_undoes_the_merge_as_a_red_suite_does() {
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.selected_tests_command = "sh -c \"exit 1\" --"'
+  merge_1
+  assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "$MAIN_HEAD" "$(git -C "$PROJECT" rev-parse run/r1)" "the merge was undone"
+  assert_eq "false selection" "$(state_get '.tickets["1"].suite | "\(.passed) \(.scope)"')"
+}
+
+test_mg_a_ci_gate_is_recorded_as_full() {
+  setup_ci
+  verified_ticket
+  select_local low
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
