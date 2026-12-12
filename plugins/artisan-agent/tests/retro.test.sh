@@ -1493,3 +1493,9 @@ test_a_project_already_in_shadow_mode_is_not_told_to_switch() {
   jq '.plan.config.test_selection = "shadow"' "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
   assert_eq false "$("$RETRO" facts "$RUN_DIR" | jq .selection.recommend_shadow)" "already shadow"
 }
+
+test_a_real_miss_that_names_only_tests_shows_them() {
+  sample_run
+  jq '.misses = [{ticket: "10", tests: ["tests/a.test.sh", "tests/b.test.sh"], caught_at: "end", learned: 0}]' "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
+  assert_eq 'tests/a.test.sh, tests/b.test.sh' "$("$RETRO" facts "$RUN_DIR" | jq -r '.selection.misses[0].test')" "the tests named"
+}

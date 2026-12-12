@@ -423,7 +423,7 @@ def selection_facts(s, merged, history_path=None):
     from the per-test times shadow mode read from test_results."""
     misses = []
     for m in s.get("misses") or []:
-        misses.append({"kind": "real", "test": m.get("test"), "tickets": [str(m["ticket"])] if m.get("ticket") is not None else [],
+        misses.append({"kind": "real", "test": m.get("test") or ", ".join(m.get("tests") or []) or None, "tickets": [str(m["ticket"])] if m.get("ticket") is not None else [],
                        "learned": m.get("learned") or 0})
     for m in s.get("shadow_misses") or []:
         misses.append({"kind": "shadow", "test": m.get("test"), "tickets": [str(t) for t in m.get("tickets") or []]})
