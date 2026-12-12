@@ -21,8 +21,9 @@
 # floor prints nothing.
 #
 # index prints one line per test file, "<path>: <header>", sorted, where the
-# header is the first comment line of the file (after a #! line), with its
-# comment marks taken off; a file that opens with code has an empty header.
+# header is the first sentence of the file's opening comment (after a #!
+# line), joined onto one line with its comment marks taken off; a file that
+# opens with code has an empty header.
 # The index is cached in the repo's git folder, keyed by the test files'
 # names and contents, and rebuilt when any test file is added, removed or
 # changed; a rebuild says so on stderr.
@@ -42,14 +43,18 @@ LEARNED_FLOOR=.artisan-agent/learned-floor.txt
 changed=
 tests=
 
+# present: the lines of stdin that name a file in the working tree.
+present() {
+  local f=
+  while IFS= read -r f; do
+    if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+  done
+}
+
 # test_files: every test file in the working tree, one per line, sorted.
 test_files() {
-  local f=
-  git ls-files | while IFS= read -r f; do
-    case "${f##*/}" in
-      *.test.*|*.spec.*|*_test.*|*_spec.*|test_*.*) [ -f "$f" ] && printf '%s\n' "$f" ;;
-    esac
-  done
+  git ls-files | awk '{ b = $0; sub(/.*\//, "", b) }
+    b ~ /\.test\.|\.spec\.|_test\.|_spec\.|^test_.*\./ { print }' | present
 }
 
 # ere_escape: stdin with every ERE metacharacter escaped.
@@ -71,7 +76,7 @@ named_tests() {
 # guard_tests tests-file: the test files a guard.txt names.
 guard_tests() {
   local tests=$1 list= dir= kind= name= rest=
-  git ls-files | grep -E '(^|/)guard\.txt$' | while IFS= read -r list; do
+  { git ls-files | grep -E '(^|/)guard\.txt$' || true; } | while IFS= read -r list; do
     [ -f "$list" ] || continue
     dir=$(dirname "$list")
     [ "$dir" = . ] && dir= || dir="$dir/"
@@ -100,7 +105,7 @@ learned_tests() {
 }
 
 cmd_floor() {
-  local base= head=HEAD t=
+  local base= head=HEAD
   while [ $# -gt 0 ]; do
     case "$1" in
       --base) [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
@@ -116,23 +121,24 @@ cmd_floor() {
     || die "can't diff $base...$head"
   test_files >"$tests"
   { named_tests "$changed" "$tests"; guard_tests "$tests"; learned_tests "$changed"; } \
-    | sort -u | while IFS= read -r t; do [ -f "$t" ] && printf '%s\n' "$t"; done
-  return 0
+    | sort -u | present
 }
 
-# header file: the file's first comment line, its comment marks taken off.
+# header file: the first sentence of the file's opening comment (after a #!
+# line), its lines joined into one and their comment marks taken off.
 header() {
   awk 'NR == 1 && /^#!/ { next }
-    /^[[:space:]]*$/ { next }
+    /^[[:space:]]*$/ { if (text != "") exit; next }
     {
       line = $0
       if (line !~ /^[[:space:]]*(#|\/\/|--|;|\/\*|\*|"""|'"'''"')/) exit
       sub(/^[[:space:]]*(#+|\/\/+|--+|;+|\/\*+|\*+|"""|'"'''"')[[:space:]]*/, "", line)
       sub(/[[:space:]]*(\*\/|"""|'"'''"')[[:space:]]*$/, "", line)
-      if (line == "") next
-      print line
-      exit
-    }' "$1"
+      if (line == "") { if (text != "") exit; next }
+      text = (text == "") ? line : text " " line
+      if (match(text, /\.( |$)/)) { text = substr(text, 1, RSTART); exit }
+    }
+    END { print text }' "$1"
 }
 
 cmd_index() {

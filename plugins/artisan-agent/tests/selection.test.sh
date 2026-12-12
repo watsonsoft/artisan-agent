@@ -91,3 +91,55 @@ tests/slow.test.sh: A slow one the learned floor names" "$(cat index.txt)"
   assert_contains "$(cat err.txt)" "built the test index"
   assert_contains "$(cat changed.txt)" "tests/export.test.sh: export.sh: writes the CSV and JSON exports"
 }
+
+test_a_repo_without_guard_tests_still_gets_its_learned_floor() { # review of #837
+  seed_repo
+  git rm -q tests/guard.txt
+  git commit -qm "no guard tests"
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  assert_eq "tests/export.test.sh
+tests/slow.test.sh" "$("$SEL" floor --base main~1)"
+}
+
+test_a_learned_floor_entry_whose_test_is_gone_is_left_out_without_failing() { # review of #837
+  seed_repo
+  printf 'src/export.sh tests/zz-gone.test.sh\n' >>.artisan-agent/learned-floor.txt
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  local out=
+  out=$("$SEL" floor --base main~1) || fail "floor exited non-zero"
+  assert_eq "tests/export.test.sh
+tests/lint.test.sh
+tests/slow.test.sh" "$out"
+}
+
+test_a_test_file_deleted_from_the_working_tree_is_left_out_of_the_floor_and_the_index() { # review of #837
+  seed_repo
+  printf '# zz\nbash src/export.sh\n' >tests/zz.test.sh
+  git add tests/zz.test.sh
+  git commit -qm zz
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  rm tests/zz.test.sh
+  local out=
+  out=$("$SEL" floor --base main~1) || fail "floor exited non-zero"
+  assert_eq "tests/export.test.sh
+tests/lint.test.sh
+tests/slow.test.sh" "$out"
+  out=$("$SEL" index 2>/dev/null) || fail "index exited non-zero"
+  assert_not_contains "$out" "tests/zz.test.sh"
+}
+
+test_a_header_over_several_lines_gives_its_first_sentence_on_one_line() { # review of #837
+  seed_repo
+  printf '#!/bin/sh\n# selection.sh (#837): the floor of a change (the\n# test files that name it). More detail\n# follows here.\ntrue\n' >tests/never.test.sh
+  printf '// Exports the CSV\n// for billing\nok()\n' >tests/billing.test.sh
+  git commit -qam headers
+  local out=
+  out=$("$SEL" index 2>/dev/null)
+  assert_contains "$out" "tests/never.test.sh: selection.sh (#837): the floor of a change (the test files that name it).
+"
+  assert_contains "$out" "tests/billing.test.sh: Exports the CSV for billing
+"
+}
