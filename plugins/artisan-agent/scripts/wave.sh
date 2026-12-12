@@ -210,6 +210,10 @@
 #       fails the same tests undoes the merge and parks merging (19, "the
 #       base is red": base_park and a base-red decision; the tickets stay
 #       verified, no attempt used, dispatch carries on) until unpark-base;
+#       after merges gated on their selection since the last full green
+#       run, the red base is a miss (#844, lib/miss-lib.sh): split to the
+#       ticket (with an interaction miss's partner), no decision, and the
+#       miss's rework merges through the park and clears it;
 #       only failures new against the base are charged (7, as above). Each
 #       CI gate logs a ci-wait event (minutes from its start to its outcome).
 #       While a gate runs, new work branches from the commit before its merge,
@@ -303,6 +307,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
 # shellcheck source=lib/adr-lib.sh
 . "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the worker brief names (#613)
+# shellcheck source=lib/miss-lib.sh
+. "$SCRIPT_DIR/lib/miss-lib.sh"   # find_miss: a red base after selection merges is a miss (#844)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -1183,7 +1189,7 @@ $reviews"
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
   [ "$next" = parked ] || [ "$(get '.base_park != null')" != true ] \
-    || echo "parked base: $(base_red_line); merging waits, other work carries on; clear it with wave.sh unpark-base once the base is fixed"
+    || echo "parked base: $(base_red_line); merging waits, other work carries on; $(get -r 'if .base_park.miss.rework then "merge the rework #\(.base_park.miss.rework) once verified" else "clear it with wave.sh unpark-base once the base is fixed" end')"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
   # Why each frontier ticket would wait for a later wave (#660): a ticket
@@ -1924,7 +1930,8 @@ merge_one() {
   local verdict= ci_parked= ci_park_why= base_parked= rpre= rsha=
   fields branch verdict suite ci_parked ci_park_why base_parked retry rpre rsha title MERGE_K -- '[.tickets[$t].branch,
     (.tickets[$t].evidence | if . != null and .verdict == "pass" and .attempt == $n and .commit == $tip then "pass" else "" end),
-    (.plan.suite_command // ""), (.ci_park != null), .ci_park.why, (.base_park != null),
+    (.plan.suite_command // ""), (.ci_park != null), .ci_park.why,
+    (.base_park != null and (.base_park.miss.rework // "" | tostring) != $t),
     (.tickets[$t].ci_retry != null), .tickets[$t].ci_retry.pre, .tickets[$t].ci_retry.sha,
     (.plan.tickets[$t].title // "untitled"),
     ([.events[] | select(.event == "merge-gate" and .ticket == $t)] | length)]' \
@@ -2321,7 +2328,9 @@ finish_gate() {
       apply '.merge_gate = null'
       url=$(jq -r '.url // "no run"' <<<"$GATE_JSON")
       # The base failed the same tests (#195): park, charge no one.
-      if [ "$rc" -eq 7 ] && [ "$(jq -r '.base_check.verdict // ""' <<<"$GATE_JSON")" = base-red ] && ! is_urgent_sync "$t"; then
+      # A miss's rework whose gate still finds the base red didn't fix it: charged as red (#844).
+      if [ "$rc" -eq 7 ] && [ "$(jq -r '.base_check.verdict // ""' <<<"$GATE_JSON")" = base-red ] && ! is_urgent_sync "$t" \
+          && [ "$(get --arg t "$t" '(.base_park.miss.rework // "" | tostring) == $t')" != true ]; then
         base_park "$(jq -nc --arg t "$t" --argjson n "$n" '{ticket: $t, attempt: $n}')" "#$t" "$pre" "$sha"
         state_die 19 "wave.sh: #$t not merged: $(base_red_line); it stays verified and uses no attempt, and nothing merges until the base is fixed (wave.sh unpark-base)"
       fi
@@ -2373,6 +2382,7 @@ finish_gate() {
   "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$sha"
   record_session_cost "$t" "$n"
   apply '.tickets[$t].suite = $r | .merge_gate = null' --arg t "$t" --argjson r "$record"
+  unpark_miss "$t"
   note_skipped_gate "$record" "$(jq -nc --arg t "$t" '{ticket: $t}')"
   note_flaky "$record" "$t" "#$t"
   if [ -n "$worker_wt" ] && [ -d "$worker_wt" ]; then
@@ -2778,6 +2788,7 @@ test_names() {
 # with unpark-base.
 base_park() {
   local who="$1" label="$2" pre="$3" sha="$4" names= steps= flaky=
+  base_miss "$pre"
   names=$(test_names "$(jq -c '.base_check.base.failing_tests // {}' <<<"$GATE_JSON")")
   [ -n "$names" ] || names=$(test_names "$(jq -c '.failing_tests // {}' <<<"$GATE_JSON")")
   # The failed job and step, and a network or runner error as flaky (#458).
@@ -2789,20 +2800,50 @@ base_park() {
   elif [ -n "$steps" ]; then names="$names; failed step: $steps"; fi
   [ "$flaky" != true ] || names="$names; looks flaky: a network or runner error, so rerunning may pass"
   apply '($g.base_check.base) as $b
+    | ([(.misses // [])[] | select(.tip == $pre and .rework != null)] | last) as $m
     | .base_park = ($who + {pre: $pre, sha: $sha, at: $now, label: $l, tests: $names,
           failed_steps: ($b.failed_steps // []), flaky: ($b.flaky // false),
           workflow: $g.workflow, run_id: $b.run_id, url: $b.url, conclusion: $b.conclusion,
-          base_sha: $b.sha, merge_run: {run_id: $g.run_id, url: $g.url, conclusion: $g.conclusion}})
-    | .decisions += [{id: ((.decisions | length) + 1), kind: "base-red", ticket: $who.ticket,
+          base_sha: $b.sha, merge_run: {run_id: $g.run_id, url: $g.url, conclusion: $g.conclusion}}
+          + (if $m then {miss: {ticket: $m.ticket, with: ($m.with // null), rework: $m.rework}} else {} end))
+    # A miss with its rework filed needs no decision: the rework clears the park (#844).
+    | if $m then . else .decisions += [{id: ((.decisions | length) + 1), kind: "base-red", ticket: $who.ticket,
         question: "Merging \($l) is parked: the base is red: \($names), run \($b.run_id)\(if $b.url then " (\($b.url))" else "" end). The merge gate (run \($g.run_id)) failed the same tests on the merge, and the integration tip before it (\($b.sha[0:12])) fails them too, so \($l) is not at fault: it stays verified and uses no attempt. Nothing merges until the base is fixed; other work carries on. Recommended: fix the base, then clear the park (wave.sh unpark-base) and merge again?",
-        status: "waiting", at: $now}]
-    | event({event: "parked", reason: "base", detail: "the base is red: \($names), run \($b.run_id)"} + $who; $now)' \
+        status: "waiting", at: $now}] end
+    | event({event: "parked", reason: "base", detail: "the base is red: \($names), run \($b.run_id)"} + $who
+        + (if $m then {miss: $m.ticket, rework: $m.rework} else {} end); $now)' \
     --argjson who "$who" --arg l "$label" --arg pre "$pre" --arg sha "$sha" --arg names "$names" --argjson g "$GATE_JSON"
 }
 
 # base_red_line: the park, for a message.
 base_red_line() {
-  get -r '.base_park | "\(.label // "#\(.ticket)")'"'"'s merge gate failed tests the base fails too: the base is red: \(.tests), run \(.run_id)\(if .url then " (\(.url))" else "" end)"'
+  get -r '.base_park | "\(.label // "#\(.ticket)")'"'"'s merge gate failed tests the base fails too: the base is red: \(.tests), run \(.run_id)\(if .url then " (\(.url))" else "" end)"
+    + (if .miss then "; a miss: #\(.miss.ticket)'"'"'s merge\(if .miss.with then " together with #\(.miss.with)'"'"'s" else "" end) turned it red, and the park clears once its rework #\(.miss.rework) merges" else "" end)'
+}
+
+# base_miss pre: the base check found pre red in full (#844, ADR 0008). After
+# merges gated on their selection since the last full green run, that is a
+# miss: find_miss splits them to the ticket, records it (caught_at merge) and
+# files its high-risk rework, whose merge clears the park (unpark_miss).
+base_miss() {
+  local url= tests=
+  url=$(jq -r '.base_check.base.url // .base_check.base.run_id // "the base check" | tostring' <<<"$GATE_JSON")
+  tests=$(jq -c '[(.base_check.base.failing_tests.tests // [])[] | [.where, .name] | map(select(. != null)) | join(" ")
+    | select(. != "")][:20]' <<<"$GATE_JSON")
+  find_miss "$1" merge "$url" "$tests"
+}
+
+# unpark_miss ticket: ticket is the rework of the miss a red base is parked
+# on, and it merged: the park clears, and the tickets it held merge afresh.
+unpark_miss() {
+  [ "$(get --arg t "$1" '(.base_park.miss.rework // "" | tostring) == $t')" = true ] || return 0
+  apply '.base_park as $p
+    | .decisions |= map(if .kind == "base-red" and .status == "waiting"
+                        then .status = "decided" | .choice = "base fixed" | .by = "rework #\($t)" | .decided_at = $now else . end)
+    | event({event: "unparked", reason: "base", ticket: $p.ticket, how: "merge", by: "rework #\($t)"}
+            + (if $p.batch then {tickets: $p.tickets, batch: $p.batch} else {} end); $now)
+    | .base_park = null' --arg t "$1"
+  echo "wave.sh: the base is fixed by rework #$1: merging carries on" >&2
 }
 
 # quarantine_template worktree file: 0 when the quarantine file is in
