@@ -529,11 +529,12 @@ miss_tests() {
 }
 
 find_miss() {
-  local tip="$1" log="$2" good= merges= tickets= lo=-1 hi= mid= c= wt= suite= plog= rc= t= tests= test=
+  local tip="$1" log="$2" good= tickets= lo=-1 hi= mid= c= wt= suite= plog= rc= t= tests= test=
   [ "$(get --arg tip "$tip" 'any((.misses // [])[]; .tip == $tip)')" = false ] || return 0
   good=$(last_full_green "$tip")
   [ -n "$good" ] || return 0
-  mapfile -t merges < <(git -C "$MAIN" rev-list --first-parent --reverse "$good..$tip")
+  local merges=()
+  while IFS= read -r c; do merges+=("$c"); done < <(git -C "$MAIN" rev-list --first-parent --reverse "$good..$tip")
   [ "${#merges[@]}" -gt 0 ] || return 0
   tickets=$(get -c --argjson cs "$(printf '%s\n' "${merges[@]}" | jq -Rsc 'split("\n")[:-1]')" \
     '. as $s | [$cs[] as $c | $s.tickets | to_entries[] | select(.value.merge_commit? == $c) | .key]')
@@ -543,7 +544,8 @@ find_miss() {
   hi=$((${#merges[@]} - 1))
   while [ $((hi - lo)) -gt 1 ]; do
     mid=$(((lo + hi) / 2)); c=${merges[$mid]}
-    integration_at "$wt" "$c"
+    # A commit it can't check out ends the split there, the worktree back at the tip.
+    integration_at "$wt" "$c" || break
     plog="merges/end-split-${c:0:7}.log"
     rc=0
     "$SCRIPT_DIR/merge-gate.sh" local --dir "$wt" --command "$suite" --log "$RUN_DIR/$plog" >/dev/null || rc=$?
