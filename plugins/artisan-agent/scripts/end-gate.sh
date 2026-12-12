@@ -153,6 +153,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/priority-lib.sh"
 # shellcheck source=lib/headless-lib.sh
 . "$SCRIPT_DIR/lib/headless-lib.sh"
+# shellcheck source=lib/miss-lib.sh
+. "$SCRIPT_DIR/lib/miss-lib.sh"   # find_miss, open_miss_reworks (#843, #844)
 state_require_jq
 
 usage() { state_usage "$0"; }
@@ -495,158 +497,8 @@ suite_run() {
     --arg tip "$tip" --arg suite "$suite" --arg log "merges/end-suite-${tip:0:7}.log" --argjson rc "$rc"
   if [ "$rc" -eq 0 ]; then echo "the full suite is green on ${tip:0:7} ($ib)"; return 0; fi
   echo "the full suite is red on ${tip:0:7} ($ib); see $log" >&2
-  find_miss "$tip" "$log"
+  find_miss "$tip" end "merges/end-suite-${tip:0:7}.log" "$(miss_tests "$log" | jq -Rsc 'split("\n") | map(select(. != ""))')"
   return 7
-}
-
-# ------------------------------------------------------------------ misses
-
-# A miss (#843, ADR 0008): the full suite is red on the tip after merges that
-# ran a selection. The run splits the merges since the last full green run,
-# as a red merge batch is split (#703): it gates the middle merge's commit,
-# keeps the red half and halves it again, until one merge turns a green
-# commit red. The miss is recorded with the test, the ticket and caught_at
-# end; the ticket stays merged, and a rework ticket judged high risk joins
-# the run, which the end gate waits for. Recorded as misses[]:
-#   {ticket, test, tests, caught_at, tip, good, merges, merge_commit, log, rework, at}
-
-# last_full_green tip: the newest commit on the tip's first-parent history
-# that a full suite passed on: the run's base, a ticket's merge gated in
-# full, or an earlier end-gate suite.
-last_full_green() {
-  local greens= c=
-  greens=$(get -r '[.integration.base // empty]
-    + [.tickets[] | select(.suite.passed? == true and (.suite.scope // "full") == "full") | .merge_commit // empty]
-    + [.events[] | select(.event == "end-suite" and .passed == true) | .tip] | .[]')
-  while IFS= read -r c; do
-    grep -qxF "$c" <<<"$greens" && { echo "$c"; return 0; }
-  done < <(git -C "$MAIN" rev-list --first-parent "$1")
-  get -r '.integration.base // empty'
-}
-
-# miss_tests log: the failing tests a suite log names, one per line, from
-# its FAIL or "not ok" lines.
-miss_tests() {
-  [ -f "$1" ] || return 0
-  sed -nE 's/^(FAIL|FAILED|not ok( [0-9]+)?( -)?)[: ]+//p' "$1" | head -20
-}
-
-find_miss() {
-  local tip="$1" log="$2" good= tickets= lo=-1 hi= mid= c= wt= suite= plog= rc= t= tests= test=
-  [ "$(get --arg tip "$tip" 'any((.misses // [])[]; .tip == $tip)')" = false ] || return 0
-  good=$(last_full_green "$tip")
-  [ -n "$good" ] || return 0
-  local merges=()
-  while IFS= read -r c; do merges+=("$c"); done < <(git -C "$MAIN" rev-list --first-parent --reverse "$good..$tip")
-  [ "${#merges[@]}" -gt 0 ] || return 0
-  tickets=$(get -c --argjson cs "$(printf '%s\n' "${merges[@]}" | jq -Rsc 'split("\n")[:-1]')" \
-    '. as $s | [$cs[] as $c | $s.tickets | to_entries[] | select(.value.merge_commit? == $c) | .key]')
-  # Red after full gates only is a plain red: no selection to have missed it.
-  [ "$(get --argjson ts "$tickets" 'any($ts[] as $t | .tickets[$t].suite.scope?; . == "selection")')" = true ] || return 0
-  wt=$(integration_worktree); suite=$(get -r '.plan.suite_command')
-  hi=$((${#merges[@]} - 1))
-  while [ $((hi - lo)) -gt 1 ]; do
-    mid=$(((lo + hi) / 2)); c=${merges[$mid]}
-    # A commit it can't check out ends the split there, the worktree back at the tip.
-    integration_at "$wt" "$c" || break
-    plog="merges/end-split-${c:0:7}.log"
-    rc=0
-    "$SCRIPT_DIR/merge-gate.sh" local --dir "$wt" --command "$suite" --log "$RUN_DIR/$plog" >/dev/null || rc=$?
-    apply 'event({event: "end-split", sha: $c, passed: ($rc == 0), log: $l}; $now)' --arg c "$c" --argjson rc "$rc" --arg l "$plog"
-    if [ "$rc" -eq 0 ]; then lo=$mid; else hi=$mid; fi
-  done
-  integration_at "$wt" "$tip"
-  c=${merges[$hi]}
-  t=$(get -r --arg c "$c" '[.tickets | to_entries[] | select(.value.merge_commit? == $c) | .key] | first // ""')
-  tests=$(miss_tests "$log" | jq -Rsc 'split("\n") | map(select(. != ""))')
-  test=$(jq -r 'first // ""' <<<"$tests")
-  apply '.misses = ((.misses // []) + [{ticket: (if $t == "" then null else $t end),
-          test: (if $test == "" then null else $test end), tests: $tests, caught_at: "end",
-          tip: $tip, good: $good, merges: $ts, merge_commit: $c, log: $l, rework: null, at: $now}])
-    | event({event: "miss", ticket: (if $t == "" then null else $t end), test: (if $test == "" then null else $test end),
-        caught_at: "end", merge_commit: $c}; $now)' \
-    --arg t "$t" --arg test "$test" --argjson tests "$tests" --arg tip "$tip" --arg good "$good" \
-    --argjson ts "$tickets" --arg c "$c" --arg l "merges/end-suite-${tip:0:7}.log"
-  [ -z "$t" ] || learn_miss "$c" "$tests" "$tip"
-  echo "a miss: $([ -n "$t" ] && echo "#$t's merge" || echo "merge ${c:0:7}") (${c:0:7}) fails ${test:-the full suite}" >&2
-  [ -z "$t" ] || file_miss_rework "$tip"
-}
-
-# learn_miss merge-commit tests-json tip: the missed tests join the learned
-# floor (#845, ADR 0008) for each path the ticket's merge changed, as
-# "<path> <test file>" lines in the run's learned-floor.txt, which later
-# floors read (selection.sh --learned) and the retro PR lands. Only a test
-# that is a file in the integration worktree joins. The miss records the
-# paths as learned.
-learn_miss() {
-  local c="$1" tests="$2" tip="$3" wt= paths= test= f= p= file="$RUN_DIR/learned-floor.txt" lines=
-  wt=$(integration_worktree)
-  paths=$(git -C "$MAIN" diff --name-only --no-renames "$c^1" "$c" 2>/dev/null) || return 0
-  while IFS= read -r test; do
-    f=${test%% *}; f=${f%:}
-    [ -n "$f" ] && [ -f "$wt/$f" ] || continue
-    while IFS= read -r p; do
-      [ -n "$p" ] && lines="$lines$p $f"$'\n'
-    done <<<"$paths"
-  done < <(jq -r '.[]' <<<"$tests")
-  [ -n "$lines" ] || return 0
-  { [ ! -f "$file" ] || cat "$file"; printf '%s' "$lines"; } | sort -u >"$file.tmp" && mv "$file.tmp" "$file"
-  apply '(.misses | map(.tip == $tip) | rindex(true)) as $i | .misses[$i].learned = $n' \
-    --arg tip "$tip" --argjson n "$(printf '%s' "$lines" | grep -c .)"
-}
-
-# file_miss_rework tip: the rework for the miss found on tip, filed in the
-# run (plan.tickets.<r>: rework_of the ticket, risk_floor high, so its
-# verifier and merge gate run the full suite). A call that crashed after
-# filing it reuses the open ticket of the same title.
-file_miss_rework() {
-  local tip="$1" m= t= test= title= repo= num= url=
-  m=$(get -c --arg tip "$tip" '[(.misses // [])[] | select(.tip == $tip)] | last')
-  t=$(jq -r .ticket <<<"$m"); test=$(jq -r '.test // "the full suite"' <<<"$m")
-  title="Rework #$t: the end gate's full suite fails $test"
-  repo=$(get -r .repo)
-  num=$(gh issue list -R "$repo" --state open --limit 10000 --label in-run --json number,title \
-          | jq -r --arg t "$title" '[.[] | select(.title == $t)] | first | .number // empty')
-  if [ -z "$num" ]; then
-    url=$(ARTISAN_WRITER_PID="$(state_writer_pid)" "$SCRIPT_DIR/tracker.sh" new-issue --kind rework --from "$t" --run-dir "$RUN_DIR" -- \
-      -R "$repo" --title "$title" --label ready-for-agent --label in-run --body-file - <<<"$(jq -r --arg run "$RUN_ID" '
-"## Parent
-
-A miss at the end gate of run \($run), on #\(.ticket).
-
-## What to build
-
-The full suite is red on the integration tip `\(.tip[0:7])`. Splitting the merges since the last full green run (`\(.good[0:7])`) found that #\(.ticket)'"'"'s merge (`\(.merge_commit[0:7])`) turns a green commit red; its gate ran a selection that left the failing test out. #\(.ticket) stays merged: fix forward on the integration branch.
-
-Failing: \(if .tests == [] then "see the log `\(.log)` in the run folder" else .tests | map("`\(.)`") | join(", ") end)
-
-This rework is judged high risk, so its verifier and its merge gate run the full suite.
-
-## Acceptance criteria
-
-- [ ] \(.test // "The full suite") passes on the integration branch with #\(.ticket)'"'"'s change kept
-- [ ] The full suite is green
-"' <<<"$m")") || { echo "end-gate.sh: could not file the rework for the miss on #$t; file it by hand" >&2; return 0; }
-    num=${url##*/}
-  fi
-  apply '(.misses | map(.tip == $tip) | rindex(true)) as $i
-    | .misses[$i].rework = $r
-    | .plan.scope = ((.plan.scope + [$r]) | unique)
-    | .plan.tickets[$r] = ((.plan.tickets[$t] // {}) | del(.branch, .slice, .ticket_path)
-        + {title: $title, rework_of: $t, gate: "end", miss: true, risk_floor: "high"})
-    | (if .tickets[$r] == null then .tickets[$r] = new_ticket($r) else . end)
-    | event({event: "rework", ticket: $r, from: $t, gate: "end", miss: true}; $now)' \
-    --arg tip "$tip" --arg r "$num" --arg t "$t" --arg title "$title"
-  echo "rework #$num filed in the run for the miss on #$t; the end gate waits for it" >&2
-}
-
-# The reworks filed for misses that haven't merged: "#n, #m".
-open_miss_reworks() {
-  get -r "$STATE_JQ_DEFS"'. as $s
-    | [(.misses // [])[] | .rework // empty | tostring
-       | select(. as $t | ($s.tickets[$t].status // "queued") as $st
-                | ($st == "merged" or $st == "closed" or (out_of_run | index($st))) | not)]
-    | unique | map("#" + .) | join(", ")'
 }
 
 cmd_suite() {
