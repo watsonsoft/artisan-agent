@@ -148,6 +148,13 @@ local_suite() {
   fi
   git -C "$dir" update-ref -d "$ref"
   (cd "$d/w" && T0="$t0" ARTISAN_MAIN="$dir" sh -c "$(suite_clone_script "$cmd" "$setup" "$secs" "$limit")") >"$log" 2>&1 || rc=$?
+  # Shadow mode (#846): the files the suite wrote that match ARTISAN_COLLECT_GLOB
+  # are kept in ARTISAN_COLLECT_DIR, since the clone is removed.
+  if [ -n "${ARTISAN_COLLECT_DIR:-}" ] && [ -n "${ARTISAN_COLLECT_GLOB:-}" ]; then
+    # shellcheck disable=SC2086
+    ( cd "$d/w" && shopt -s nullglob && set -- $ARTISAN_COLLECT_GLOB && [ $# -eq 0 ] \
+        || tar -cf - "$@" | tar -xf - -C "$ARTISAN_COLLECT_DIR" ) >/dev/null 2>&1 || true
+  fi
   rm -rf "$d"
   return "$rc"
 }

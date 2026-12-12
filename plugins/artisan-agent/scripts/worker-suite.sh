@@ -276,7 +276,9 @@ cmd_run() {
     cmd=$RUN
     started=$(date +%s)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
+    [ "$default_suite" = 0 ] || shadow_collect "$host"
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" "$limit" || rc=$?
+    unset ARTISAN_COLLECT_DIR ARTISAN_COLLECT_GLOB
     case "$rc" in
       # 124 before the limit is up is the suite's own exit status (its own timeout fired): red
       124) [ -z "$limit" ] || [ $(( $(date +%s) - started )) -lt "$limit" ] || { timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
@@ -291,6 +293,7 @@ cmd_run() {
   fi
 
   [ "$rc" -eq 0 ] && jq -e 'all(.passed)' <<<"$REUSED" >/dev/null || passed=false
+  [ "$default_suite" = 0 ] || shadow_compare "$base" "$host"
   np=$(last_count passed "$log"); nf=$(last_count failed "$log")
   summary=$(grep -E '[0-9]+ (passed|failed)' "$log" | tail -1 || true)
   echo "worker-suite.sh: $([ "$selected" = 1 ] && echo "floor" || echo "full suite") on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
@@ -304,15 +307,62 @@ cmd_run() {
   [ "$rc" -ne 0 ] || [ "$selected" = 1 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(( $(date +%s) - started ))"
   jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --argjson sel "$([ "$selected" = 1 ] && jq -nc --arg b "$SEL_BASE" --argjson f "$SEL_FILES" '{base: $b, files: $f}' || echo null)" \
-    --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" \
+    --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" --argjson shadow "$SHADOW" \
     --argjson secs "$(( $(date +%s) - started ))" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
       summary: $sum, log: $l, seconds: $secs} + $e
       + (if $reused == [] then {} else {ledger_reused: $reused} end)
-      + (if $sel == null then {} else {selection: $sel} end)' | with_left_out
+      + (if $sel == null then {} else {selection: $sel} end)
+      + (if $shadow == null then {} else {shadow: $shadow} end)' | with_left_out
   [ "$passed" = true ] || return 7
+}
+
+# Shadow mode (#846): with test_selection shadow the full suite runs as always,
+# and the stage compares the selection it would have run with the suite's
+# per-test results (selection.sh shadow). SHADOW is its record, or null with
+# another mode.
+SHADOW=null SHADOW_DIR=
+# shadow_collect host: sets up keeping the suite's results from a clone made on
+# this machine, which is removed after the run; a clone on another host keeps
+# them there.
+shadow_collect() {
+  local mode="" glob=""
+  SHADOW_DIR=""
+  mode=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get test_selection 2>/dev/null | jq -r '. // "on"') || return 0
+  [ "$mode" = shadow ] || return 0
+  glob=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get test_results 2>/dev/null | jq -r '. // ""') || glob=
+  [ -n "$glob" ] && suite_host_is_local "$1" || return 0
+  SHADOW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/artisan-shadow.XXXXXX")
+  export ARTISAN_COLLECT_DIR=$SHADOW_DIR ARTISAN_COLLECT_GLOB=$glob
+}
+
+# shadow_compare base host: sets SHADOW from the finished run: the comparison,
+# or "not measured" when the results stay on another host. Base is --base, else
+# the run's integration branch, as select_floor reads it. The ticket is the
+# worker branch's agent/<n>, else null.
+shadow_compare() {
+  local base=$1 host=$2 mode="" t="" root="" rc=0
+  SHADOW=null
+  mode=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get test_selection 2>/dev/null | jq -r '. // "on"') || return 0
+  [ "$mode" = shadow ] || return 0
+  if [ -z "$base" ] && [ -n "${ARTISAN_RUN_DIR:-}" ] && [ -f "$ARTISAN_RUN_DIR/state.json" ]; then
+    base=$(jq -r '.integration.branch // ""' "$ARTISAN_RUN_DIR/state.json" 2>/dev/null) || base=
+  fi
+  t=$(git -C "$DIR" branch --show-current 2>/dev/null) || t=
+  case "$t" in agent/*) t=${t#agent/} ;; *) t=null ;; esac
+  if [ -z "$base" ]; then
+    SHADOW=$(jq -nc --arg t "$t" '{mode: "shadow", ticket: $t, measured: false, why: "not measured: no base to take the selection against"}')
+  elif [ -z "$SHADOW_DIR" ]; then
+    SHADOW=$(jq -nc --arg t "$t" --arg h "$host" '{mode: "shadow", ticket: $t, measured: false,
+      why: "not measured: the results are not kept from a run on \($h), or no test_results is recorded"}')
+  else
+    SHADOW=$(cd "$DIR" && "$SCRIPT_DIR/selection.sh" shadow --base "$base" --ticket "$t" --root "$SHADOW_DIR" \
+      --out "$SHADOW_DIR/shadow.json" 2>/dev/null) || rc=$?
+    [ "$rc" -eq 0 ] || SHADOW=$(jq -nc --arg t "$t" '{mode: "shadow", ticket: $t, measured: false, why: "not measured: selection.sh shadow failed"}')
+  fi
+  [ -z "$SHADOW_DIR" ] || rm -rf "$SHADOW_DIR"
 }
 
 # select_floor base command: whether the run is the floor of the change (#838).
