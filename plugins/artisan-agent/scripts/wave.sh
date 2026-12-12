@@ -210,6 +210,10 @@
 #       fails the same tests undoes the merge and parks merging (19, "the
 #       base is red": base_park and a base-red decision; the tickets stay
 #       verified, no attempt used, dispatch carries on) until unpark-base;
+#       after merges gated on their selection since the last full green
+#       run, the red base is a miss (#844, lib/miss-lib.sh): split to the
+#       ticket (with an interaction miss's partner), no decision, and the
+#       miss's rework merges through the park and clears it;
 #       only failures new against the base are charged (7, as above). Each
 #       CI gate logs a ci-wait event (minutes from its start to its outcome).
 #       While a gate runs, new work branches from the commit before its merge,
