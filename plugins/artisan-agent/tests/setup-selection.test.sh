@@ -110,3 +110,13 @@ test_scan_reports_the_gate_workflow_without_a_tests_input_and_a_rerun_lists_only
   assert_contains "$out" "selection	area-risk	billing	recorded	high"
   assert_contains "$out" "selection	area-risk	docs	draft	low"
 }
+
+test_prove_selection_keeps_what_prepare_made_and_still_sees_a_break_that_changes_nothing() {
+  seed_sel
+  local rc=0 out=
+  out=$("$PS" prove-selection --prepare 'touch built.o' --test tests/a.sh --other tests/b.sh --break 'true' -- bash run.sh --files {tests}) || rc=$?
+  [ "$rc" -eq 4 ] || fail "an untracked file from --prepare hid a no-op break: $rc $out"
+  out=$("$PS" prove-selection --prepare 'touch built.o' --test tests/a.sh --other tests/b.sh --break "$BRK" -- bash run.sh --files {tests}) \
+    || fail "a break with --prepare should prove: $out"
+  assert_contains "$out" "proven	"
+}

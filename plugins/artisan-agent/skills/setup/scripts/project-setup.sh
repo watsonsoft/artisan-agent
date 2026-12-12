@@ -1013,13 +1013,29 @@ throwaway_wt() {
   if [ -n "$prepare" ]; then (cd "$PROVE_WT" && bash -c "$prepare") >/dev/null 2>&1 || return 5; fi
 }
 
-# break_in_wt CMD FILE: run the break with TEST_FILE=FILE; 4 when it changed no file.
+# wt_state: the throwaway worktree's tracked changes and untracked files, as git reports them.
+wt_state() { git -C "$PROVE_WT" status --porcelain --untracked-files=all; }
+
+# break_in_wt CMD FILE: run the break with TEST_FILE=FILE; fails when it changed
+# nothing the worktree's state (after --prepare) didn't already show.
 break_in_wt() {
+  local before=
+  before=$(wt_state)
+  PROVE_BASE=$before
   (cd "$PROVE_WT" && TEST_FILE=$2 bash -c "$1") >/dev/null 2>&1 || true
-  [ -n "$(git -C "$PROVE_WT" status --porcelain)" ]
+  [ "$(wt_state)" != "$before" ]
 }
 
-reset_wt() { git -C "$PROVE_WT" reset -q --hard && git -C "$PROVE_WT" clean -fdq; }
+# reset_wt: undo a break, keeping what --prepare left (the state before the break).
+reset_wt() {
+  local line=
+  git -C "$PROVE_WT" checkout -q -- . 
+  while IFS= read -r line; do
+    case "$line" in '?? '*) grep -qxF -- "$line" <<<"$PROVE_BASE" || rm -rf "${PROVE_WT:?}/${line#?? }" ;; esac
+  done <<EOT
+$(wt_state)
+EOT
+}
 
 cmd_prove_selection() {
   local ref=HEAD prepare="" brk="" test="" other="" cmd= rc=0 out=
@@ -1122,6 +1138,8 @@ cmd_prove_results() {
     return 3
   fi
   break_in_wt "$brk" "$test" || { printf 'no-break\t%s\t(the break changed no file)\n' "$suite"; return 4; }
+  v=$(cd "$PROVE_WT" && junit_failed_for "$test" $results)
+  case "$v" in none|unreadable) printf 'no-results\t%s\t(the passing suite left no readable file at %s)\n' "$suite" "$results"; return 7 ;; esac
   # Stale results must not be read: remove what the pattern matches before the broken run.
   (cd "$PROVE_WT" && for f in $results; do [ -f "$f" ] && rm -f "$f"; done) || true
   rc=0; (cd "$PROVE_WT" && bash -c "$suite") >/dev/null 2>&1 || rc=$?
