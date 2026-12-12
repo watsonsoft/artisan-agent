@@ -1989,11 +1989,10 @@ local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else 
 # the selection is the union of the floor of pre...sha and each ticket's
 # extra tests, those that are files here.
 # Anything it can't read is full.
-GATE_SCOPE=full GATE_COMMAND=
+GATE_SCOPE=full GATE_COMMAND= GATE_TESTS=
 gate_scope() {
-  local mode="$1" tickets="$2" pre="$3" sha="$4" tsel= tcmd= files= extra= f= quoted=
-  GATE_SCOPE=full GATE_COMMAND=
-  [ "$mode" = local ] || return 0
+  local mode="$1" tickets="$2" pre="$3" sha="$4" tsel= tcmd= files= extra= f= quoted= plain= plain_ok=true
+  GATE_SCOPE=full GATE_COMMAND= GATE_TESTS=
   fields tsel tcmd -- '[(.plan.config.test_selection // "on"), (.plan.config.selected_tests_command // "")]'
   [ "$tsel" = on ] && [ -n "${tcmd//[[:space:]]/}" ] || return 0
   # After a miss no merge gate selects again in the run (#845).
@@ -2001,13 +2000,24 @@ gate_scope() {
   # A ticket's own floor above low (a miss's rework is high, #843) is full too.
   [ "$(get --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.risk? // "") == "low"
       and ((.plan.tickets[$t].risk_floor? // "low") == "low")] | all')" = true ] || return 0
+  # A CI gate passes the selection to the gate workflow's `tests` input (#842),
+  # and only when the workflow at sha declares it: without, it runs in full.
+  if [ "$mode" = ci ] && ! gate_workflow_takes_tests "$sha"; then return 0; fi
   files=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" floor --base "$pre" --head "$sha" --learned "$RUN_DIR/learned-floor.txt" 2>/dev/null) || return 0
   extra=$(get -r --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.tests? // [])[]] | .[]')
   while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$(integration_worktree)/$f" ] || continue
     quoted="$quoted$(printf '%q' "$f") "
+    # The input is one space-separated value: a path with a space can't be told apart.
+    case "$f" in *[[:space:]]*) plain_ok=false ;; esac
+    plain="$plain$f "
   done < <(printf '%s\n%s\n' "$files" "$extra" | sort -u)
   quoted=${quoted% }
+  if [ "$mode" = ci ]; then
+    # Nothing selected leaves the input out: the workflow runs the full suite.
+    if [ -n "$plain" ] && [ "$plain_ok" = true ]; then GATE_SCOPE=selection GATE_TESTS=${plain% }; fi
+    return 0
+  fi
   GATE_SCOPE=selection
   if [ -z "$quoted" ]; then GATE_COMMAND=true  # nothing selected: nothing to run
   else
@@ -2016,6 +2026,17 @@ gate_scope() {
       *) GATE_COMMAND="$tcmd $quoted" ;;
     esac
   fi
+}
+
+# gate_workflow_takes_tests sha: whether the gate workflow, as it is at sha,
+# declares a `tests` workflow_dispatch input (#842), read through the CI
+# provider's param-defaults.
+gate_workflow_takes_tests() {
+  local wf=""
+  wf=$(ci_setting workflow)
+  [ -n "$wf" ] || return 1
+  "$SCRIPT_DIR/ci-provider.sh" --provider "$(ci_provider)" --repo "$(run_repo)" --workflow "$wf" \
+      param-defaults "$(integration_worktree)" "$1" 2>/dev/null | jq -e '.defaults | has("tests")' >/dev/null 2>&1
 }
 
 # finish_merge ticket attempt worktree pre wait: the merge gate for the merge
@@ -2061,11 +2082,12 @@ finish_merge() {
   gate_scope "$mode" "$(jq -nc --arg t "$t" '[$t]')" "$pre" "$sha"
   apply '.merge_gate = ({ticket: $t, attempt: $n, gate: $k, mode: $mode, pre: $pre, sha: $sha,
         scope: $scope, command: (if $cmd == "" then null else $cmd end),
+        tests: (if $tests == "" then null else $tests end),
         result: "results/merge-\($key).json", pid_file: "merges/\($key).gate.pid",
         log: "merges/\($key).gate.log", at: $now} + $ci)
-    | event({event: "merge-gate", ticket: $t, tickets: [$t], attempt: $n, gate: $k, mode: $mode, scope: $scope, sha: $sha}; $now)' \
+    | event({event: "merge-gate", ticket: $t, tickets: [$t], attempt: $n, gate: $k, mode: $mode, scope: $scope, sha: $sha} + (if $tests == "" then {} else {tests: $tests} end); $now)' \
     --arg t "$t" --argjson n "$n" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
-    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci" --arg scope "$GATE_SCOPE" --arg cmd "$GATE_COMMAND"
+    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci" --arg scope "$GATE_SCOPE" --arg cmd "$GATE_COMMAND" --arg tests "$GATE_TESTS"
   if ! launch_gate; then
     integration_at "$wt" "$pre"
     apply '.merge_gate = null'
@@ -2078,13 +2100,13 @@ finish_merge() {
 # (merge-gate.sh start). Its command line names the run folder, so a test's
 # cleanup finds it.
 launch_gate() {
-  local p= args=() mode= workflow= branch= sha= deadline= pre= reuse= reuse_run= reuse_sha= suite= suite_log= result= pid_file= log= selected=
+  local p= args=() mode= workflow= branch= sha= deadline= pre= reuse= reuse_run= reuse_sha= suite= suite_log= result= pid_file= log= selected= tests=
   # The recorded gate, in one read (#185), each field as `jq -r` gives it.
-  fields mode workflow branch sha deadline pre reuse reuse_run reuse_sha suite suite_log result pid_file log selected -- '
+  fields mode workflow branch sha deadline pre reuse reuse_run reuse_sha suite suite_log result pid_file log selected tests -- '
     .plan.suite_command as $suite | .merge_gate
     | [.mode, .workflow, .branch, .sha, .deadline, .pre, (.reuse != null), .reuse.run_id, .reuse.sha, $suite,
        (.suite_log // "merges/\(.ticket).\(.attempt).suite.log"), .result, .pid_file, .log,
-       (.command // "")]'
+       (.command // ""), (.tests // "")]'
   if [ "$mode" = ci ]; then
     args=(ci --repo "$(run_repo)" --workflow "$workflow" --branch "$branch"
           --sha "$sha" --dir "$(integration_worktree)" --deadline "$deadline"
@@ -2095,6 +2117,8 @@ launch_gate() {
     if [ "$reuse" = true ]; then
       args+=(--reuse-run "$reuse_run" --reuse-sha "$reuse_sha")
     fi
+    # An all-low batch's selection, for the workflow's `tests` input (#842).
+    [ -z "$tests" ] || args+=(--tests "$tests")
     [ "${1:-}" != --resume ] || args+=(--resume)
     # A run no runner takes in the start window parks the gate (#461): the
     # suite is never run here in its place.
@@ -2282,7 +2306,7 @@ finish_gate() {
         --arg t "$t" --argjson n "$n" --arg pre "$pre" --arg sha "$sha" --argjson m "$minutes" --argjson g "$GATE_JSON"
       state_die 19 "wave.sh: #$t not merged: $why; the run is parked on CI (wave.sh unpark-ci retries the gate)"
     fi
-    record=$(jq -c --arg c "$suite" '{command: $c, passed: true}
+    record=$(jq -c --arg c "$suite" --arg s "$(get '.merge_gate.scope // "full"')" '{command: $c, passed: true, scope: $s}
       + {mode, workflow, branch, sha, run_id, url, conclusion, jobs}
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .reused then {reused, relied_on, why} else {} end)
@@ -2467,11 +2491,12 @@ batch_gate() {
     | .merge_gate = ({batch: $id, tickets: $ts, ticket: $ts[0], attempt: .merge_batch.attempts[$ts[0]],
         gate: $k, mode: $mode, pre: $pre, sha: $sha, result: "results/merge-\($key).json",
         scope: $scope, command: (if $cmd == "" then null else $cmd end),
+        tests: (if $tests == "" then null else $tests end),
         pid_file: "merges/\($key).gate.pid", log: "merges/\($key).gate.log",
         suite_log: "merges/\($key).suite.log", at: $now} + $ci)
-    | event({event: "merge-gate", batch: $id, tickets: $ts, gate: $k, mode: $mode, scope: $scope, sha: $sha}; $now)' \
+    | event({event: "merge-gate", batch: $id, tickets: $ts, gate: $k, mode: $mode, scope: $scope, sha: $sha} + (if $tests == "" then {} else {tests: $tests} end); $now)' \
     --argjson id "$id" --argjson ts "$tickets" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
-    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci" --arg scope "$GATE_SCOPE" --arg cmd "$GATE_COMMAND"
+    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci" --arg scope "$GATE_SCOPE" --arg cmd "$GATE_COMMAND" --arg tests "$GATE_TESTS"
   if ! launch_gate; then
     integration_at "$wt" "$pre"
     apply '.merge_gate = null'
@@ -2521,7 +2546,7 @@ batch_outcome() {
     GATE_JSON=$(jq -c '.record' "$result")
     jq -e 'type == "object"' <<<"$GATE_JSON" >/dev/null 2>&1 \
       || GATE_JSON=$no_record
-    record=$(jq -c --arg c "$suite" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" '{command: $c, passed: $p}
+    record=$(jq -c --arg c "$suite" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" --arg s "$(get '.merge_gate.scope // "full"')" '{command: $c, passed: $p, scope: $s}
       + {mode, workflow, branch, sha, run_id, url, conclusion, jobs}
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .failing_tests then {failing_tests} else {} end)

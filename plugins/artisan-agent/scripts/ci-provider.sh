@@ -33,6 +33,15 @@
 #                              started, but no handle in time, so the caller
 #                              finds the run (find-run) and cancels it (#591).
 #                              Any failure says why on stderr
+#                              The merge gate's parameters (#842): tests=T, the
+#                              test files an all-low batch selected, separated
+#                              by spaces, for a workflow that declares a
+#                              `tests` input. The workflow runs the full suite
+#                              when the input is empty or absent. A gate passes
+#                              it only when param-defaults lists `tests`; a
+#                              workflow without it gets no parameter and runs
+#                              in full. A provider passes parameters to its
+#                              workflow definition however it takes them.
 #   find-run REF SHA           the newest run on REF for exactly SHA, for a
 #                              gate resumed after its start; empty while none
 #                              is listed
