@@ -678,12 +678,31 @@ test_bc_the_miss_rework_merges_through_the_park_and_its_merge_clears_the_park() 
   assert_eq "merged 1" "$(state_get '.tickets["1"] | "\(.status) \(.attempts)"')"
 }
 
+test_bc_a_miss_split_leaves_no_untracked_suite_output_in_the_integration_worktree() {
+  setup_ci
+  verified_ticket
+  # The suite writes a file the repo's .gitignore does not cover.
+  earlier_merge 2 BROKEN
+  # The repo excludes a file named x, and #3's suite writes both kinds of file.
+  echo x >>"$(git -C "$IWT_844" rev-parse --path-format=absolute --git-path info/exclude)"
+  earlier_merge 3 c.txt 'echo junk >suite-output.tmp; echo log >x; [ ! -e BROKEN ] && echo "suite ok"'
+  echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get '.misses | length')"
+  assert_eq "" "$(git -C "$IWT_844" status --porcelain)"
+  [ ! -e "$IWT_844/suite-output.tmp" ] || fail "the untracked suite output is still there"
+  # Ignored files are left alone.
+  [ -e "$IWT_844/x" ] || fail "the ignored file was removed"
+}
+
 test_bc_a_named_ticket_that_passes_on_its_own_branch_is_an_interaction_miss_naming_both() {
   setup_ci
   verified_ticket
   # #2 adds A.txt, harmless alone; #3's check.sh fails with A.txt, but its own branch has none.
   earlier_merge 2 A.txt
-  earlier_merge 3 c.txt '[ ! -e A.txt ] && [ ! -e BROKEN ] && echo "suite ok"'
+  earlier_merge 3 c.txt 'echo junk >suite-output.tmp; [ ! -e A.txt ] && [ ! -e BROKEN ] && echo "suite ok"'
   echo A.txt >"$FAKE_GH_DIR/ci-red-if-file"
   cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
   merge_1
@@ -698,8 +717,9 @@ test_bc_a_named_ticket_that_passes_on_its_own_branch_is_an_interaction_miss_nami
   assert_contains "$title" "#2"
   assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-$rw.json")" "#2"
   assert_eq "3 2 high" "$(state_get ".plan.tickets[\"$rw\"] | \"\(.rework_of) \(.interaction_with) \(.risk_floor)\"")"
-  # The worktree is back on the branch at its tip.
+  # The worktree is back on the branch at its tip, with no suite output left.
   assert_eq "refs/heads/run/r1" "$(git -C "$IWT_844" symbolic-ref -q HEAD)"
+  assert_eq "" "$(git -C "$IWT_844" status --porcelain)"
 }
 
 test_bc_a_red_base_ci_finds_but_the_local_suite_passes_is_a_plain_red_base_not_a_miss() {

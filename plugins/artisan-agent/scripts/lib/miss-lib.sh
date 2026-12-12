@@ -42,11 +42,22 @@ miss_tests() {
 # split step recorded as an event (end-split, or merge-split for a merge
 # gate's). 0 green.
 MISS_SPLIT_EVENT=end-split
+# Untracked files the integration worktree held before the split (#853), one
+# per line; miss_probe removes every other untracked file a suite run left.
+MISS_KEEP=
+miss_untracked() { git -C "$(integration_worktree)" ls-files --others --exclude-standard; }
+miss_clean() {
+  local f=
+  while IFS= read -r f; do
+    grep -qxF -- "$f" <<<"$MISS_KEEP" || rm -rf -- "$(integration_worktree)/$f"
+  done < <(miss_untracked)
+}
 miss_probe() {
   local c="$1" name="$2" plog= rc=0
   plog="merges/$MISS_SPLIT_EVENT-$name.log"
   "$SCRIPT_DIR/merge-gate.sh" local --dir "$(integration_worktree)" --command "$(get -r '.plan.suite_command')" \
     --log "$RUN_DIR/$plog" >/dev/null || rc=$?
+  miss_clean
   apply 'event({event: $e, sha: $c, passed: ($rc == 0), log: $l}; $now)' \
     --arg e "$MISS_SPLIT_EVENT" --arg c "$c" --argjson rc "$rc" --arg l "$plog"
   return "$rc"
@@ -70,6 +81,7 @@ find_miss() {
   [ "$(get --argjson ts "$tickets" 'any($ts[] as $t | .tickets[$t].suite.scope?; . == "selection")')" = true ] || return 0
   [ "$at" = end ] && MISS_SPLIT_EVENT=end-split || MISS_SPLIT_EVENT=merge-split
   wt=$(integration_worktree)
+  MISS_KEEP=$(miss_untracked)
   # A merge gate's red base came from CI: the split runs here, so the tip must
   # fail here too, or no probe can name a ticket and it stays a plain red base.
   if [ "$at" != end ]; then
