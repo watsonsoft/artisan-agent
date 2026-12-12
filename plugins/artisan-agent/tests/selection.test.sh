@@ -205,3 +205,75 @@ test_risk_runs_the_extra_tests_the_judgment_lists_and_not_the_floor_again() {
   assert_eq 'low|one function in the export|tests/billing.test.sh|tests|true' \
     "$(jq -r '[.risk, .reason, (.tests | join(" ")), .ran, .passed] | map(tostring) | join("|")' "$TEST_TMPDIR/risk.json")"
 }
+
+test_risk_runs_the_full_suite_for_a_high_risk_judgment() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "high", "reason": "changes the CSV format every reader parses", "tests": ["tests/billing.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq suite "$(cat "$TEST_TMPDIR/suite.txt")"
+  [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran as well as the suite"
+  assert_eq 'high|suite|true' "$(jq -r '[.risk, .ran, .passed] | map(tostring) | join("|")' "$TEST_TMPDIR/risk.json")"
+}
+
+test_an_area_floor_above_the_judgment_raises_it_and_one_below_leaves_it() {
+  seed_repo
+  selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low' '  billing:' '    paths: [src/]' '    risk: high'
+  stub_claude '{"risk": "medium", "reason": "the export feeds billing", "tests": []}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "high|medium" "$(jq -r '[.risk, .judged.risk] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "the export feeds billing; raised to high by the area billing's risk floor"
+  assert_eq suite "$(cat "$TEST_TMPDIR/suite.txt")" "high after the floor runs the full suite"
+  # Without the high area, the low one leaves the judgment as it was.
+  selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low'
+  printf 'echo export v3\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "medium|the export feeds billing|none" "$(jq -r '[.risk, .reason, .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+}
+
+test_a_docs_only_change_is_low_by_the_generic_default_unless_an_area_floor_raises_it() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "high", "reason": "never asked", "tests": []}'
+  printf '# More notes\n' >docs/notes.md
+  git commit -qam docs
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  [ ! -e "$TEST_TMPDIR/claude.args" ] || fail "a docs-only change was judged"
+  assert_eq "low|null|none" "$(jq -r '[.risk, (.judged | tostring), .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "docs-only"
+  selection_on 'areas:' '  handbook:' '    paths: [docs/]' '    risk: medium'
+  printf '# Even more notes\n' >docs/notes.md
+  git commit -qam docs
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq medium "$(jq -r .risk "$TEST_TMPDIR/risk.json")"
+}
+
+test_a_judgment_that_cannot_be_read_is_medium_and_says_why() {
+  seed_repo
+  selection_on
+  stub_claude 'I think it is fine.'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq medium "$(jq -r .risk "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "the judgment failed"
+}
+
+test_risk_judges_nothing_with_selection_off_or_no_command() {
+  seed_repo
+  stub_claude '{"risk": "high", "reason": "never asked", "tests": []}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "null|none" "$(jq -r '[(.risk | tostring), .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "no selected_tests_command"
+  selection_on 'test_selection: off'
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "test selection is off"
+  [ ! -e "$TEST_TMPDIR/claude.args" ] || fail "judged with selection off"
+}
