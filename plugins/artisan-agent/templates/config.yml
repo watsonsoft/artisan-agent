@@ -390,3 +390,14 @@ test_selection: on
 # Example:
 #   selected_tests_command: bash plugins/artisan-agent/tests/run.sh --files {tests}
 selected_tests_command:
+
+# Where the full suite writes its per-test results, for shadow mode (ADR 0008,
+# #846): a path or glob, relative to the project's root, of JUnit XML files
+# (the one format read), each test giving its file, outcome and time. In shadow
+# mode a stage compares the selection it would have run with them, and a failed
+# test outside it is a shadow miss. Empty means none is recorded: shadow mode
+# says "not measured" in place of a comparison. The suite's own command must
+# write them; the pipeline adds no flag to it.
+# Example:
+#   test_results: reports/junit/*.xml
+test_results:

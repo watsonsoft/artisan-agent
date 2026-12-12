@@ -1809,3 +1809,45 @@ test_mg_a_ci_gate_is_recorded_as_full() {
   assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
 }
+
+# Shadow mode at a local gate (#846): the gate runs the full suite; the
+# selection it would have run is compared with the JUnit results the suite
+# wrote, and a failed test outside it is a shadow miss on the state.
+shadow_local() { # [test_results glob]: shadow mode, a suite writing JUnit results
+  export ARTISAN_MERGE_GATE=local
+  cat >"$TEST_TMPDIR/write-results.sh" <<'SH'
+mkdir -p results
+cat >results/junit.xml <<'XML'
+<testsuite><testcase name="a" file="check.sh" time="0.5"/><testcase name="b" file="other.test.sh" time="1"><failure/></testcase></testsuite>
+XML
+SH
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_selection = "shadow"
+    | .plan.config.selected_tests_command = "true"
+    | .plan.suite_command = ("touch " + $mark + " && sh check.sh && sh " + $w)' \
+    --arg mark "$TEST_TMPDIR/suite-ran-here" --arg w "$TEST_TMPDIR/write-results.sh"
+  [ -z "${1:-}" ] || "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.test_results = $g' --arg g "$1"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].evidence.risk = {risk: "low", tests: ["check.sh"]}'
+}
+
+test_mg_a_shadow_gate_records_a_miss_for_a_failed_test_outside_the_selection() {
+  setup_ci
+  verified_ticket
+  shadow_local 'results/*.xml'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "shadow mode did not run the full suite"
+  assert_eq 'true|true' "$(state_get '.tickets["1"].shadow | [.measured, (.selection | index("check.sh") != null)] | map(tostring) | join("|")')"
+  assert_eq '[{"test":"other.test.sh","tickets":["1"]}]' "$(state_get '.shadow_misses | tojson')"
+  assert_eq 'other.test.sh' "$(state_get '[.events[] | select(.event == "shadow-miss")][0].tests[0]')"
+}
+
+test_mg_a_shadow_gate_without_test_results_says_not_measured() {
+  setup_ci
+  verified_ticket
+  shadow_local
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 'false' "$(state_get '.tickets["1"].shadow.measured')"
+  assert_contains "$(state_get '.tickets["1"].shadow.why')" "not measured"
+  assert_eq '0' "$(state_get '(.shadow_misses // []) | length')"
+}

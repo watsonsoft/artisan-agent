@@ -2039,6 +2039,52 @@ gate_workflow_takes_tests() {
       param-defaults "$(integration_worktree)" "$1" 2>/dev/null | jq -e '.defaults | has("tests")' >/dev/null 2>&1
 }
 
+# gate_shadow tickets-json pre sha: shadow mode's comparison for a local gate
+# (ADR 0008, #846). The gate ran the full suite in the integration worktree;
+# the selection it would have run (the floor of pre...sha, the tickets' extra
+# tests) is compared with the JUnit results test_results names. Each ticket
+# gets the record as .shadow, a failed test outside the selection is added to
+# the state's shadow_misses {test, tickets} with a shadow-miss event, and with
+# no test_results the record says "not measured". Nothing else changes: a
+# shadow miss gates nothing. A gate on CI keeps no per-test results here, so
+# it is not compared.
+gate_shadow() {
+  local tickets="$1" pre="$2" sha="$3" tsel= glob= extra= f= rec= ids=
+  local -a args=()
+  fields tsel glob -- '[(.plan.config.test_selection // "on"), (.plan.config.test_results // "")]'
+  [ "$tsel" = shadow ] || return 0
+  [ "$(get '.merge_gate.mode')" = local ] || return 0
+  extra=$(get -r --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.tests? // [])[]] | .[]')
+  while IFS= read -r f; do
+    [ -z "$f" ] || args+=(--also "$f")
+  done <<<"$extra"
+  [ -z "$glob" ] || args+=(--results "$glob")
+  ids=$(jq -r 'join(",")' <<<"$tickets")
+  mkdir -p "$RUN_DIR/merges"
+  rec=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" shadow --base "$pre" --head "$sha" --ticket "$ids" --mode shadow \
+    --out "$RUN_DIR/merges/shadow-$sha.json" --learned "$RUN_DIR/learned-floor.txt" ${args[@]+"${args[@]}"} 2>/dev/null) \
+    || rec=$(jq -nc --arg t "$ids" '{mode: "shadow", ticket: $t, measured: false, why: "not measured: selection.sh shadow failed",
+         selection: [], misses: [], unattributed: []}')
+  apply '. as $s | reduce $ts[] as $t (.; .tickets[$t].shadow = $r)
+    | .shadow_misses = ((.shadow_misses // []) + [($r.misses // [])[] | {test: .test, tickets: $ts}])
+    | if (($r.misses // []) | length) > 0 then event({event: "shadow-miss", tickets: $ts, tests: [$r.misses[].test], sha: $sha}; $now) else . end' \
+    --argjson ts "$tickets" --argjson r "$rec" --arg sha "$sha"
+}
+
+# shadow_clear: in shadow mode, removes the files test_results names from the
+# integration worktree before a local gate, so the gate's results are its own
+# and not an earlier gate's.
+shadow_clear() {
+  local tsel= glob= f=
+  fields tsel glob -- '[(.plan.config.test_selection // "on"), (.plan.config.test_results // "")]'
+  [ "$tsel" = shadow ] && [ -n "$glob" ] || return 0
+  # shellcheck disable=SC2086
+  # Only files git doesn't track: a committed fixture the glob matches stays.
+  ( cd "$(integration_worktree)" && shopt -s nullglob && for f in $glob; do
+      git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || rm -f -- "$f"
+    done ) || true
+}
+
 # finish_merge ticket attempt worktree pre wait: the merge gate for the merge
 # commit at the worktree's HEAD. Where it runs is the machine's merge gate
 # mode (merge-gate.sh): local runs the plan's suite in the worktree; ci gates
@@ -2129,6 +2175,7 @@ launch_gate() {
     args+=(--provider "$(ci_provider)")
   else
     # A selection gate (#841) runs the selected tests; the rest, the suite.
+    shadow_clear
     args=(local --dir "$(integration_worktree)" --command "${selected:-$suite}"
           --log "$RUN_DIR/$suite_log")
   fi
@@ -2253,6 +2300,7 @@ finish_gate() {
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the merge commit #$t's gate judged ($sha); left as it is for the Artisan"
   log="merges/$t.$n.suite.log"
   if [ "$mode" = local ]; then
+    gate_shadow "$(jq -nc --arg t "$t" '[$t]')" "$pre" "$sha"
     if [ "$rc" -ne 0 ]; then
       integration_at "$wt" "$pre"
       apply '.tickets[$t].suite = ({command: $c, passed: false, log: $l, mode: "local", scope: $s}
@@ -2538,6 +2586,7 @@ batch_outcome() {
   [ "$head" = "$sha" ] || [ "$head" = "$pre" ] \
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the commit merge batch $(get '.merge_batch.id')'s gate judged ($sha); left as it is for the Artisan"
   if [ "$mode" = local ]; then
+    [ "$head" != "$sha" ] || gate_shadow "$(get -c '.merge_gate.tickets')" "$pre" "$sha"
     record=$(jq -nc --arg c "$suite" --arg l "$(get '.merge_gate.suite_log')" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" \
       --argjson o "$(local_left_out "$result")" --arg s "$(get '.merge_gate.scope // "full"')" --arg sc "$(get '.merge_gate.command // ""')" \
       '{command: $c, passed: $p, log: $l, mode: "local", scope: $s} + (if $sc == "" then {} else {selected_command: $sc} end) + $o')

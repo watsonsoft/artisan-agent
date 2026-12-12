@@ -855,3 +855,54 @@ test_ws_without_a_base_runs_the_full_suite() {
   assert_eq 0 "$RC" "$OUT"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
 }
+
+# #846: shadow mode. The full suite runs as always; the stage compares the
+# selection it would have run (a.test.sh) with the JUnit results the suite
+# wrote, and a failed test outside it is a miss.
+shadow_project() { # [config lines...]: a suite that writes JUnit XML, b.test.sh failing
+  selection_project 'test_selection: shadow' "$@"
+  cat >"$P/suite.sh" <<SH
+#!/bin/sh
+git rev-parse HEAD >'$TEST_TMPDIR/ran'
+mkdir -p results
+printf '<testsuites><testsuite name="s"><testcase name="a" file="a.test.sh" time="0.5"/><testcase name="b" file="b.test.sh" time="1"><failure/></testcase></testsuite></testsuites>' >results/junit.xml
+echo "1 passed, 1 failed"
+exit 1
+SH
+  git -C "$P" commit -q -am "a suite that writes JUnit results"
+  git -C "$W" merge -q --no-edit main
+}
+
+test_ws_shadow_runs_the_full_suite_and_records_a_miss_outside_the_selection() {
+  shadow_project 'test_results: results/*.xml'
+  unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  ws_run --base main
+  assert_eq 7 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the selection ran"
+  assert_eq 'true|a.test.sh|[{"test":"b.test.sh","ticket":"1"}]' \
+    "$(jq -r '.shadow | [.measured, (.selection | join(" ")), (.misses | tostring)] | join("|")' <<<"$OUT")"
+  assert_eq "0.5" "$(jq -r '.shadow.results[0].time' <<<"$OUT")"
+}
+
+test_ws_shadow_without_test_results_says_not_measured() {
+  shadow_project
+  unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  ws_run --base main
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq 'false' "$(jq -r '.shadow.measured' <<<"$OUT")"
+  assert_contains "$(jq -r '.shadow.why' <<<"$OUT")" "not measured"
+}
+
+test_ws_shadow_on_a_remote_host_says_the_results_are_not_kept() {
+  shadow_project 'test_results: results/*.xml'
+  ws_run --base main
+  assert_eq 'false' "$(jq -r '.shadow.measured' <<<"$OUT")"
+  assert_contains "$(jq -r '.shadow.why' <<<"$OUT")" "not measured"
+}
+
+test_ws_with_selection_on_the_record_has_no_shadow() {
+  selection_project
+  ws_run --base main
+  assert_eq "null" "$(jq -c '.shadow' <<<"$OUT")"
+}
