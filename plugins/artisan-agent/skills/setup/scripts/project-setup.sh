@@ -266,9 +266,9 @@ selection_scan() {
   while IFS='|' read -r name risk text; do
     [ "$risk" != - ] || risk=
     if [ -n "$risk" ]; then printf 'selection\tarea-risk\t%s\trecorded\t%s\n' "$name" "$risk"
-    elif printf '%s' "$text" | grep -qiE 'billing|payment|auth|security|secret|migration|deploy|infra|crypto|account|permission'; then
+    elif grep -qiE 'billing|payment|auth|security|secret|migration|deploy|infra|crypto|account|permission' <<<"$text"; then
       printf 'selection\tarea-risk\t%s\tdraft\thigh\n' "$name"
-    elif printf '%s' "$text" | grep -qiE 'docs?([/ ]|$)|content|asset|copy|style|readme|i18n|locale'; then
+    elif grep -qiE 'docs?([/ ]|$)|content|asset|copy|style|readme|i18n|locale' <<<"$text"; then
       printf 'selection\tarea-risk\t%s\tdraft\tlow\n' "$name"
     else printf 'selection\tarea-risk\t%s\tdraft\tmedium\n' "$name"; fi
   done

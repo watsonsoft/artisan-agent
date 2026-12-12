@@ -27,20 +27,20 @@ BRK='echo BROKEN >>"$TEST_FILE"'
 
 test_prove_selection_proves_a_command_that_runs_only_the_selection() {
   seed_sel
-  local out; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- bash run.sh --files {tests})
+  local out=; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- bash run.sh --files {tests})
   assert_contains "$out" "proven	"
 }
 
 test_prove_selection_refuses_a_command_that_runs_the_whole_suite() {
   seed_sel
-  local rc=0 out; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- bash run.sh) || rc=$?
+  local rc=0 out=; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- bash run.sh) || rc=$?
   [ "$rc" -eq 6 ] || fail "expected exit 6, got $rc: $out"
   assert_contains "$out" "over-selects"
 }
 
 test_prove_selection_reports_a_command_a_broken_test_cannot_fail() {
   seed_sel
-  local rc=0 out; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- true {tests}) || rc=$?
+  local rc=0 out=; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- true {tests}) || rc=$?
   [ "$rc" -eq 3 ] || [ "$rc" -eq 1 ] || fail "expected 1 or 3, got $rc: $out"
   rc=0; out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break "$BRK" -- bash -c 'exit 0' _ {tests}) || rc=$?
   [ "$rc" -eq 1 ] || fail "expected cannot-fail (1), got $rc: $out"
@@ -49,7 +49,7 @@ test_prove_selection_reports_a_command_a_broken_test_cannot_fail() {
 
 test_prove_selection_names_the_other_failures() {
   seed_sel
-  local rc=0 out
+  local rc=0 out=
   out=$("$PS" prove-selection --test tests/a.sh --other tests/b.sh --break 'true' -- bash run.sh --files {tests}) || rc=$?
   [ "$rc" -eq 4 ] || fail "expected no-break (4), got $rc: $out"
   echo BROKEN >tests/a.sh; git commit -qam broken
@@ -74,13 +74,13 @@ S
 
 test_prove_results_proves_a_broken_test_shows_as_failed() {
   seed_results
-  local out; out=$("$PS" prove-results --test tests/a.sh --results 'reports/*.xml' --break "$BRK" -- bash suite.sh)
+  local out=; out=$("$PS" prove-results --test tests/a.sh --results 'reports/*.xml' --break "$BRK" -- bash suite.sh)
   assert_contains "$out" "proven	"
 }
 
 test_prove_results_reports_missing_and_unattributed_results() {
   seed_results
-  local rc=0 out
+  local rc=0 out=
   out=$("$PS" prove-results --test tests/a.sh --results 'nowhere/*.xml' --break "$BRK" -- bash suite.sh) || rc=$?
   [ "$rc" -eq 7 ] || fail "expected no-results (7), got $rc: $out"
   sed -i 's/file=\\"$f\\" //' suite.sh; git commit -qam nofile
@@ -93,7 +93,7 @@ test_scan_drafts_the_selection_from_the_recorded_suite() {
   mkdir -p .artisan-agent
   printf '# Standards\n\n## Checks\n\n- `bash plugins/x/tests/run.sh -j 8`: proven to fail on 2026-01-01, breaking: x\n' >CODING_STANDARDS.md
   git add -A; git commit -q -m std
-  local out; out=$("$PS" scan .)
+  local out=; out=$("$PS" scan .)
   assert_contains "$out" "selection	selected-tests-command	missing	draft	bash plugins/x/tests/run.sh --files {tests}"
   assert_contains "$out" "selection	test-results	missing"
 }
@@ -104,7 +104,7 @@ test_scan_reports_the_gate_workflow_without_a_tests_input_and_a_rerun_lists_only
   printf 'on:\n  workflow_dispatch:\njobs: {}\n' >.github/workflows/ci.yml
   printf "ci_gate:\n  workflow: ci.yml\nselected_tests_command: 'bash run.sh --files {tests}'\nareas:\n  billing:\n    paths: [src/billing/]\n    risk: high\n  docs:\n    paths: [docs/]\n" >.artisan-agent/config.yml
   git add -A; git commit -q -m cfg
-  local out; out=$("$PS" scan .)
+  local out=; out=$("$PS" scan .)
   assert_contains "$out" "selection	tests-input	ci.yml	missing"
   assert_contains "$out" "selection	selected-tests-command	recorded	bash run.sh --files {tests}"
   assert_contains "$out" "selection	area-risk	billing	recorded	high"
