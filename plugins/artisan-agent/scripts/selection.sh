@@ -193,6 +193,11 @@ cmd_index() {
 }
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=lib/headless-lib.sh
+. "$SCRIPT_DIR/lib/headless-lib.sh"
+# The judgment needs no tool: its prompt holds the diff, the ticket and the
+# index. Read is the one it may use, so a look at a file is never a prompt.
+headless_args Read
 RISK_MODEL=${ARTISAN_RISK_MODEL:-claude-sonnet-5-5}
 RISK_BUDGET_USD=0.25
 # The diff the judgment sees is cut at this many bytes, so its prompt fits the cap.
@@ -217,7 +222,7 @@ judge() {
     printf '\n## The diff\n\n'
     git diff --no-renames "$base...$head" -- | head -c "$RISK_DIFF_BYTES"
   } | claude -p --model "$RISK_MODEL" --max-budget-usd "$RISK_BUDGET_USD" --output-format json \
-        --permission-mode dontAsk 2>/dev/null) || rc=$?
+        "${HEADLESS_ARGS[@]}" 2>/dev/null) || rc=$?
   printf '%s' "$out" | python3 -I -c '
 import json, sys
 model, rc = sys.argv[1], sys.argv[2]
