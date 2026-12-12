@@ -2,6 +2,20 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.22.0 (2026-12-12)
+
+Test selection by change risk (spec #793, ADR 0008), from run p850-1211. A change runs the tests it can affect, not the full suite, unless its risk is high. The end gate runs the full suite before anything reaches main.
+
+- **The floor:** `selection.sh` lists the tests that name a changed path, the guard tests and the learned floor, and keeps a cached one-line index of the test files. The config gains `test_selection` (`on`, `shadow` or `off`; default `on`) and `selected_tests_command` (#837).
+- **Hand-in:** with a selection command recorded, the worker runs the floor in place of the full suite. An empty selection is recorded as "no tests selected" (#838).
+- **Change risk:** the verifier judges each change low, medium or high on Sonnet within a $0.25 cap, and adds tests for indirect effects. A high risk runs the full suite. Area `risk:` floors and the docs-only default raise the risk and never lower it (#839).
+- **Merge gates:** a batch whose tickets are all low risk runs the union of their selections, on a local gate (#841) or through the CI workflow's `tests` input (#842). Any other batch runs the full suite.
+- **End gate:** runs the full suite on the integration branch, and `cut` refuses a red result or one from an earlier commit (#840).
+- **Misses fixed forward:** a red end gate (#843), or a red base after selection-only merges (#844), splits the merges to find the ticket and files a high-risk rework ticket in the run. After a miss, the run judges every later change at least medium risk, and the missed test joins the learned floor (#845).
+- **Shadow mode:** `test_selection: shadow` runs the full suite and records what the selection would have missed, read from `test_results` (JUnit XML) (#846). The retro reports misses, the miss rate and the minutes saved (#847).
+- **Setup:** project setup drafts and proves `selected_tests_command` and `test_results`, drafts area risk floors, and offers the `tests` input on the gate workflow. `tests/run.sh --files` runs a given list of test files (#848). This repo now uses test selection (#849).
+- **Fixes:** three timing-sensitive tests no longer flake under load (#852). A miss split cleans up untracked suite output so the next merge isn't refused (#853).
+
 ## 0.21.0 (2026-12-11)
 
 Project setup that reaches outside the repo, build proof for the design stage, and runs that survive a host restart, from run p567-1211.
