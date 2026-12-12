@@ -128,7 +128,7 @@ test_a_dispatch_run_name_carries_the_macos_input() {
   rn=$(grep '^run-name:' "$WORKFLOW" || true)
   [ -n "$rn" ] || fail "the workflow sets no top-level run-name"
   assert_contains "$rn" "github.event_name == 'workflow_dispatch'" "the run name on a dispatch"
-  assert_contains "$rn" "macos={0})', inputs.macos)" "the run name shows macos=<value>"
+  assert_contains "$rn" "macos={0}, tests={1})', inputs.macos, inputs.tests)" "the run name shows macos=<value> and tests=<value>"
 }
 
 test_workflow_comment_says_what_the_macos_input_is_for() {
@@ -206,4 +206,24 @@ test_the_linux_job_runs_this_repos_own_tests_once() {
   # One shard only, and not skipped when that shard's plugin tests failed.
   grep -qF 'if: ${{ !cancelled() && matrix.shard == 1 }}' <<<"$step" || fail "the step runs in shard 1 only, even after a red plugin test"
   assert_not_contains "$(macos_job)" "run.sh tests" "the macOS job need not run the static workflow tests"
+}
+
+# --- the tests input (#849) ---
+
+# The merge gate dispatches this workflow with tests=<files> when test selection
+# is on (ADR 0008); empty, the full suite runs.
+test_the_tests_input_is_declared_empty_by_default_and_runs_the_selection_through_run_sh_files() {
+  local decl=""
+  decl=$(awk '/^  workflow_dispatch:/ {on=1} on && /^      tests:/ {t=1; next} t && /^      [a-z]/ {exit} t {print}' "$WORKFLOW")
+  assert_contains "$decl" "default: ''" "the tests input defaults to empty"
+  assert_contains "$decl" "required: false" "the tests input is optional"
+  assert_eq 2 "$(grep -c 'TESTS: ${{ inputs.tests }}' "$WORKFLOW")" "the Linux and macOS test steps read the input"
+  assert_eq 2 "$(grep -c -e '--files \$TESTS' "$WORKFLOW")" "both run the selection through run.sh --files"
+  assert_contains "$(grep '^run-name:' "$WORKFLOW")" "tests={1}" "the run name shows the tests input"
+}
+
+# A selection runs once, in shard 1; the full suite is unchanged when the input is empty.
+test_an_empty_tests_input_runs_the_sharded_suite_and_a_selection_runs_in_shard_one_only() {
+  assert_eq 2 "$(grep -c -e '-z "\$TESTS"' "$WORKFLOW")" "both test steps branch on an empty input"
+  assert_eq 2 "$(grep -c -e '\${{ matrix.shard }} = 1' "$WORKFLOW")" "both run a selection in shard 1 only"
 }
