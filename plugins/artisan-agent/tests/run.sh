@@ -2,6 +2,7 @@
 # Script test harness for the pipeline's scripts.
 #
 # Usage: tests/run.sh [-j N] [--shard i/n] [--rerun-failed] [--guard] [dir]
+#        tests/run.sh [-j N] [--rerun-failed] --files FILE...
 #        tests/run.sh --check-quarantine [dir]
 #
 #   -j N         run up to N tests at once, one test per job (default 1).
@@ -27,6 +28,15 @@
 #                worker runs these plus its ticket's tests, never the full
 #                suite. A listed file that doesn't exist, or no guard.txt, exits
 #                2. Combines with -j, --shard and --rerun-failed.
+#   --files FILE...
+#                run exactly the given test files, each a path that exists (a
+#                file named twice runs once), in the order given, and no other.
+#                It takes every argument after it, so it goes last: this is how
+#                a project's selected_tests_command runs a selection of tests
+#                (#848). A missing file, or none, exits 2. Combines with -j and
+#                --rerun-failed; a file outside the suite folder runs as well.
+#                The quarantine's check that each entry names a test is not
+#                made, since the selection is not the whole suite.
 #   --check-quarantine
 #                run no test: check that every entry in dir/quarantine.txt
 #                names an open issue (gh issue view; set GH_REPO outside a
@@ -168,6 +178,7 @@ fi
 
 usage() {
   echo "usage: run.sh [-j N] [--shard i/n] [--rerun-failed] [--guard] [dir]" >&2
+  echo "       run.sh [-j N] [--rerun-failed] --files FILE..." >&2
   echo "       run.sh --check-quarantine [dir]" >&2
   exit 2
 }
@@ -176,6 +187,9 @@ jobs=1
 rerun_failed=
 guard_only=
 check_quarantine=
+files_only=
+file_list=
+abs=
 shard_i=1
 shard_n=1
 suite_dir=
@@ -188,6 +202,22 @@ while [ $# -gt 0 ]; do
     --rerun-failed) rerun_failed=1; shift ;;
     --guard) guard_only=1; shift ;;
     --check-quarantine) check_quarantine=1; shift ;;
+    --files)
+      shift
+      [ $# -gt 0 ] || { echo "run.sh: --files needs at least one test file" >&2; exit 2; }
+      files_only=1
+      while [ $# -gt 0 ]; do
+        [ -f "$1" ] || { echo "run.sh: no such test file: $1" >&2; exit 2; }
+        abs="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+        case "
+$file_list
+" in *"
+$abs
+"*) ;; *) file_list="${file_list:+$file_list
+}$abs" ;; esac
+        shift
+      done
+      ;;
     -*) echo "run.sh: unknown option: $1" >&2; usage ;;
     *) [ -z "$suite_dir" ] || usage; suite_dir=$1; shift ;;
   esac
@@ -297,7 +327,12 @@ fi
 k=0          # position in the full list
 n_run=0      # entries this shard runs; their ids are 1..n_run
 : >"$resdir/jobs"
-for file in "$suite_dir"/*.test.sh; do
+if [ -n "$files_only" ]; then
+  candidates=$file_list
+else
+  candidates=$(ls "$suite_dir"/*.test.sh 2>/dev/null || true)
+fi
+while IFS= read -r file; do
   [ -f "$file" ] || continue
   if [ -n "$guard_only" ]; then
     grep -qxF -- "$(basename "$file" .test.sh)" <<<"$guard_files" || continue
@@ -319,13 +354,15 @@ for file in "$suite_dir"/*.test.sh; do
       printf '%s\0%s\0%s\0' "$file" "$name" "$n_run" >>"$resdir/jobs"
     fi
   done
-done
+done <<EOT
+$candidates
+EOT
 
 # The quarantine: its bad lines, and entries naming no test in the whole
 # suite (not just this shard), fail the suite before any test result.
 read_quarantine
 failed=$(cat "$resdir/quarantine.bad")
-if [ -s "$resdir/quarantine" ]; then
+if [ -s "$resdir/quarantine" ] && [ -z "$files_only" ]; then
   touch "$resdir/all_labels"
   while IFS="$(printf '\t')" read -r label issue lineno; do
     grep -qxF -- "$label" "$resdir/all_labels" && continue
