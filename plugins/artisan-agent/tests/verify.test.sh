@@ -1132,3 +1132,112 @@ test_v_a_result_rewritten_to_failed_before_the_worker_exits_is_a_failed_attempt(
   assert_contains "$(state_get '.tickets["1"].failures[-1].reason')" "final result says failed"
   assert_eq 0 "$(state_get '.tickets["1"].verifications // [] | length')"
 }
+
+# ---- the change risk (#839, ADR 0008) ----
+
+# risk_project judgment-json: test selection on in the project, with a
+# command that records the test files it runs in ran.txt and fails when one
+# is tests/red.test.sh; a tracked test file beside the suite; a stub `claude`
+# for the judgment, answering judgment-json; and a verifier that runs the
+# change-risk command its prompt gives it before its usual verdict.
+risk_project() {
+  printf 'selected_tests_command: sh %s/runner.sh {tests}\n' "$TEST_TMPDIR" >>"$PROJECT/.artisan-agent/config.yml"
+  printf 'printf "%%s\\n" "$@" >>%s/ran.txt\ncase "$*" in *red.test.sh*) exit 1 ;; esac\n' "$TEST_TMPDIR" >"$TEST_TMPDIR/runner.sh"
+  mkdir -p "$PROJECT/tests"
+  printf '# greet: says hi\ntrue\n' >"$PROJECT/tests/greet.test.sh"
+  printf '# red: always fails\nfalse\n' >"$PROJECT/tests/red.test.sh"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "tests"
+  mkdir -p "$TEST_TMPDIR/judge-bin"
+  printf '%s\n' "$1" >"$TEST_TMPDIR/judgment.json"
+  cat >"$TEST_TMPDIR/judge-bin/claude" <<STUB
+#!/usr/bin/env bash
+printf '[%s]\n' "\$@" >"$TEST_TMPDIR/judge.args"
+cat >/dev/null
+jq -n --rawfile j "$TEST_TMPDIR/judgment.json" '{type: "result", subtype: "success", is_error: false, total_cost_usd: 0.03, result: \$j}'
+STUB
+  chmod +x "$TEST_TMPDIR/judge-bin/claude"
+  local usual="$FAKE_CLAUDE_SCRIPT_VERIFIER"
+  export FAKE_CLAUDE_SCRIPT_VERIFIER="$TEST_TMPDIR/risk-verifier.sh"
+  cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<EOF2
+key=\$(basename "\$ARTISAN_RESULT_FILE" .result.json)
+line=\$(grep -A1 'The change risk' "\$ARTISAN_RUN_DIR/prompts/\$key.md" | sed -n 's/^    \\\$ //p')
+[ -z "\$line" ] || PATH="$TEST_TMPDIR/judge-bin:\$PATH" eval "\$line" >/dev/null
+. "$usual"
+EOF2
+}
+
+test_v_the_verifier_judges_the_change_risk_runs_its_extra_tests_and_records_them() {
+  setup_wave
+  risk_project '{"risk": "low", "reason": "adds one file", "tests": ["tests/greet.test.sh"]}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq "tests/greet.test.sh" "$(cat "$TEST_TMPDIR/ran.txt")"
+  assert_eq 'low|adds one file|tests|tests/greet.test.sh|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .reason, .ran, (.tests | join(" ")), .passed] | map(tostring) | join("|")')"
+  assert_contains "$(cat "$TEST_TMPDIR/judge.args")" "[--model]
+[claude-sonnet-5-5]
+[--max-budget-usd]
+[0.25]"
+  assert_eq 0.03 "$(state_get '.tickets["1"].attempt_costs["verify.1.risk"]')" "the judgment's cost is the verifier's"
+}
+
+test_v_a_red_extra_test_fails_every_criterion() {
+  setup_wave
+  risk_project '{"risk": "medium", "reason": "touches the greeting", "tests": ["tests/red.test.sh"]}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$(state_get '.tickets["1"].evidence.acceptance[0].evidence.why')" "the change-risk step's extra tests failed"
+}
+
+test_v_a_high_risk_change_runs_the_full_suite_in_the_verifier() {
+  setup_wave
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": ["tests/greet.test.sh"]}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran for a high-risk change"
+  assert_eq 'high|suite|sh check.sh|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {
+  setup_wave
+  risk_project '{"risk": "low", "reason": "one line", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.tickets["1"].risk_floor = "high"'
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--risk-floor high"
+  assert_eq 'high|low|suite|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .judged.risk, .ran, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_after_a_miss_the_verifier_tightens_and_reads_the_runs_learned_floor() { # #845
+  setup_wave
+  risk_project '{"risk": "low", "reason": "one line", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.misses = [{ticket: "9", test: "tests/x.test.sh"}]'
+  printf 'a.txt tests/x.test.sh\n' >"$RUN_DIR/learned-floor.txt"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  local prompt=; prompt=$(cat "$RUN_DIR/prompts/verify-1.1.md")
+  assert_contains "$prompt" "--tighten"
+  assert_contains "$prompt" "#9\\ missed\\ tests/x.test.sh"
+  assert_contains "$prompt" "--learned $RUN_DIR/learned-floor.txt"
+  assert_eq 'medium|low' "$(state_get '.tickets["1"].evidence.risk | [.risk, .judged.risk] | join("|")')"
+}
+
+test_v_without_a_selected_tests_command_the_verifier_is_not_asked_for_the_change_risk() {
+  setup_wave
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_not_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "The change risk"
+  assert_eq null "$(state_get '.tickets["1"].evidence.risk')"
+}

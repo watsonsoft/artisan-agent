@@ -177,7 +177,12 @@
 #       suite command there, or on a machine whose merge gate runs on CI,
 #       merge-gate.sh, the project's gate workflow on the merge commit; never
 #       the suite here), record the merge with the gate's record and remove
-#       the worker's worktree. Prints the merge commit. The gate runs
+#       the worker's worktree. A local gate whose tickets are all low risk,
+#       with test_selection on and a selected_tests_command, runs the union
+#       of their selections (the floor of the merge plus each verifier's
+#       extra tests) in the suite's place (#841); any other gate runs the
+#       suite. The merge-gate event and the suite record say which, as scope
+#       (selection or full). Prints the merge commit. The gate runs
 #       detached (merge-gate.sh start) and writes its outcome under results/;
 #       this call waits for it at most SECONDS (default 60), so no call nears
 #       a 2-minute Bash timeout. 20: the gate is still running (or another
@@ -205,6 +210,10 @@
 #       fails the same tests undoes the merge and parks merging (19, "the
 #       base is red": base_park and a base-red decision; the tickets stay
 #       verified, no attempt used, dispatch carries on) until unpark-base;
+#       after merges gated on their selection since the last full green
+#       run, the red base is a miss (#844, lib/miss-lib.sh): split to the
+#       ticket (with an interaction miss's partner), no decision, and the
+#       miss's rework merges through the park and clears it;
 #       only failures new against the base are charged (7, as above). Each
 #       CI gate logs a ci-wait event (minutes from its start to its outcome).
 #       While a gate runs, new work branches from the commit before its merge,
@@ -298,6 +307,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"   # suite_host_is_local: the worker brief's machine line (#438)
 # shellcheck source=lib/adr-lib.sh
 . "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the worker brief names (#613)
+# shellcheck source=lib/miss-lib.sh
+. "$SCRIPT_DIR/lib/miss-lib.sh"   # find_miss: a red base after selection merges is a miss (#844)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -1178,7 +1189,7 @@ $reviews"
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
   [ "$next" = parked ] || [ "$(get '.base_park != null')" != true ] \
-    || echo "parked base: $(base_red_line); merging waits, other work carries on; clear it with wave.sh unpark-base once the base is fixed"
+    || echo "parked base: $(base_red_line); merging waits, other work carries on; $(get -r 'if .base_park.miss.rework then "merge the rework #\(.base_park.miss.rework) once verified" else "clear it with wave.sh unpark-base once the base is fixed" end')"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
   # Why each frontier ticket would wait for a later wave (#660): a ticket
@@ -1919,7 +1930,8 @@ merge_one() {
   local verdict= ci_parked= ci_park_why= base_parked= rpre= rsha=
   fields branch verdict suite ci_parked ci_park_why base_parked retry rpre rsha title MERGE_K -- '[.tickets[$t].branch,
     (.tickets[$t].evidence | if . != null and .verdict == "pass" and .attempt == $n and .commit == $tip then "pass" else "" end),
-    (.plan.suite_command // ""), (.ci_park != null), .ci_park.why, (.base_park != null),
+    (.plan.suite_command // ""), (.ci_park != null), .ci_park.why,
+    (.base_park != null and (.base_park.miss.rework // "" | tostring) != $t),
     (.tickets[$t].ci_retry != null), .tickets[$t].ci_retry.pre, .tickets[$t].ci_retry.sha,
     (.plan.tickets[$t].title // "untitled"),
     ([.events[] | select(.event == "merge-gate" and .ticket == $t)] | length)]' \
@@ -1975,6 +1987,111 @@ merge_one() {
 # suite (#575), else {}.
 local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else {left_out: .} end' "$1"; }
 
+# gate_scope mode tickets-json pre sha: what a gate runs (ADR 0008, #841).
+# Sets GATE_SCOPE (full or selection) and GATE_COMMAND (what a local gate runs
+# in the suite's place; empty for full). Only a local gate selects: CI runs the
+# gate workflow in full. A local gate runs the selection only when test
+# selection is on, selected_tests_command is recorded, and every ticket in the
+# gate was judged low risk by its verifier, with no risk_floor above low;
+# the selection is the union of the floor of pre...sha and each ticket's
+# extra tests, those that are files here.
+# Anything it can't read is full.
+GATE_SCOPE=full GATE_COMMAND= GATE_TESTS=
+gate_scope() {
+  local mode="$1" tickets="$2" pre="$3" sha="$4" tsel= tcmd= files= extra= f= quoted= plain= plain_ok=true
+  GATE_SCOPE=full GATE_COMMAND= GATE_TESTS=
+  fields tsel tcmd -- '[(.plan.config.test_selection // "on"), (.plan.config.selected_tests_command // "")]'
+  [ "$tsel" = on ] && [ -n "${tcmd//[[:space:]]/}" ] || return 0
+  # After a miss no merge gate selects again in the run (#845).
+  [ "$(get '(.misses // []) | length == 0')" = true ] || return 0
+  # A ticket's own floor above low (a miss's rework is high, #843) is full too.
+  [ "$(get --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.risk? // "") == "low"
+      and ((.plan.tickets[$t].risk_floor? // "low") == "low")] | all')" = true ] || return 0
+  # A CI gate passes the selection to the gate workflow's `tests` input (#842),
+  # and only when the workflow at sha declares it: without, it runs in full.
+  if [ "$mode" = ci ] && ! gate_workflow_takes_tests "$sha"; then return 0; fi
+  files=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" floor --base "$pre" --head "$sha" --learned "$RUN_DIR/learned-floor.txt" 2>/dev/null) || return 0
+  extra=$(get -r --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.tests? // [])[]] | .[]')
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$(integration_worktree)/$f" ] || continue
+    quoted="$quoted$(printf '%q' "$f") "
+    # The input is one space-separated value: a path with a space can't be told apart.
+    case "$f" in *[[:space:]]*) plain_ok=false ;; esac
+    plain="$plain$f "
+  done < <(printf '%s\n%s\n' "$files" "$extra" | sort -u)
+  quoted=${quoted% }
+  if [ "$mode" = ci ]; then
+    # Nothing selected leaves the input out: the workflow runs the full suite.
+    if [ -n "$plain" ] && [ "$plain_ok" = true ]; then GATE_SCOPE=selection GATE_TESTS=${plain% }; fi
+    return 0
+  fi
+  GATE_SCOPE=selection
+  if [ -z "$quoted" ]; then GATE_COMMAND=true  # nothing selected: nothing to run
+  else
+    case "$tcmd" in
+      *'{tests}'*) GATE_COMMAND=${tcmd//\{tests\}/$quoted} ;;
+      *) GATE_COMMAND="$tcmd $quoted" ;;
+    esac
+  fi
+}
+
+# gate_workflow_takes_tests sha: whether the gate workflow, as it is at sha,
+# declares a `tests` workflow_dispatch input (#842), read through the CI
+# provider's param-defaults.
+gate_workflow_takes_tests() {
+  local wf=""
+  wf=$(ci_setting workflow)
+  [ -n "$wf" ] || return 1
+  "$SCRIPT_DIR/ci-provider.sh" --provider "$(ci_provider)" --repo "$(run_repo)" --workflow "$wf" \
+      param-defaults "$(integration_worktree)" "$1" 2>/dev/null | jq -e '.defaults | has("tests")' >/dev/null 2>&1
+}
+
+# gate_shadow tickets-json pre sha: shadow mode's comparison for a local gate
+# (ADR 0008, #846). The gate ran the full suite in the integration worktree;
+# the selection it would have run (the floor of pre...sha, the tickets' extra
+# tests) is compared with the JUnit results test_results names. Each ticket
+# gets the record as .shadow, a failed test outside the selection is added to
+# the state's shadow_misses {test, tickets} with a shadow-miss event, and with
+# no test_results the record says "not measured". Nothing else changes: a
+# shadow miss gates nothing. A gate on CI keeps no per-test results here, so
+# it is not compared.
+gate_shadow() {
+  local tickets="$1" pre="$2" sha="$3" tsel= glob= extra= f= rec= ids=
+  local -a args=()
+  fields tsel glob -- '[(.plan.config.test_selection // "on"), (.plan.config.test_results // "")]'
+  [ "$tsel" = shadow ] || return 0
+  [ "$(get '.merge_gate.mode')" = local ] || return 0
+  extra=$(get -r --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.tests? // [])[]] | .[]')
+  while IFS= read -r f; do
+    [ -z "$f" ] || args+=(--also "$f")
+  done <<<"$extra"
+  [ -z "$glob" ] || args+=(--results "$glob")
+  ids=$(jq -r 'join(",")' <<<"$tickets")
+  mkdir -p "$RUN_DIR/merges"
+  rec=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" shadow --base "$pre" --head "$sha" --ticket "$ids" --mode shadow \
+    --out "$RUN_DIR/merges/shadow-$sha.json" --learned "$RUN_DIR/learned-floor.txt" ${args[@]+"${args[@]}"} 2>/dev/null) \
+    || rec=$(jq -nc --arg t "$ids" '{mode: "shadow", ticket: $t, measured: false, why: "not measured: selection.sh shadow failed",
+         selection: [], misses: [], unattributed: []}')
+  apply '. as $s | reduce $ts[] as $t (.; .tickets[$t].shadow = $r)
+    | .shadow_misses = ((.shadow_misses // []) + [($r.misses // [])[] | {test: .test, tickets: $ts}])
+    | if (($r.misses // []) | length) > 0 then event({event: "shadow-miss", tickets: $ts, tests: [$r.misses[].test], sha: $sha}; $now) else . end' \
+    --argjson ts "$tickets" --argjson r "$rec" --arg sha "$sha"
+}
+
+# shadow_clear: in shadow mode, removes the files test_results names from the
+# integration worktree before a local gate, so the gate's results are its own
+# and not an earlier gate's.
+shadow_clear() {
+  local tsel= glob= f=
+  fields tsel glob -- '[(.plan.config.test_selection // "on"), (.plan.config.test_results // "")]'
+  [ "$tsel" = shadow ] && [ -n "$glob" ] || return 0
+  # shellcheck disable=SC2086
+  # Only files git doesn't track: a committed fixture the glob matches stays.
+  ( cd "$(integration_worktree)" && shopt -s nullglob && for f in $glob; do
+      git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || rm -f -- "$f"
+    done ) || true
+}
+
 # finish_merge ticket attempt worktree pre wait: the merge gate for the merge
 # commit at the worktree's HEAD. Where it runs is the machine's merge gate
 # mode (merge-gate.sh): local runs the plan's suite in the worktree; ci gates
@@ -2015,12 +2132,15 @@ finish_merge() {
   else k=$(( $(get --arg t "$t" '[.events[] | select(.event == "merge-gate" and .ticket == $t)] | length') + 1 )); fi
   key="$t.$n.g$k"
   mkdir -p "$RUN_DIR/merges" "$RUN_DIR/results"
+  gate_scope "$mode" "$(jq -nc --arg t "$t" '[$t]')" "$pre" "$sha"
   apply '.merge_gate = ({ticket: $t, attempt: $n, gate: $k, mode: $mode, pre: $pre, sha: $sha,
+        scope: $scope, command: (if $cmd == "" then null else $cmd end),
+        tests: (if $tests == "" then null else $tests end),
         result: "results/merge-\($key).json", pid_file: "merges/\($key).gate.pid",
         log: "merges/\($key).gate.log", at: $now} + $ci)
-    | event({event: "merge-gate", ticket: $t, tickets: [$t], attempt: $n, gate: $k, mode: $mode, sha: $sha}; $now)' \
+    | event({event: "merge-gate", ticket: $t, tickets: [$t], attempt: $n, gate: $k, mode: $mode, scope: $scope, sha: $sha} + (if $tests == "" then {} else {tests: $tests} end); $now)' \
     --arg t "$t" --argjson n "$n" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
-    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci"
+    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci" --arg scope "$GATE_SCOPE" --arg cmd "$GATE_COMMAND" --arg tests "$GATE_TESTS"
   if ! launch_gate; then
     integration_at "$wt" "$pre"
     apply '.merge_gate = null'
@@ -2033,12 +2153,13 @@ finish_merge() {
 # (merge-gate.sh start). Its command line names the run folder, so a test's
 # cleanup finds it.
 launch_gate() {
-  local p= args=() mode= workflow= branch= sha= deadline= pre= reuse= reuse_run= reuse_sha= suite= suite_log= result= pid_file= log=
+  local p= args=() mode= workflow= branch= sha= deadline= pre= reuse= reuse_run= reuse_sha= suite= suite_log= result= pid_file= log= selected= tests=
   # The recorded gate, in one read (#185), each field as `jq -r` gives it.
-  fields mode workflow branch sha deadline pre reuse reuse_run reuse_sha suite suite_log result pid_file log -- '
+  fields mode workflow branch sha deadline pre reuse reuse_run reuse_sha suite suite_log result pid_file log selected tests -- '
     .plan.suite_command as $suite | .merge_gate
     | [.mode, .workflow, .branch, .sha, .deadline, .pre, (.reuse != null), .reuse.run_id, .reuse.sha, $suite,
-       (.suite_log // "merges/\(.ticket).\(.attempt).suite.log"), .result, .pid_file, .log]'
+       (.suite_log // "merges/\(.ticket).\(.attempt).suite.log"), .result, .pid_file, .log,
+       (.command // ""), (.tests // "")]'
   if [ "$mode" = ci ]; then
     args=(ci --repo "$(run_repo)" --workflow "$workflow" --branch "$branch"
           --sha "$sha" --dir "$(integration_worktree)" --deadline "$deadline"
@@ -2049,6 +2170,8 @@ launch_gate() {
     if [ "$reuse" = true ]; then
       args+=(--reuse-run "$reuse_run" --reuse-sha "$reuse_sha")
     fi
+    # An all-low batch's selection, for the workflow's `tests` input (#842).
+    [ -z "$tests" ] || args+=(--tests "$tests")
     [ "${1:-}" != --resume ] || args+=(--resume)
     # A run no runner takes in the start window parks the gate (#461): the
     # suite is never run here in its place.
@@ -2058,7 +2181,9 @@ launch_gate() {
     # The CI provider (ADR 0007, #539): ci_gate.provider, else github-actions.
     args+=(--provider "$(ci_provider)")
   else
-    args=(local --dir "$(integration_worktree)" --command "$suite"
+    # A selection gate (#841) runs the selected tests; the rest, the suite.
+    shadow_clear
+    args=(local --dir "$(integration_worktree)" --command "${selected:-$suite}"
           --log "$RUN_DIR/$suite_log")
   fi
   "$SCRIPT_DIR/merge-gate.sh" start --result "$RUN_DIR/$result" \
@@ -2158,12 +2283,12 @@ finish_gate() {
   # What the gate's outcome is judged and recorded with, in one read (#185):
   # the writes below never change the gate record, the suite or the
   # ticket's worktree.
-  local finished= no_record=
-  fields n pre sha mode suite finished no_record worker_wt -- '.merge_gate as $g
+  local finished= no_record= scope= scmd=
+  fields n pre sha mode suite finished no_record worker_wt scope scmd -- '.merge_gate as $g
     | [$g.attempt, $g.pre, $g.sha, $g.mode, .plan.suite_command,
        (.tickets[$t] | .status == "merged" and (.merge_commit == $g.sha or .shipped.sync_commit? == $g.sha)),
        ($g | {mode: "ci", workflow, branch, sha, run_id: null, url: null, conclusion: null, jobs: [], why: "merge-gate.sh gave no record"}),
-       (.tickets[$t].worktree // "")]' --arg t "$t"
+       (.tickets[$t].worktree // ""), ($g.scope // "full"), ($g.command // "")]' --arg t "$t"
   rc=$(jq -r '.exit_code // 1' "$result")
   note_gate_seconds
   # Finished before (a crash after recording it): only the record is left.
@@ -2182,14 +2307,17 @@ finish_gate() {
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the merge commit #$t's gate judged ($sha); left as it is for the Artisan"
   log="merges/$t.$n.suite.log"
   if [ "$mode" = local ]; then
+    gate_shadow "$(jq -nc --arg t "$t" '[$t]')" "$pre" "$sha"
     if [ "$rc" -ne 0 ]; then
       integration_at "$wt" "$pre"
-      apply '.tickets[$t].suite = {command: $c, passed: false, log: $l, mode: "local"} | .merge_gate = null' \
-        --arg t "$t" --arg c "$suite" --arg l "$log"
+      apply '.tickets[$t].suite = ({command: $c, passed: false, log: $l, mode: "local", scope: $s}
+          + (if $sc == "" then {} else {selected_command: $sc} end)) | .merge_gate = null' \
+        --arg t "$t" --arg c "$suite" --arg l "$log" --arg s "$scope" --arg sc "$scmd"
       gate_failed "$t" "the suite failed after merging ($log); the merge was undone"
       state_die 7 "wave.sh: #$t not merged: the suite failed after the merge; see $RUN_DIR/$log"
     fi
-    record=$(jq -nc --arg c "$suite" --arg l "$log" --argjson o "$(local_left_out "$result")" '{command: $c, passed: true, log: $l, mode: "local"} + $o')
+    record=$(jq -nc --arg c "$suite" --arg l "$log" --arg s "$scope" --arg sc "$scmd" --argjson o "$(local_left_out "$result")" \
+      '{command: $c, passed: true, log: $l, mode: "local", scope: $s} + (if $sc == "" then {} else {selected_command: $sc} end) + $o')
   else
     GATE_JSON=$(jq -c '.record' "$result")
     jq -e 'type == "object"' <<<"$GATE_JSON" >/dev/null 2>&1 \
@@ -2200,7 +2328,9 @@ finish_gate() {
       apply '.merge_gate = null'
       url=$(jq -r '.url // "no run"' <<<"$GATE_JSON")
       # The base failed the same tests (#195): park, charge no one.
-      if [ "$rc" -eq 7 ] && [ "$(jq -r '.base_check.verdict // ""' <<<"$GATE_JSON")" = base-red ] && ! is_urgent_sync "$t"; then
+      # A miss's rework whose gate still finds the base red didn't fix it: charged as red (#844).
+      if [ "$rc" -eq 7 ] && [ "$(jq -r '.base_check.verdict // ""' <<<"$GATE_JSON")" = base-red ] && ! is_urgent_sync "$t" \
+          && [ "$(get --arg t "$t" '(.base_park.miss.rework // "" | tostring) == $t')" != true ]; then
         base_park "$(jq -nc --arg t "$t" --argjson n "$n" '{ticket: $t, attempt: $n}')" "#$t" "$pre" "$sha"
         state_die 19 "wave.sh: #$t not merged: $(base_red_line); it stays verified and uses no attempt, and nothing merges until the base is fixed (wave.sh unpark-base)"
       fi
@@ -2233,7 +2363,7 @@ finish_gate() {
         --arg t "$t" --argjson n "$n" --arg pre "$pre" --arg sha "$sha" --argjson m "$minutes" --argjson g "$GATE_JSON"
       state_die 19 "wave.sh: #$t not merged: $why; the run is parked on CI (wave.sh unpark-ci retries the gate)"
     fi
-    record=$(jq -c --arg c "$suite" '{command: $c, passed: true}
+    record=$(jq -c --arg c "$suite" --arg s "$(get '.merge_gate.scope // "full"')" '{command: $c, passed: true, scope: $s}
       + {mode, workflow, branch, sha, run_id, url, conclusion, jobs}
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .reused then {reused, relied_on, why} else {} end)
@@ -2252,6 +2382,7 @@ finish_gate() {
   "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$sha"
   record_session_cost "$t" "$n"
   apply '.tickets[$t].suite = $r | .merge_gate = null' --arg t "$t" --argjson r "$record"
+  unpark_miss "$t"
   note_skipped_gate "$record" "$(jq -nc --arg t "$t" '{ticket: $t}')"
   note_flaky "$record" "$t" "#$t"
   if [ -n "$worker_wt" ] && [ -d "$worker_wt" ]; then
@@ -2413,14 +2544,17 @@ batch_gate() {
   fi
   key="batch-$id.g$k"
   mkdir -p "$RUN_DIR/merges" "$RUN_DIR/results"
+  gate_scope "$mode" "$tickets" "$pre" "$sha"
   apply '.merge_batch.gates = $k
     | .merge_gate = ({batch: $id, tickets: $ts, ticket: $ts[0], attempt: .merge_batch.attempts[$ts[0]],
         gate: $k, mode: $mode, pre: $pre, sha: $sha, result: "results/merge-\($key).json",
+        scope: $scope, command: (if $cmd == "" then null else $cmd end),
+        tests: (if $tests == "" then null else $tests end),
         pid_file: "merges/\($key).gate.pid", log: "merges/\($key).gate.log",
         suite_log: "merges/\($key).suite.log", at: $now} + $ci)
-    | event({event: "merge-gate", batch: $id, tickets: $ts, gate: $k, mode: $mode, sha: $sha}; $now)' \
+    | event({event: "merge-gate", batch: $id, tickets: $ts, gate: $k, mode: $mode, scope: $scope, sha: $sha} + (if $tests == "" then {} else {tests: $tests} end); $now)' \
     --argjson id "$id" --argjson ts "$tickets" --argjson k "$k" --arg key "$key" --arg mode "$mode" \
-    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci"
+    --arg pre "$pre" --arg sha "$sha" --argjson ci "$ci" --arg scope "$GATE_SCOPE" --arg cmd "$GATE_COMMAND" --arg tests "$GATE_TESTS"
   if ! launch_gate; then
     integration_at "$wt" "$pre"
     apply '.merge_gate = null'
@@ -2462,14 +2596,16 @@ batch_outcome() {
   [ "$head" = "$sha" ] || [ "$head" = "$pre" ] \
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the commit merge batch $(get '.merge_batch.id')'s gate judged ($sha); left as it is for the Artisan"
   if [ "$mode" = local ]; then
+    [ "$head" != "$sha" ] || gate_shadow "$(get -c '.merge_gate.tickets')" "$pre" "$sha"
     record=$(jq -nc --arg c "$suite" --arg l "$(get '.merge_gate.suite_log')" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" \
-      --argjson o "$(local_left_out "$result")" '{command: $c, passed: $p, log: $l, mode: "local"} + $o')
+      --argjson o "$(local_left_out "$result")" --arg s "$(get '.merge_gate.scope // "full"')" --arg sc "$(get '.merge_gate.command // ""')" \
+      '{command: $c, passed: $p, log: $l, mode: "local", scope: $s} + (if $sc == "" then {} else {selected_command: $sc} end) + $o')
     [ "$rc" -eq 0 ] || rc=7
   else
     GATE_JSON=$(jq -c '.record' "$result")
     jq -e 'type == "object"' <<<"$GATE_JSON" >/dev/null 2>&1 \
       || GATE_JSON=$no_record
-    record=$(jq -c --arg c "$suite" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" '{command: $c, passed: $p}
+    record=$(jq -c --arg c "$suite" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" --arg s "$(get '.merge_gate.scope // "full"')" '{command: $c, passed: $p, scope: $s}
       + {mode, workflow, branch, sha, run_id, url, conclusion, jobs}
       + (if .skipped then {skipped, relied_on, why} else {} end)
       + (if .failing_tests then {failing_tests} else {} end)
@@ -2652,6 +2788,7 @@ test_names() {
 # with unpark-base.
 base_park() {
   local who="$1" label="$2" pre="$3" sha="$4" names= steps= flaky=
+  base_miss "$pre"
   names=$(test_names "$(jq -c '.base_check.base.failing_tests // {}' <<<"$GATE_JSON")")
   [ -n "$names" ] || names=$(test_names "$(jq -c '.failing_tests // {}' <<<"$GATE_JSON")")
   # The failed job and step, and a network or runner error as flaky (#458).
@@ -2663,20 +2800,50 @@ base_park() {
   elif [ -n "$steps" ]; then names="$names; failed step: $steps"; fi
   [ "$flaky" != true ] || names="$names; looks flaky: a network or runner error, so rerunning may pass"
   apply '($g.base_check.base) as $b
+    | ([(.misses // [])[] | select(.tip == $pre and .rework != null)] | last) as $m
     | .base_park = ($who + {pre: $pre, sha: $sha, at: $now, label: $l, tests: $names,
           failed_steps: ($b.failed_steps // []), flaky: ($b.flaky // false),
           workflow: $g.workflow, run_id: $b.run_id, url: $b.url, conclusion: $b.conclusion,
-          base_sha: $b.sha, merge_run: {run_id: $g.run_id, url: $g.url, conclusion: $g.conclusion}})
-    | .decisions += [{id: ((.decisions | length) + 1), kind: "base-red", ticket: $who.ticket,
+          base_sha: $b.sha, merge_run: {run_id: $g.run_id, url: $g.url, conclusion: $g.conclusion}}
+          + (if $m then {miss: {ticket: $m.ticket, with: ($m.with // null), rework: $m.rework}} else {} end))
+    # A miss with its rework filed needs no decision: the rework clears the park (#844).
+    | if $m then . else .decisions += [{id: ((.decisions | length) + 1), kind: "base-red", ticket: $who.ticket,
         question: "Merging \($l) is parked: the base is red: \($names), run \($b.run_id)\(if $b.url then " (\($b.url))" else "" end). The merge gate (run \($g.run_id)) failed the same tests on the merge, and the integration tip before it (\($b.sha[0:12])) fails them too, so \($l) is not at fault: it stays verified and uses no attempt. Nothing merges until the base is fixed; other work carries on. Recommended: fix the base, then clear the park (wave.sh unpark-base) and merge again?",
-        status: "waiting", at: $now}]
-    | event({event: "parked", reason: "base", detail: "the base is red: \($names), run \($b.run_id)"} + $who; $now)' \
+        status: "waiting", at: $now}] end
+    | event({event: "parked", reason: "base", detail: "the base is red: \($names), run \($b.run_id)"} + $who
+        + (if $m then {miss: $m.ticket, rework: $m.rework} else {} end); $now)' \
     --argjson who "$who" --arg l "$label" --arg pre "$pre" --arg sha "$sha" --arg names "$names" --argjson g "$GATE_JSON"
 }
 
 # base_red_line: the park, for a message.
 base_red_line() {
-  get -r '.base_park | "\(.label // "#\(.ticket)")'"'"'s merge gate failed tests the base fails too: the base is red: \(.tests), run \(.run_id)\(if .url then " (\(.url))" else "" end)"'
+  get -r '.base_park | "\(.label // "#\(.ticket)")'"'"'s merge gate failed tests the base fails too: the base is red: \(.tests), run \(.run_id)\(if .url then " (\(.url))" else "" end)"
+    + (if .miss then "; a miss: #\(.miss.ticket)'"'"'s merge\(if .miss.with then " together with #\(.miss.with)'"'"'s" else "" end) turned it red, and the park clears once its rework #\(.miss.rework) merges" else "" end)'
+}
+
+# base_miss pre: the base check found pre red in full (#844, ADR 0008). After
+# merges gated on their selection since the last full green run, that is a
+# miss: find_miss splits them to the ticket, records it (caught_at merge) and
+# files its high-risk rework, whose merge clears the park (unpark_miss).
+base_miss() {
+  local url= tests=
+  url=$(jq -r '.base_check.base.url // .base_check.base.run_id // "the base check" | tostring' <<<"$GATE_JSON")
+  tests=$(jq -c '[(.base_check.base.failing_tests.tests // [])[] | [.where, .name] | map(select(. != null)) | join(" ")
+    | select(. != "")][:20]' <<<"$GATE_JSON")
+  find_miss "$1" merge "$url" "$tests"
+}
+
+# unpark_miss ticket: ticket is the rework of the miss a red base is parked
+# on, and it merged: the park clears, and the tickets it held merge afresh.
+unpark_miss() {
+  [ "$(get --arg t "$1" '(.base_park.miss.rework // "" | tostring) == $t')" = true ] || return 0
+  apply '.base_park as $p
+    | .decisions |= map(if .kind == "base-red" and .status == "waiting"
+                        then .status = "decided" | .choice = "base fixed" | .by = "rework #\($t)" | .decided_at = $now else . end)
+    | event({event: "unparked", reason: "base", ticket: $p.ticket, how: "merge", by: "rework #\($t)"}
+            + (if $p.batch then {tickets: $p.tickets, batch: $p.batch} else {} end); $now)
+    | .base_park = null' --arg t "$1"
+  echo "wave.sh: the base is fixed by rework #$1: merging carries on" >&2
 }
 
 # quarantine_template worktree file: 0 when the quarantine file is in

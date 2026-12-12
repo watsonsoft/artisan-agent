@@ -69,6 +69,8 @@ CONFIG_JQ_DEFS='
     . as $v
     | if ($d | type) == "object" and ($path | length) > 0 and ($path[-1] == "areas") then
         (if ($v | type) == "object" then . else error("areas must be a map of named path sets") end)
+      elif ($path == ["test_selection"]) then
+        (if IN("on", "shadow", "off") then . else error("test_selection must be on, shadow or off, not \(.)") end)
       elif ($path == ["minimum_estimates"]) then
         (if ($v | type) != "object" then error("minimum_estimates must be a map of model to dollars")
          elif ([$v[] | select(type != "number" or . < 0)] | length) > 0 then error("minimum_estimates values must be numbers, not negative")

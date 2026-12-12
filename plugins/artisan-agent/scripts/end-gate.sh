@@ -64,12 +64,32 @@
 #       previous PR when its merges are not consecutive), pushes it when the
 #       repo has an origin, and opens the PR with the body upstream `pr`
 #       wrote. Prints the PR's URL; again, the same URL. PR n-1 first (6).
+#       Refused (6) while the last full suite (end-gate.sh suite) is red or
+#       missing for the integration branch's current tip, naming the tip (#840).
 #       A worktree_setup that fails in the PR's worktree (#182) records an
 #       end-gate-setup-failed event and a waiting end-gate-setup decision
 #       (command, exit status, stderr tail), cuts nothing and refuses (6);
 #       cut refuses that PR (6) until the Artisan answers with
 #       state.sh decide <run-dir> <id> retry|bypass (bypass: cut it without
 #       the setup).
+#   end-gate.sh suite <run-dir>
+#       the full suite (the plan's suite_command) on the integration branch's
+#       tip, in the integration worktree at suite priority (merge-gate.sh
+#       local), before cut (#840). Records {tip, passed, log, at} as
+#       end_gate.suite; run again after a new merge, since cut wants a green
+#       result for the tip as it is now. Skipped (prints it) when that result
+#       is already green for this tip. Exit 0 green, 7 red, 6 when the end gate
+#       is not due. open runs it too; a red result there shows in the packet
+#       and stops cut, not open. A plan with no suite_command has none to run.
+#       A red result after merges that ran a selection is a miss (#843): it
+#       splits the merges since the last full green run, retesting each half
+#       in the integration worktree, records misses[] {ticket, test,
+#       caught_at: end, ...} and files a rework ticket in the run with
+#       risk_floor high. approve and cut wait for it; once it merges, run
+#       suite again on the new tip. The missed test joins the run's
+#       learned-floor.txt for each path the ticket's merge changed (#845);
+#       from then on every verifier judgement is at least medium and no
+#       local merge gate selects.
 #   end-gate.sh finish <run-dir>
 #       with end_gate.auto_merge true in the project config (#393), first
 #       merges the cut PRs in stack order (merge_stack; a failed merge stops
@@ -133,6 +153,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/priority-lib.sh"
 # shellcheck source=lib/headless-lib.sh
 . "$SCRIPT_DIR/lib/headless-lib.sh"
+# shellcheck source=lib/miss-lib.sh
+. "$SCRIPT_DIR/lib/miss-lib.sh"   # find_miss, open_miss_reworks (#843, #844)
 state_require_jq
 
 usage() { state_usage "$0"; }
@@ -429,6 +451,83 @@ build_branch() { # pr-json [bypass-setup]: points pr/<run>/<n> at the group's wo
   git -C "$MAIN" worktree remove --force "$tmp"
 }
 
+# The full suite on the integration tip (#840): the safety net before any PR.
+# suite_state prints green, red, stale (it ran on an earlier tip) or missing.
+# A plan with no suite_command has nothing to run, and nothing to wait for.
+suite_tip() { git -C "$MAIN" rev-parse -q --verify "refs/heads/$(integration_branch)" 2>/dev/null || true; }
+suite_state() {
+  local tip=
+  tip=$(suite_tip)
+  get -r --arg tip "$tip" '(.plan.suite_command // "") as $cmd | .end_gate.suite // null
+    | if . == null then "missing" elif .tip != $tip or .command != $cmd then "stale"
+      elif .passed == true then "green" else "red" end'
+}
+need_suite_green() {
+  local tip= st=
+  [ -n "$(get -r '.plan.suite_command // ""')" ] || return 0
+  [ -z "$(open_miss_reworks)" ] \
+    || refuse "the end gate waits for the rework of a miss: $(open_miss_reworks). Once it merges, end-gate.sh suite $RUN_DIR on the new tip"
+  st=$(suite_state); tip=$(suite_tip)
+  case "$st" in
+    green) ;;
+    red) refuse "the full suite is red on the integration tip ${tip:0:7} ($(get -r '.end_gate.suite.log // "no log"')): fix it on the integration branch, then end-gate.sh suite $RUN_DIR" ;;
+    stale) refuse "the full suite last ran on $(get -r '.end_gate.suite.tip[0:7]'), not on the integration tip ${tip:0:7}: end-gate.sh suite $RUN_DIR first" ;;
+    *) refuse "the full suite has not run on the integration tip ${tip:0:7}: end-gate.sh suite $RUN_DIR first" ;;
+  esac
+}
+
+# Runs the suite for the tip unless a green result already stands for it.
+# 0 green (or nothing to run), 7 red.
+suite_run() {
+  local wt= ib= tip= suite= log= rc=0
+  suite=$(get -r '.plan.suite_command // ""')
+  [ -n "$suite" ] || { echo "the plan has no suite_command: no full suite to run"; return 0; }
+  tip=$(suite_tip)
+  [ -n "$tip" ] || die "no integration branch tip to run the suite on"
+  if [ "$(suite_state)" = green ]; then echo "the full suite is already green on ${tip:0:7}"; return 0; fi
+  wt=$(integration_worktree); ib=$(integration_branch)
+  priority_init || exit 1
+  [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
+  integration_at "$wt" "$tip"
+  mkdir -p "$RUN_DIR/merges"
+  log="$RUN_DIR/merges/end-suite-${tip:0:7}.log"
+  "$SCRIPT_DIR/merge-gate.sh" local --dir "$wt" --command "$suite" --log "$log" >/dev/null || rc=$?
+  apply '.end_gate.suite = {tip: $tip, command: $suite, passed: ($rc == 0), log: $log, at: $now}
+    | event({event: "end-suite", tip: $tip, passed: ($rc == 0), log: $log}; $now)' \
+    --arg tip "$tip" --arg suite "$suite" --arg log "merges/end-suite-${tip:0:7}.log" --argjson rc "$rc"
+  if [ "$rc" -eq 0 ]; then echo "the full suite is green on ${tip:0:7} ($ib)"; return 0; fi
+  echo "the full suite is red on ${tip:0:7} ($ib); see $log" >&2
+  find_miss "$tip" end "merges/end-suite-${tip:0:7}.log" "$(miss_tests "$log" | jq -Rsc 'split("\n") | map(select(. != ""))')"
+  return 7
+}
+
+cmd_suite() {
+  [ $# -eq 1 ] || usage
+  open_run "$1"
+  case "$(status_word)" in
+    due | open | approved) ;;
+    *) refuse "the end gate is not due: tickets in scope are still to merge" ;;
+  esac
+  suite_run
+}
+
+# The packet's section on it: the result and the tip it ran on.
+suite_section() {
+  local st= tip= suite=
+  suite=$(get -r '.plan.suite_command // ""')
+  echo "## Full suite on the integration tip"
+  echo
+  tip=$(suite_tip)
+  if [ -z "$suite" ]; then echo "The plan has no suite command, so no full suite ran before the PRs."; return 0; fi
+  st=$(suite_state)
+  case "$st" in
+    green) echo "**Green** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`). \`cut\` is allowed." ;;
+    red) echo "**Red** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
+    stale) echo "**Not run on the tip.** It last ran on \`$(get -r '.end_gate.suite.tip[0:7]')\` ($(get -r 'if .end_gate.suite.passed then "green" else "red" end')); the integration tip now is \`${tip:0:7}\`. \`cut\` waits for \`end-gate.sh suite\`." ;;
+    *) echo "**Not run.** The integration tip is \`${tip:0:7}\`; \`cut\` waits for \`end-gate.sh suite\`." ;;
+  esac
+}
+
 cmd_cut() {
   [ $# -ge 2 ] || usage
   open_run "$1"
@@ -454,6 +553,7 @@ cmd_cut() {
     [ -n "$(get -r --argjson p "$((n - 1))" '(.end_gate.prs // [])[] | select(.n == $p) | .url')" ] \
       || refuse "PR $n is stacked on PR $((n - 1)): cut that first"
   fi
+  need_suite_green
   # A failed worktree_setup waits for the Artisan: retry or bypass (#182).
   d=$(setup_decision "$n" waiting)
   [ -z "$d" ] || refuse "PR $n's worktree_setup failed and decision $d waits: state.sh decide $RUN_DIR $d retry|bypass, then end-gate.sh cut again"
@@ -541,6 +641,8 @@ packet() {
     return 0
   fi
   [ -z "$(unruled)" ] || sync_unruled >/dev/null
+  suite_section
+  echo
   # The risk gates folded into the end gate (#241): their slice gate had
   # opened when they were raised; and the gates a small clean run carried
   # here (#407). Nothing when there are none.
@@ -863,6 +965,8 @@ cmd_open() {
   "$SCRIPT_DIR/merge-gate.sh" sweep --prefix "ci/$RUN_ID-" --dir "$MAIN" >/dev/null 2>&1 || true
   repo=$(get -r .repo); title="End gate: run $RUN_ID"
   dir="$RUN_DIR/gates"; mkdir -p "$dir"
+  # A subshell: a suite that cannot start exits, and open goes on; red shows in the packet and stops cut (#840).
+  (suite_run) >&2 || true
   run_advisories
   packet >"$dir/end.md"
   num=$(gh issue list -R "$repo" --state open --limit 10000 --label review-gate --json number,title \
@@ -1003,6 +1107,8 @@ cmd_approve() {
   # A rework opened from a card at this gate (gate.sh change, #471) is built and merged first.
   [ "$st" = not-due ] || [ -z "$(open_reworks)" ] \
     || refuse "reworks opened at this gate are still to merge: $(open_reworks). Approve once they have merged"
+  [ "$st" = not-due ] || [ -z "$(open_miss_reworks)" ] \
+    || refuse "reworks for misses the full suite caught are still to merge: $(open_miss_reworks). Approve once they have merged"
   # Nothing an open decision touches reaches main before it is ruled on.
   [ "$st" = not-due ] || need_ruled "The end gate can't be approved"
   # No PR is cut while a Human check is open, unless it is deferred past the run.
@@ -1508,6 +1614,7 @@ case "$cmd" in
   approve) cmd_approve "$@" ;;
   prs) cmd_prs "$@" ;;
   cut) cmd_cut "$@" ;;
+  suite) cmd_suite "$@" ;;
   finish) cmd_finish "$@" ;;
   defer-check) cmd_defer_check "$@" ;;
   *) usage ;;

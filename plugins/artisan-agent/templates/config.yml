@@ -116,11 +116,16 @@ hands_on_nudge_runs: 5
 
 # Named path sets that gates and guardrails can apply to. A ticket belongs to
 # every area its files touch; the strictest setting wins. None by default.
+# risk: (low, medium or high) is the area's change-risk floor (ADR 0008,
+# #839): a change to one of its paths is at least that risky, whatever the
+# verifier judged. It raises the risk, never lowers it, and it overrides the
+# generic default that a docs-only change is low.
 # Example:
 #   areas:
 #     billing:
 #       paths: [src/billing/, db/migrations/]
 #       gates: [risk]
+#       risk: high
 areas: {}
 
 # owner/name of the team's Agent standards repo, or empty for none
@@ -365,3 +370,34 @@ end_gate:
 # Example:
 #   page_check_command: npx playwright test e2e/pages.spec.ts
 page_check_command:
+
+# Test selection (ADR 0008, #793): whether a change runs its test selection in
+# place of the full suite. on (the default) runs it, shadow computes it and
+# compares it with the full suite's results without gating on it, off always
+# runs the full suite. It takes effect only with a selected_tests_command;
+# with none, every stage runs the full suite.
+test_selection: on
+
+# A command that runs a given list of test files, the project's suite limited
+# to those files (#837). The test files, each shell-quoted and space-separated,
+# replace {tests}; a command without {tests} gets them appended. Project setup
+# drafts it from the recorded suite and proves it: a broken test inside the
+# selection fails it, and a selection of one test runs only that test. Empty
+# means none is recorded, and every stage runs the full suite. The pipeline
+# never guesses a runner. A worker's hand-in (worker-suite.sh) runs the floor
+# of its change through it in place of the full suite (#838); an empty floor
+# skips the stage as "no tests selected".
+# Example:
+#   selected_tests_command: bash plugins/artisan-agent/tests/run.sh --files {tests}
+selected_tests_command:
+
+# Where the full suite writes its per-test results, for shadow mode (ADR 0008,
+# #846): a path or glob, relative to the project's root, of JUnit XML files
+# (the one format read), each test giving its file, outcome and time. In shadow
+# mode a stage compares the selection it would have run with them, and a failed
+# test outside it is a shadow miss. Empty means none is recorded: shadow mode
+# says "not measured" in place of a comparison. The suite's own command must
+# write them; the pipeline adds no flag to it.
+# Example:
+#   test_results: reports/junit/*.xml
+test_results:

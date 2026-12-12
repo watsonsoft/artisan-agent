@@ -62,3 +62,19 @@ test_a_criterion_citing_a_ticket_outside_the_run_is_not_flagged() {
   build_draft '.tickets["20"].acceptance = ["matches the table in #99"]'
   assert_eq '[]' "$(jq -c .undeclared_dependency_flags "$TEST_TMPDIR/plan.json")"
 }
+
+# #838: the plan says in one line why test selection is off.
+test_render_says_selection_is_off_when_no_selected_tests_command_is_recorded() {
+  make_project
+  build_draft
+  local out=; out=$(plan render "$TEST_TMPDIR/plan.json")
+  assert_contains "$out" "Test selection is off: the project records no \`selected_tests_command\`, so every stage runs the full suite."
+  assert_eq 1 "$(grep -c 'Test selection is off' <<<"$out")"
+}
+
+test_render_has_no_selection_line_when_a_command_is_recorded() {
+  make_project
+  printf 'selected_tests_command: ./sel.sh {tests}\n' >>"$PROJECT/.artisan-agent/config.yml"
+  build_draft
+  assert_not_contains "$(plan render "$TEST_TMPDIR/plan.json")" "Test selection is off"
+}

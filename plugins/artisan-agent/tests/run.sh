@@ -2,6 +2,7 @@
 # Script test harness for the pipeline's scripts.
 #
 # Usage: tests/run.sh [-j N] [--shard i/n] [--rerun-failed] [--guard] [dir]
+#        tests/run.sh [-j N] [--rerun-failed] --files FILE...
 #        tests/run.sh --check-quarantine [dir]
 #
 #   -j N         run up to N tests at once, one test per job (default 1).
@@ -27,6 +28,15 @@
 #                worker runs these plus its ticket's tests, never the full
 #                suite. A listed file that doesn't exist, or no guard.txt, exits
 #                2. Combines with -j, --shard and --rerun-failed.
+#   --files FILE...
+#                run exactly the given test files, each a path that exists (a
+#                file named twice runs once), in the order given, and no other.
+#                It takes every argument after it, so it goes last: this is how
+#                a project's selected_tests_command runs a selection of tests
+#                (#848). A missing file, or none, exits 2. Combines with -j and
+#                --rerun-failed; a file outside the suite folder runs as well.
+#                The quarantine's check that each entry names a test is not
+#                made, since the selection is not the whole suite.
 #   --check-quarantine
 #                run no test: check that every entry in dir/quarantine.txt
 #                names an open issue (gh issue view; set GH_REPO outside a
@@ -39,6 +49,15 @@
 # passed|failed" line (its output below when failed) and can't fail the suite;
 # the summary line adds ", N quarantined". A line that isn't an entry, or an
 # entry that names no test in the whole suite (any shard), is a FAIL.
+#
+# Results: a run of this harness's own folder writes each test's file, outcome
+# and seconds as JUnit XML (the format a project's test_results names) to
+# tests/results/junit.xml, git-ignored (#849), except for --files and --guard, whose
+# partial results must not replace a full run's. TESTS_JUNIT=<path> writes there
+# instead, and works on any folder; TESTS_JUNIT= (empty) writes nothing. A test
+# that passed its --rerun-failed rerun is written passed. A run of another
+# folder, such as a fixture, writes nothing unless TESTS_JUNIT is set. Tests
+# never see TESTS_JUNIT.
 #
 # GITHUB_STEP_SUMMARY, when set, gets a list of the flaky and quarantined
 # tests (nothing when there are none). Tests never see it.
@@ -128,7 +147,7 @@ run_one() {
     for v in $(compgen -v ARTISAN_); do unset "$v"; done
     # Nor the Claude session the caller runs in (#283).
     unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID
-    unset TESTS_TIMES TESTS_FAKE_SECS GITHUB_STEP_SUMMARY
+    unset TESTS_TIMES TESTS_FAKE_SECS TESTS_JUNIT GITHUB_STEP_SUMMARY
     source "$TESTS_DIR/lib.sh"
     source "$1"
     "$2"
@@ -168,6 +187,7 @@ fi
 
 usage() {
   echo "usage: run.sh [-j N] [--shard i/n] [--rerun-failed] [--guard] [dir]" >&2
+  echo "       run.sh [-j N] [--rerun-failed] --files FILE..." >&2
   echo "       run.sh --check-quarantine [dir]" >&2
   exit 2
 }
@@ -176,6 +196,9 @@ jobs=1
 rerun_failed=
 guard_only=
 check_quarantine=
+files_only=
+file_list=
+abs=
 shard_i=1
 shard_n=1
 suite_dir=
@@ -188,6 +211,22 @@ while [ $# -gt 0 ]; do
     --rerun-failed) rerun_failed=1; shift ;;
     --guard) guard_only=1; shift ;;
     --check-quarantine) check_quarantine=1; shift ;;
+    --files)
+      shift
+      [ $# -gt 0 ] || { echo "run.sh: --files needs at least one test file" >&2; exit 2; }
+      files_only=1
+      while [ $# -gt 0 ]; do
+        [ -f "$1" ] || { echo "run.sh: no such test file: $1" >&2; exit 2; }
+        abs="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+        case "
+$file_list
+" in *"
+$abs
+"*) ;; *) file_list="${file_list:+$file_list
+}$abs" ;; esac
+        shift
+      done
+      ;;
     -*) echo "run.sh: unknown option: $1" >&2; usage ;;
     *) [ -z "$suite_dir" ] || usage; suite_dir=$1; shift ;;
   esac
@@ -297,7 +336,12 @@ fi
 k=0          # position in the full list
 n_run=0      # entries this shard runs; their ids are 1..n_run
 : >"$resdir/jobs"
-for file in "$suite_dir"/*.test.sh; do
+if [ -n "$files_only" ]; then
+  candidates=$file_list
+else
+  candidates=$(ls "$suite_dir"/*.test.sh 2>/dev/null || true)
+fi
+while IFS= read -r file; do
   [ -f "$file" ] || continue
   if [ -n "$guard_only" ]; then
     grep -qxF -- "$(basename "$file" .test.sh)" <<<"$guard_files" || continue
@@ -319,13 +363,15 @@ for file in "$suite_dir"/*.test.sh; do
       printf '%s\0%s\0%s\0' "$file" "$name" "$n_run" >>"$resdir/jobs"
     fi
   done
-done
+done <<EOT
+$candidates
+EOT
 
 # The quarantine: its bad lines, and entries naming no test in the whole
 # suite (not just this shard), fail the suite before any test result.
 read_quarantine
 failed=$(cat "$resdir/quarantine.bad")
-if [ -s "$resdir/quarantine" ]; then
+if [ -s "$resdir/quarantine" ] && [ -z "$files_only" ]; then
   touch "$resdir/all_labels"
   while IFS="$(printf '\t')" read -r label issue lineno; do
     grep -qxF -- "$label" "$resdir/all_labels" && continue
@@ -449,6 +495,44 @@ elif [ -n "${TESTS_TIMES:-}" ] && [ "$TESTS_TIMES" != 0 ]; then
     printf '%s %s\n' "$(cat "$resdir/$i.secs")" "$(cat "$resdir/$i.label")"
   done | sort -k1,1nr -s | awk '{ s = $1; $1 = ""; printf "%8s%s\n", s, $0 }'
 fi
+# xml_attr TEXT: TEXT safe inside a double-quoted XML attribute.
+xml_attr() {
+  local t=$1
+  t=${t//&/"&amp;"}; t=${t//</"&lt;"}; t=${t//>/"&gt;"}; t=${t//\"/"&quot;"}
+  printf '%s' "$t"
+}
+
+# write_junit PATH: every test this run ran, as JUnit XML. The outcome is the last
+# run's (a rerun that passed is passed); the file is relative to the repo when git knows it.
+write_junit() {
+  local out=$1 n=0 fails=0 i=0 st= file= name= secs= root= rel= tmp= close=
+  root=$(git -C "$suite_dir" rev-parse --show-toplevel 2>/dev/null) || root=
+  tmp="$resdir/junit.rows"
+  : >"$tmp"
+  while [ "$i" -lt "$n_run" ]; do
+    i=$((i + 1))
+    [ -e "$resdir/$i.label" ] && [ -e "$resdir/$i.status" ] || continue
+    st=$(cat "$resdir/$i.status")
+    [ ! -e "$resdir/r$i.status" ] || st=$(cat "$resdir/r$i.status")
+    { read -r file; read -r name; } <"$resdir/$i.test"
+    secs=0; [ ! -e "$resdir/$i.secs" ] || secs=$(cat "$resdir/$i.secs")
+    rel=$file; [ -z "$root" ] || rel=${file#"$root"/}
+    n=$((n + 1))
+    close="/>"
+    if [ "$st" != 0 ]; then fails=$((fails + 1)); close='><failure message="test failed"/></testcase>'; fi
+    printf '    <testcase classname="%s" name="%s" file="%s" time="%s"%s\n' \
+      "$(xml_attr "$(basename "$file" .test.sh)")" "$(xml_attr "$name")" "$(xml_attr "$rel")" "$secs" "$close" >>"$tmp"
+  done
+  mkdir -p "$(dirname "$out")" 2>/dev/null || return 0
+  {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>\n  <testsuite name="script tests" tests="%s" failures="%s">\n' "$n" "$fails"
+    cat "$tmp"
+    printf '  </testsuite>\n</testsuites>\n'
+  } >"$out" 2>/dev/null || true
+}
+junit_out=${TESTS_JUNIT-}
+if [ -z "${TESTS_JUNIT+x}" ] && [ "$suite_dir" = "$TESTS_DIR" ] && [ -z "$files_only$guard_only" ]; then junit_out=$TESTS_DIR/results/junit.xml; fi
+[ -z "$junit_out" ] || write_junit "$junit_out"
 if [ "$total" -eq 0 ]; then
   echo "run.sh: no tests found in $suite_dir" >&2
   exit 2
