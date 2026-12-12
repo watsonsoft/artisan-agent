@@ -79,9 +79,21 @@ while [ "$(grep -c ' start$' "$WAVES/worker.log")" -lt "${WORKER_BARRIER:-0}" ] 
   i=$((i + 1)); sleep 0.1
 done
 sleep "$SLEEP"
+# A retry told to verify first (#833) finds the branch covers the ticket.
+if grep -q "Verify it first" "$(dirname "$ARTISAN_RESULT_FILE")/../workers/$t.$n/prompt.md"; then BUILD=""; else BUILD=1; fi
+if [ -n "$BUILD" ]; then
 mkdir -p "$(dirname "$FILE")"
 printf '%s\n' "$CONTENT" >"$FILE"
 git add -A && git commit -q --allow-empty -m "ticket $t attempt $n"
+fi
+# VANISH (#833): on that attempt the runner and the session die with no record.
+case " ${VANISH:-} " in
+  *" $n "*)
+    w="$(dirname "$ARTISAN_RESULT_FILE")/../workers/$t.$n"
+    echo "$t.$n vanished" >>"$WAVES/worker.log"
+    kill -KILL "$(cat "$w/runner.pid")"
+    kill -KILL 0 ;;
+esac
 case " $FAIL " in
   *" $n "*)
     jq -n --arg t "$t" --arg c "$(git rev-parse HEAD)" '{ticket: $t, status: "failed", commit: $c,
@@ -499,6 +511,66 @@ test_a_failed_first_attempt_is_retried_by_a_fresh_worker_given_the_failure_evide
   assert_contains "$prompt" "ticket 1 attempt 1"
   ! grep -q "Failure evidence" "$RUN_DIR/workers/1.1/prompt.md" || fail "the first attempt had failure evidence"
   assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+}
+
+# A worker that vanished after committing (#833): the retry is told the branch
+# holds the work and to verify it first, and reaches verification with no new
+# build.
+test_a_retry_of_a_vanished_worker_verifies_its_committed_branch_without_a_new_build() {
+  setup_waves 3 1
+  printf 'VANISH=1\n' >"$WAVES/ticket-1"
+  run_wave 1
+  assert_eq "merged 2" "$(status_of 1) $(state_get '.tickets["1"].attempts')"
+  assert_contains "$(state_get '.tickets["1"].failures[0].reason')" "worker gone"
+  local prompt=
+  prompt=$(cat "$RUN_DIR/workers/1.2/prompt.md")
+  assert_contains "$prompt" "The branch holds its work. Verify it first"
+  assert_contains "$prompt" "selection.sh floor --base $(state_get '.tickets["1"].base') --head HEAD"
+  assert_contains "$prompt" "- Its commits, already on agent/1 (they hold its work: verify them first):"
+  case "$prompt" in *"build on them or replace them"*) fail "the evidence still offers a rebuild" ;; esac
+  assert_eq 1 "$(git -C "$PROJECT" log --format=%s run/r1 | grep -c '^ticket 1 attempt')" "no new build"
+}
+
+# With nothing committed there is nothing to verify first.
+test_a_retry_of_a_vanished_worker_with_no_commits_is_an_ordinary_retry() {
+  setup_waves 3 1
+  cat >"$WAVES/ticket-1" <<'EOF2'
+VANISH=1
+[ "$n" != 1 ] || { w="$(dirname "$ARTISAN_RESULT_FILE")/../workers/$t.$n"; kill -KILL "$(cat "$w/runner.pid")"; kill -KILL 0; }
+EOF2
+  run_wave 1
+  assert_eq "merged 2" "$(status_of 1) $(state_get '.tickets["1"].attempts')"
+  case "$(cat "$RUN_DIR/workers/1.2/prompt.md")" in *"Verify it first"*) fail "told to verify an empty branch" ;; esac
+  assert_contains "$(cat "$RUN_DIR/workers/1.2/prompt.md")" "- It left no commits on agent/1."
+}
+
+# three_attempts: the run allows each ticket a third attempt.
+three_attempts() {
+  jq '.plan.attempts_per_ticket = 3' "$RUN_DIR/state.json" >"$TEST_TMPDIR/state.json"
+  cp "$TEST_TMPDIR/state.json" "$RUN_DIR/state.json"
+}
+
+# A retry that verified and vanished too leaves the work still to verify.
+test_a_second_vanished_attempt_leaves_the_first_ones_work_to_verify() {
+  setup_waves 3 1
+  three_attempts
+  printf 'VANISH="1 2"\n' >"$WAVES/ticket-1"
+  run_wave 1
+  assert_eq "merged 3" "$(status_of 1) $(state_get '.tickets["1"].attempts')"
+  assert_contains "$(cat "$RUN_DIR/workers/1.3/prompt.md")" "The branch holds its work. Verify it first"
+}
+
+# The commits of an attempt that failed are not the vanished one's work.
+test_a_vanished_attempt_that_added_nothing_to_a_failed_one_is_an_ordinary_retry() {
+  setup_waves 3 1
+  three_attempts
+  cat >"$WAVES/ticket-1" <<'EOF2'
+FAIL=1
+[ "$n" != 2 ] || { w="$(dirname "$ARTISAN_RESULT_FILE")/../workers/$t.$n"; kill -KILL "$(cat "$w/runner.pid")"; kill -KILL 0; }
+EOF2
+  run_wave 1
+  assert_eq "merged 3" "$(status_of 1) $(state_get '.tickets["1"].attempts')"
+  case "$(cat "$RUN_DIR/workers/1.3/prompt.md")" in *"Verify it first"*) fail "told to verify a failed attempt's work" ;; esac
 }
 
 # #2 waited on #1 while #1 was in flight, then went once #1 failed (#708).

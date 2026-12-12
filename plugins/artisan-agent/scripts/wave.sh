@@ -1558,10 +1558,30 @@ EOF
     printf -- '- These tickets whose expected files overlap yours have merged into the integration branch since your last attempt. Your branch may not have them yet: merge the integration branch before you build on the files you share:\n' >>"$prompt"
     printf '%s' "${merged_since%x}" >>"$prompt"
   fi
+  # The last attempt vanished (also one requeued after a host restart, which is
+  # no failure) after committing (#833): the retry verifies that work before it
+  # builds anything. A steered attempt is not one: its notes change the work.
+  # .from is the branch head past which the work is unverified: this attempt's
+  # start, or the vanished attempt's whose work it was handed.
+  mkdir -p "$RUN_DIR/prompts"
+  local holds_work= from= since=
+  from=$(git -C "$MAIN" rev-parse "refs/heads/$branch")
+  since=$(cat "$RUN_DIR/prompts/$t.$((n - 1)).from" 2>/dev/null) || since=
+  case "${prev_cls:-}" in
+    "failed vanished"*)
+      if [ ! -f "$RUN_DIR/results/$t.$((n - 1)).result.json" ] && [ ! -f "$RUN_DIR/steering/$t.$((n - 1)).json" ] && [ -n "$since" ] \
+        && [ "$(git -C "$MAIN" rev-list --count --no-merges "$from" "^$since" "^$base")" -gt 0 ]; then
+        holds_work=1
+        from=$since
+        printf -- '- The last attempt vanished (its runner was gone, with no result) after committing to %s. The branch holds its work. Verify it first; do not rebuild it. Run the floor: %s floor --base %s --head HEAD --learned %s, and run the test files it prints. Then check git diff %s...HEAD against every acceptance criterion. When the floor passes and the branch covers them all, build nothing: go on to the review and the evidence record. Build, test-first, only what is missing or red. Invoke the mattpocock-skills:tdd and mattpocock-skills:code-review skills all the same: the verifier requires both.\n' \
+          "$branch" "$SCRIPT_DIR/selection.sh" "$base" "$RUN_DIR/learned-floor.txt" "$base" >>"$prompt"
+      fi ;;
+  esac
+  printf '%s\n' "$from" >"$RUN_DIR/prompts/$t.$n.from"
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
       "$attempts_allowed" "$last_failure" >>"$prompt"
-    failure_evidence "$t" "$((n - 1))" >"$RUN_DIR/prompts/$t.$n.failure.md"
+    failure_evidence "$t" "$((n - 1))" "$holds_work" >"$RUN_DIR/prompts/$t.$n.failure.md"
     { echo; cat "$RUN_DIR/prompts/$t.$n.failure.md"; } >>"$prompt"
   fi
 
@@ -1601,9 +1621,10 @@ main_branch() {
 
 # failure_evidence ticket attempt: what a retry's fresh worker is told about
 # the attempt that failed, from that attempt's files and its branch. Bounded:
-# a few lines from each source, never a transcript.
+# a few lines from each source, never a transcript. A third argument says the
+# commits are a vanished attempt's work, to be verified first (#833).
 failure_evidence() {
-  local t="$1" p="$2" w="$RUN_DIR/workers/$1.$2" res="$RUN_DIR/results/$1.$2.result.json"
+  local t="$1" p="$2" holds_work="${3:-}" w="$RUN_DIR/workers/$1.$2" res="$RUN_DIR/results/$1.$2.result.json"
   local exitf="$RUN_DIR/results/$1.$2.exit.json" branch= base= log=
   echo "## Failure evidence from attempt $p"
   echo
@@ -1645,7 +1666,9 @@ failure_evidence() {
   branch=$(get --arg t "$t" '.tickets[$t].branch')
   base=$(get --arg t "$t" '.tickets[$t].base // ""')
   if [ -n "$base" ] && log=$(git -C "$MAIN" log --oneline -n 10 "$base..refs/heads/$branch" 2>/dev/null) && [ -n "$log" ]; then
-    echo "- Its commits, already on $branch (build on them or replace them):"
+    local use="build on them or replace them"
+    [ -z "$holds_work" ] || use="they hold its work: verify them first"
+    echo "- Its commits, already on $branch ($use):"
     printf '%s\n' "$log" | sed 's/^/    /'
   else
     echo "- It left no commits on $branch."
