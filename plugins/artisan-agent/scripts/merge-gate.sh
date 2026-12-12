@@ -56,7 +56,7 @@
 #                    [--timeout-minutes M | --deadline EPOCH] [--resume] [--remote R]
 #                    [--skip-path PATTERN]... [--base SHA] [--reuse-run ID --reuse-sha W]
 #                    [--runner-waits "M..."] [--start-minutes S]
-#                    [--poll-seconds P] [--rate-threshold N]
+#                    [--poll-seconds P] [--rate-threshold N] [--tests "T..."]
 #       push SHA (a commit in the git checkout D) to branch B on remote R
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
 #       workflow_dispatch run on B whose head SHA is SHA, and delete B, pass
@@ -339,6 +339,8 @@ cmd_mode() { mode_choose; printf '%s\n' "$MODE"; }
 # record why: the gate's record with no conclusion.
 # With runner reruns (#258), it names them.
 CI_REPO= CI_WF= CI_BRANCH= CI_SHA= CI_DIR= CI_REMOTE=origin CI_RUNNER_WAITS="15 30" RUNNER_RERUNS='[]'
+# An all-low batch's selection for the gate workflow's tests input (#842).
+CI_TESTS=
 # Every CI call goes through the provider dispatcher (ADR 0007, #539).
 # CI_PROVIDER empty lets it read the project's ci_gate.provider.
 CI_PROVIDER=
@@ -515,7 +517,7 @@ gate_start() {
   # An earlier run of this commit must not pass for the one started here.
   before=$(find_run_on "$1" "$2" | jq -r '.id // empty')
   errf=$(mktemp)
-  START_ID=$(ci start "$1" 2>"$errf") || rc=$?
+  START_ID=$(ci start "$1" ${CI_TESTS:+"tests=$CI_TESTS"} 2>"$errf") || rc=$?
   if [ "$rc" -ne 0 ]; then
     START_ERR=$(tail -c 500 "$errf" | tr '\n' ' ' | sed 's/ *$//')
     [ -n "$START_ERR" ] || START_ERR="the provider's start gave no error text (exit $rc)"
@@ -702,6 +704,7 @@ cmd_ci() {
       --poll-seconds) [ $# -ge 2 ] || usage; CI_POLL=$2; shift 2 ;;
       --rate-threshold) [ $# -ge 2 ] || usage; CI_RATE_MIN=$2; shift 2 ;;
       --provider) [ $# -ge 2 ] || usage; CI_PROVIDER=$2; shift 2 ;;
+      --tests) [ $# -ge 2 ] || usage; CI_TESTS=$2; shift 2 ;;
       *) usage ;;
     esac
   done

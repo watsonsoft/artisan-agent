@@ -358,9 +358,20 @@ cmd_build() {
           --repo "$(jq -r '.repo' "$draft")" --workflow "$wf" 2>/dev/null) \
         || mins='{"runs": 0, "minutes": null, "note": "the gate workflow'"'"'s runs could not be read"}'
     fi
-    out=$(printf '%s' "$out" | jq --argjson m "$mins" --arg wf "$wf" '.merge_gate = ({mode: "ci",
+    # An all-low batch's selection reaches the gate workflow through its `tests`
+    # input (#842). With selection on, a workflow that doesn't declare it runs
+    # the full suite, and the plan says so.
+    local tin=null
+    if [ -n "$wf" ] && [ "$(printf '%s' "$out" | jq -r '(.config.test_selection // "on") != "off" and ((.config.selected_tests_command // "") | test("^\\s*$") | not)')" = true ]; then
+      tin=$("$SCRIPT_DIR/ci-provider.sh" --provider "$(printf '%s' "$out" | jq -r '.config.ci_gate.provider // "github-actions"')" \
+          --repo "$(jq -r '.repo' "$draft")" --workflow "$wf" param-defaults . HEAD 2>/dev/null \
+        | jq -c '.defaults | has("tests")' 2>/dev/null) || tin=false
+      [ -n "$tin" ] || tin=false
+    fi
+    out=$(printf '%s' "$out" | jq --argjson m "$mins" --arg wf "$wf" --argjson tin "$tin" '.merge_gate = ({mode: "ci",
       workflow: (if $wf == "" then null else $wf end), timeout_minutes: .config.ci_gate.timeout_minutes,
-      minutes_per_merge: $m.minutes, from_runs: $m.runs} + (if $m.note then {note: $m.note} else {} end))')
+      minutes_per_merge: $m.minutes, from_runs: $m.runs} + (if $m.note then {note: $m.note} else {} end)
+      + (if $tin == null then {} else {tests_input: $tin} end))')
   fi
   # A ticket the draft gives no `acceptance` list gets its criteria from its
   # issue body (criteria.py extract); a draft's own list wins, but a body
@@ -753,6 +764,9 @@ cmd_render() {
               then "Expected CI time per merge: unknown (\(.note // "no completed runs of `\(.workflow)` to measure"))."
               else "Expected CI time: about \(.minutes_per_merge) minutes per merge (mean of its last \(.from_runs) completed runs), about \(.minutes_per_merge * ($p.scope | length) | ceil) minutes for this run'"'"'s \($p.scope | length) merges." end)
          end),
+        (if .workflow != null and .tests_input == false then
+           "The gate workflow `\(.workflow)` has no `tests` input, so its CI gate runs the full suite even for an all-low batch. Add a `tests` input under `workflow_dispatch.inputs` to run the selection."
+         else empty end),
         # The merge gate time limit (#200): a line, never a refusal.
         ($p.config.merge_gate_minutes_limit as $l
          | if .minutes_per_merge != null and $l != null and .minutes_per_merge > $l then

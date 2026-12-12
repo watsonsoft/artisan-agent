@@ -959,6 +959,29 @@ ci_draft() {
       "11": {title: "B", model: "claude-sonnet-5-5", blocked_by: [], expected: {input_tokens: 1000, output_tokens: 100, minutes: 10}}}}' >"$1"
 }
 
+test_mg_the_plan_step_says_in_one_line_when_the_gate_workflow_has_no_tests_input() {
+  make_project
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker" ARTISAN_MERGE_GATE=ci
+  mkdir -p "$FAKE_GH_DIR"
+  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+  printf 'ci_gate:\n  workflow: ci.yml\nselected_tests_command: bash run.sh {tests}\n' >>"$PROJECT/.artisan-agent/config.yml"
+  ci_draft "$TEST_TMPDIR/draft.json"
+  local out= line="has no \`tests\` input, so its CI gate runs the full suite even for an all-low batch"
+  # No workflow file to declare it: the plan says why.
+  (cd "$PROJECT" && "$SCRIPTS/plan.sh" build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan.json"
+  assert_eq false "$(jq -c .merge_gate.tests_input "$TEST_TMPDIR/plan.json")"
+  out=$("$SCRIPTS/plan.sh" render "$TEST_TMPDIR/plan.json")
+  assert_contains "$out" "$line"
+  assert_eq 1 "$(grep -c 'has no `tests` input' <<<"$out")" "one line"
+  # A workflow that declares it: no line.
+  mkdir -p "$PROJECT/.github/workflows"
+  printf 'on:\n  workflow_dispatch:\n    inputs:\n      tests:\n' >"$PROJECT/.github/workflows/ci.yml"
+  git_quiet -C "$PROJECT" add .github && git_quiet -C "$PROJECT" commit -m wf
+  (cd "$PROJECT" && "$SCRIPTS/plan.sh" build --draft "$TEST_TMPDIR/draft.json") >"$TEST_TMPDIR/plan2.json"
+  assert_eq true "$(jq -c .merge_gate.tests_input "$TEST_TMPDIR/plan2.json")"
+  assert_not_contains "$("$SCRIPTS/plan.sh" render "$TEST_TMPDIR/plan2.json")" "$line"
+}
+
 test_mg_on_a_ci_machine_the_plan_step_shows_expected_ci_minutes_per_merge() {
   make_project
   export FAKE_GH_DIR="$TEST_TMPDIR/tracker" ARTISAN_MERGE_GATE=ci
@@ -1716,6 +1739,54 @@ test_mg_a_red_selection_gate_undoes_the_merge_as_a_red_suite_does() {
   assert_eq 7 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
   assert_eq "$MAIN_HEAD" "$(git -C "$PROJECT" rev-parse run/r1)" "the merge was undone"
   assert_eq "false selection" "$(state_get '.tickets["1"].suite | "\(.passed) \(.scope)"')"
+}
+
+# select_ci risk [workflow-inputs]: an all-`risk` CI gate with test selection
+# on, and a gate workflow at ci.yml in the project declaring those inputs
+# (#842).
+select_ci() {
+  local inputs="${2-      tests:}"
+  mkdir -p "$PROJECT/.github/workflows"
+  printf 'name: gate\non:\n  workflow_dispatch:\n    inputs:\n%s\n' "$inputs" >"$PROJECT/.github/workflows/ci.yml"
+  git_quiet -C "$PROJECT" add .github && git_quiet -C "$PROJECT" commit -m "gate workflow" && git_quiet -C "$PROJECT" push origin HEAD
+}
+
+ci_gate_inputs() { jq -c '.inputs // {}' "$FAKE_GH_DIR/run-9001.json"; }
+
+test_mg_a_ci_gate_for_an_all_low_batch_dispatches_with_its_selection_in_the_tests_input() {
+  setup_ci
+  select_ci low
+  verified_ticket
+  select_local low
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '{"tests":"check.sh"}' "$(ci_gate_inputs)" "the workflow got the selection"
+  assert_eq "selection check.sh" "$(state_get '[.events[] | select(.event == "merge-gate")][0] | "\(.scope) \(.tests // "")"')"
+}
+
+test_mg_a_ci_gate_for_a_medium_risk_ticket_dispatches_with_no_tests_input() {
+  setup_ci
+  select_ci low
+  verified_ticket
+  select_local medium
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '{}' "$(ci_gate_inputs)"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
+}
+
+test_mg_a_ci_gate_whose_workflow_has_no_tests_input_gets_no_input_and_runs_in_full() {
+  setup_ci
+  select_ci low "      other:"
+  verified_ticket
+  select_local low
+  export ARTISAN_MERGE_GATE=ci
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '{}' "$(ci_gate_inputs)"
+  assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
 }
 
 test_mg_a_ci_gate_is_recorded_as_full() {
