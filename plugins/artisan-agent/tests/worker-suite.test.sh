@@ -834,6 +834,21 @@ test_ws_no_command_recorded_runs_the_full_suite() {
   [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
 }
 
+test_ws_the_base_defaults_to_the_run_states_integration_branch() {
+  selection_project
+  mkdir -p "$TEST_TMPDIR/run"; echo '{"integration":{"branch":"main"}}' >"$TEST_TMPDIR/run/state.json"
+  RC=0; OUT=$(cd "$W" && ARTISAN_RUN_DIR="$TEST_TMPDIR/run" "$WS" run --host suite-box --log "$TEST_TMPDIR/suite.log" 2>/dev/null) || RC=$?
+  assert_eq 0 "$RC" "$OUT"
+  assert_eq "a.test.sh" "$(cat "$TEST_TMPDIR/runner-args")"
+}
+
+test_ws_a_floor_never_goes_to_a_ci_run() {
+  selection_project; gate_workflow
+  ws_default --repo local/sample --base main
+  assert_eq "ci true" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the floor command ran"
+}
+
 test_ws_without_a_base_runs_the_full_suite() {
   selection_project
   ws_run

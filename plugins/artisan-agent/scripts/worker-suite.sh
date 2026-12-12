@@ -77,14 +77,15 @@
 #       change REF...HEAD (selection.sh floor) in place of the full suite: the
 #       floor's test files, each shell-quoted, replace {tests} in the command
 #       (or are appended), and the record adds selection: {base, files}.
-#       REF is --base, else the run state's integration_branch (under
+#       REF is --base, else the run state's integration.branch (under
 #       ARTISAN_RUN_DIR); with neither, or when the floor can't be read, the
 #       full suite runs. An empty floor never reaches the runner: nothing runs
 #       and the record is {where: "selection", ran: false, commit, command,
 #       passed: true, skipped: "no tests selected", selection}, exit 0, with
 #       no ledger entry. With selection off, or no command recorded, the full
 #       suite runs as above. A floor run is not the recorded checks, so it
-#       is neither looked up in nor written to the ledger as them. It applies
+#       writes no ledger entry (and a ledger hit for the recorded checks
+#       still wins, since that is a full run). It applies
 #       to a run on a suite host; a CI run is still the gate workflow.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
@@ -246,7 +247,7 @@ cmd_run() {
     [ "$REUSED" = '[]' ] || cmd=$(jq -r 'if length == 1 then .[0] else map("( " + . + " )") | join(" && ") end' <<<"$MISSING")
   fi
   [ "$host_set" = 1 ] || host=$(suite_host_setting "$DIR")
-  if [ "$default_suite" = 1 ] && [ "$REUSED" = '[]' ]; then
+  if [ "$default_suite" = 1 ] && [ "$REUSED" = '[]' ] && [ -n "$host" ]; then
     select_floor "$base" "$cmd"
     case "$SEL_STATE" in
       empty) selected_skip "$sha" "$cmd"; return 0 ;;
@@ -292,7 +293,7 @@ cmd_run() {
   [ "$rc" -eq 0 ] && jq -e 'all(.passed)' <<<"$REUSED" >/dev/null || passed=false
   np=$(last_count passed "$log"); nf=$(last_count failed "$log")
   summary=$(grep -E '[0-9]+ (passed|failed)' "$log" | tail -1 || true)
-  echo "worker-suite.sh: full suite on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
+  echo "worker-suite.sh: $([ "$selected" = 1 ] && echo "floor" || echo "full suite") on $host: $([ "$passed" = true ] && echo passed || echo failed) ($log)" >&2
   if [ "$selected" = 1 ]; then
     entry=$(jq -nc '{ledger: null, ledger_why: "a floor run is not the recorded checks: no ledger entry"}')
   else
@@ -328,7 +329,7 @@ select_floor() {
   tcmd=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get selected_tests_command 2>/dev/null | jq -r '. // ""') || tcmd=
   [ -n "${tcmd//[[:space:]]/}" ] || return 0
   if [ -z "$base" ] && [ -n "${ARTISAN_RUN_DIR:-}" ] && [ -f "$ARTISAN_RUN_DIR/state.json" ]; then
-    base=$(jq -r '.integration_branch // ""' "$ARTISAN_RUN_DIR/state.json" 2>/dev/null) || base=
+    base=$(jq -r '.integration.branch // ""' "$ARTISAN_RUN_DIR/state.json" 2>/dev/null) || base=
   fi
   [ -n "$base" ] || return 0
   if ! files=$(cd "$DIR" && "$SCRIPT_DIR/selection.sh" floor --base "$base" 2>/dev/null); then
