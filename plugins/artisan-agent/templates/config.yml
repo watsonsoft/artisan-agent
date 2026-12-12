@@ -116,11 +116,16 @@ hands_on_nudge_runs: 5
 
 # Named path sets that gates and guardrails can apply to. A ticket belongs to
 # every area its files touch; the strictest setting wins. None by default.
+# risk: (low, medium or high) is the area's change-risk floor (ADR 0008,
+# #839): a change to one of its paths is at least that risky, whatever the
+# verifier judged. It raises the risk, never lowers it, and it overrides the
+# generic default that a docs-only change is low.
 # Example:
 #   areas:
 #     billing:
 #       paths: [src/billing/, db/migrations/]
 #       gates: [risk]
+#       risk: high
 areas: {}
 
 # owner/name of the team's Agent standards repo, or empty for none
