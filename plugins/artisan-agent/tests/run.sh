@@ -52,7 +52,8 @@
 #
 # Results: a run of this harness's own folder writes each test's file, outcome
 # and seconds as JUnit XML (the format a project's test_results names) to
-# tests/results/junit.xml, git-ignored (#849). TESTS_JUNIT=<path> writes there
+# tests/results/junit.xml, git-ignored (#849), except for --files and --guard, whose
+# partial results must not replace a full run's. TESTS_JUNIT=<path> writes there
 # instead, and works on any folder; TESTS_JUNIT= (empty) writes nothing. A test
 # that passed its --rerun-failed rerun is written passed. A run of another
 # folder, such as a fixture, writes nothing unless TESTS_JUNIT is set. Tests
@@ -497,14 +498,14 @@ fi
 # xml_attr TEXT: TEXT safe inside a double-quoted XML attribute.
 xml_attr() {
   local t=$1
-  t=${t//&/&amp;}; t=${t//</&lt;}; t=${t//>/&gt;}; t=${t//\"/&quot;}
+  t=${t//&/"&amp;"}; t=${t//</"&lt;"}; t=${t//>/"&gt;"}; t=${t//\"/"&quot;"}
   printf '%s' "$t"
 }
 
 # write_junit PATH: every test this run ran, as JUnit XML. The outcome is the last
 # run's (a rerun that passed is passed); the file is relative to the repo when git knows it.
 write_junit() {
-  local out=$1 n=0 fails=0 i=0 st= file= name= secs= root= rel= tmp= tail=
+  local out=$1 n=0 fails=0 i=0 st= file= name= secs= root= rel= tmp= close=
   root=$(git -C "$suite_dir" rev-parse --show-toplevel 2>/dev/null) || root=
   tmp="$resdir/junit.rows"
   : >"$tmp"
@@ -517,10 +518,10 @@ write_junit() {
     secs=0; [ ! -e "$resdir/$i.secs" ] || secs=$(cat "$resdir/$i.secs")
     rel=$file; [ -z "$root" ] || rel=${file#"$root"/}
     n=$((n + 1))
-    tail="/>"
-    if [ "$st" != 0 ]; then fails=$((fails + 1)); tail='><failure message="test failed"/></testcase>'; fi
+    close="/>"
+    if [ "$st" != 0 ]; then fails=$((fails + 1)); close='><failure message="test failed"/></testcase>'; fi
     printf '    <testcase classname="%s" name="%s" file="%s" time="%s"%s\n' \
-      "$(xml_attr "$(basename "$file" .test.sh)")" "$(xml_attr "$name")" "$(xml_attr "$rel")" "$secs" "$tail" >>"$tmp"
+      "$(xml_attr "$(basename "$file" .test.sh)")" "$(xml_attr "$name")" "$(xml_attr "$rel")" "$secs" "$close" >>"$tmp"
   done
   mkdir -p "$(dirname "$out")" 2>/dev/null || return 0
   {
@@ -530,7 +531,7 @@ write_junit() {
   } >"$out" 2>/dev/null || true
 }
 junit_out=${TESTS_JUNIT-}
-if [ -z "${TESTS_JUNIT+x}" ] && [ "$suite_dir" = "$TESTS_DIR" ]; then junit_out=$TESTS_DIR/results/junit.xml; fi
+if [ -z "${TESTS_JUNIT+x}" ] && [ "$suite_dir" = "$TESTS_DIR" ] && [ -z "$files_only$guard_only" ]; then junit_out=$TESTS_DIR/results/junit.xml; fi
 [ -z "$junit_out" ] || write_junit "$junit_out"
 if [ "$total" -eq 0 ]; then
   echo "run.sh: no tests found in $suite_dir" >&2

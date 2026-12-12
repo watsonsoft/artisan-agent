@@ -37,3 +37,11 @@ test_junit_the_suite_folder_writes_by_default_and_a_fixture_folder_writes_nothin
   grep -q 'TESTS_JUNIT' "$RUN" || fail "run.sh does not document TESTS_JUNIT"
   grep -q 'results/junit.xml' "$RUN" || fail "default path is not documented"
 }
+
+test_junit_escapes_xml_characters_in_a_file_name() {
+  mkdir -p suite
+  printf 'test_a() { :; }\n' >'suite/a<b&c.test.sh'
+  TESTS_JUNIT="$PWD/j.xml" "$RUN" suite >/dev/null 2>&1 || true
+  python3 -I -c 'import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])' j.xml || fail "not well-formed XML"
+  assert_contains "$(cat j.xml)" 'a&lt;b&amp;c.test'
+}
