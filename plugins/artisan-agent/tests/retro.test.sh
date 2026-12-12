@@ -1415,3 +1415,87 @@ test_facts_carry_the_runs_time_by_stage_and_first_attempt_pass_share() {
   assert_eq "$(ARTISAN_NOW=100000 "$PLUGIN_ROOT/scripts/stages.sh" json "$RUN_DIR" | jq -c .totals_minutes)" \
     "$(jq -c .stages.totals_minutes <<<"$f")" "the same totals as the status view"
 }
+
+# #847: the retro reports selection misses (real and shadow), the miss rate
+# and the minutes saved.
+with_selection() {
+  jq '.misses = [{ticket: "10", test: "tests/c.test.sh", caught_at: "end", merge_commit: "abc", learned: 2},
+                 {ticket: "11", test: "tests/d.test.sh", caught_at: "end", merge_commit: "def", learned: 0}]
+    | .shadow_misses = [{test: "tests/b.test.sh", tickets: ["10"]}]
+    | .tickets["10"].shadow = {mode: "shadow", ticket: "10", measured: true, selection: ["tests/a.test.sh"],
+        results: [{file: "tests/a.test.sh", name: "x", outcome: "passed", time: 60},
+                  {file: "tests/b.test.sh", name: "y", outcome: "failed", time: 90},
+                  {file: "tests/b.test.sh", name: "z", outcome: "passed", time: 30}]}
+    | .tickets["11"].shadow = {mode: "shadow", ticket: "10,11", measured: false, why: "not measured: no test_results is recorded"}' \
+    "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
+}
+
+test_facts_count_real_and_shadow_misses_the_miss_rate_and_minutes_saved() {
+  sample_run; with_selection
+  local f=; f=$("$RETRO" facts "$RUN_DIR")
+  assert_eq '3 2 1' "$(jq -r '.selection | "\(.count) \(.real) \(.shadow)"' <<<"$f")" "misses"
+  # Tickets 10 and 11 each had a miss, of 2 merged.
+  assert_eq '2 100' "$(jq -r '.selection | "\(.tickets_with_miss) \(.miss_rate)"' <<<"$f")" "miss rate"
+  # 120 s of tests outside the selection: 2 minutes.
+  assert_eq 2 "$(jq .selection.minutes_saved <<<"$f")" "minutes saved"
+  assert_eq 'learned-floor judgement-prompt area-floor' "$(jq -r '[.selection.misses[].fix.kind] | join(" ")' <<<"$f")" "one fix per miss"
+}
+
+test_facts_say_not_measured_without_test_results() {
+  sample_run
+  local f=; f=$("$RETRO" facts "$RUN_DIR")
+  assert_eq '0 null' "$(jq -r '.selection | "\(.count) \(.minutes_saved)"' <<<"$f")" "no misses, nothing measured"
+  assert_contains "$(jq -r .selection.minutes_saved_why <<<"$f")" "not measured"
+  "$RETRO" check "$RUN_DIR" >/dev/null 2>&1 || true
+  seed_lessons; "$RETRO" check "$RUN_DIR" >/dev/null
+  assert_contains "$("$RETRO" render "$RUN_DIR")" "| Minutes saved by selection | not measured"
+}
+
+test_a_ticket_in_a_shared_gate_counts_its_minutes_once() {
+  sample_run; with_selection
+  jq '.tickets["11"].shadow = .tickets["10"].shadow' "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
+  assert_eq 2 "$("$RETRO" facts "$RUN_DIR" | jq .selection.minutes_saved)" "the shared record once"
+}
+
+test_the_round_shows_one_judgement_call_per_miss_with_its_proposed_fix() {
+  sample_run; with_selection; seed_lessons
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  local r=; r=$("$RETRO" render "$RUN_DIR")
+  assert_contains "$r" "### Selection misses"
+  assert_contains "$r" "| Selection misses | 3 (2 real, 1 shadow), 100% of merged tickets"
+  assert_contains "$r" "| Minutes saved by selection | 2"
+  assert_contains "$r" "**M1** Real miss: tests/c.test.sh (ticket 10)"
+  assert_contains "$r" "a learned-floor path"
+  assert_contains "$r" "**M2** Real miss: tests/d.test.sh (ticket 11)"
+  assert_contains "$r" "a judgement prompt change"
+  assert_contains "$r" "**M3** Shadow miss: tests/b.test.sh (ticket 10)"
+  assert_contains "$r" "a tighter area risk floor"
+}
+
+test_more_than_one_miss_over_the_last_two_runs_recommends_shadow() {
+  sample_run; seed_lessons
+  jq '.misses = [{ticket: "10", test: "tests/c.test.sh", caught_at: "end", learned: 1}]' "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
+  # One miss this run, none in the run before: not more than one.
+  echo '{"type":"answers","project":"owner/repo","run":"r0","facts":{"selection":{"count":0}}}' >"$ARTISAN_HOME/satisfaction.jsonl"
+  assert_eq false "$("$RETRO" facts "$RUN_DIR" | jq .selection.recommend_shadow)" "one miss in two runs"
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  case "$("$RETRO" render "$RUN_DIR")" in *"test_selection: shadow"*) fail "recommended shadow on one miss" ;; esac
+  # One more in the run before makes two.
+  echo '{"type":"answers","project":"owner/repo","run":"r0","facts":{"selection":{"count":1}}}' >"$ARTISAN_HOME/satisfaction.jsonl"
+  local f=; f=$("$RETRO" facts "$RUN_DIR")
+  assert_eq true "$(jq .selection.recommend_shadow <<<"$f")" "two misses in two runs"
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  assert_contains "$("$RETRO" render "$RUN_DIR")" 'Recommend `test_selection: shadow`'
+}
+
+test_a_project_already_in_shadow_mode_is_not_told_to_switch() {
+  sample_run; with_selection
+  jq '.plan.config.test_selection = "shadow"' "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
+  assert_eq false "$("$RETRO" facts "$RUN_DIR" | jq .selection.recommend_shadow)" "already shadow"
+}
+
+test_a_real_miss_that_names_only_tests_shows_them() {
+  sample_run
+  jq '.misses = [{ticket: "10", tests: ["tests/a.test.sh", "tests/b.test.sh"], caught_at: "end", learned: 0}]' "$RUN_DIR/state.json" >"$RUN_DIR/state.new" && mv "$RUN_DIR/state.new" "$RUN_DIR/state.json"
+  assert_eq 'tests/a.test.sh, tests/b.test.sh' "$("$RETRO" facts "$RUN_DIR" | jq -r '.selection.misses[0].test')" "the tests named"
+}
