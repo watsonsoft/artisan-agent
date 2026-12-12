@@ -1317,3 +1317,22 @@ test_a_plan_with_no_suite_command_is_not_held_by_the_full_suite() {
   "$E" cut "$RUN_DIR" 1 --body-file b.md >/dev/null
   assert_contains "$("$E" packet "$RUN_DIR")" "no suite command"
 }
+
+test_open_still_opens_when_the_full_suite_cannot_start_and_cut_stays_refused() {
+  suite_ready 'true'
+  echo dirty >"$TEST_TMPDIR/project-wt/run-r1/untracked.txt"   # the suite refuses a dirty worktree
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  echo body >b.md
+  assert_status 6 "$E" cut "$RUN_DIR" 1 --body-file b.md
+}
+
+test_a_green_result_for_another_suite_command_does_not_allow_cut() {
+  suite_ready 'true'
+  "$E" suite "$RUN_DIR" >/dev/null
+  "$E" open "$RUN_DIR" >/dev/null
+  "$E" approve "$RUN_DIR" >/dev/null
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = "true && true"'
+  echo body >b.md
+  assert_status 6 "$E" cut "$RUN_DIR" 1 --body-file b.md
+}

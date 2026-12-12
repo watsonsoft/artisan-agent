@@ -447,8 +447,8 @@ suite_tip() { git -C "$MAIN" rev-parse -q --verify "refs/heads/$(integration_bra
 suite_state() {
   local tip=
   tip=$(suite_tip)
-  get -r --arg tip "$tip" '.end_gate.suite // null
-    | if . == null then "missing" elif .tip != $tip then "stale"
+  get -r --arg tip "$tip" '(.plan.suite_command // "") as $cmd | .end_gate.suite // null
+    | if . == null then "missing" elif .tip != $tip or .command != $cmd then "stale"
       elif .passed == true then "green" else "red" end'
 }
 need_suite_green() {
@@ -951,7 +951,8 @@ cmd_open() {
   "$SCRIPT_DIR/merge-gate.sh" sweep --prefix "ci/$RUN_ID-" --dir "$MAIN" >/dev/null 2>&1 || true
   repo=$(get -r .repo); title="End gate: run $RUN_ID"
   dir="$RUN_DIR/gates"; mkdir -p "$dir"
-  suite_run >&2 || true   # red shows in the packet and stops cut (#840)
+  # A subshell: a suite that cannot start exits, and open goes on; red shows in the packet and stops cut (#840).
+  (suite_run) >&2 || true
   run_advisories
   packet >"$dir/end.md"
   num=$(gh issue list -R "$repo" --state open --limit 10000 --label review-gate --json number,title \
