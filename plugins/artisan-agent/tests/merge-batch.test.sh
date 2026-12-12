@@ -545,6 +545,8 @@ test_mb_a_red_selection_gate_on_an_all_low_local_batch_splits_and_retests() {
   assert_eq '[["1","2","3"],["1"],["2"],["3"]]' \
     "$(state_get '[.events[] | select(.event == "merge-gate") | .tickets] | tojson')"
   assert_eq "selection" "$(state_get '[.events[] | select(.event == "merge-gate") | .scope] | unique | join(" ")')"
+  assert_eq "selection" "$(state_get '.tickets["1"].suite.scope')" "a batch gate's ticket record says what ran"
+  assert_eq "selection" "$(state_get '.tickets["2"].suite.scope')"
 }
 
 test_mb_a_local_batch_with_a_medium_ticket_runs_the_full_suite() {

@@ -2509,7 +2509,8 @@ batch_outcome() {
     || die "the integration worktree $wt is at $(git -C "$wt" rev-parse --short HEAD), not the commit merge batch $(get '.merge_batch.id')'s gate judged ($sha); left as it is for the Artisan"
   if [ "$mode" = local ]; then
     record=$(jq -nc --arg c "$suite" --arg l "$(get '.merge_gate.suite_log')" --argjson p "$([ "$rc" -eq 0 ] && echo true || echo false)" \
-      --argjson o "$(local_left_out "$result")" '{command: $c, passed: $p, log: $l, mode: "local"} + $o')
+      --argjson o "$(local_left_out "$result")" --arg s "$(get '.merge_gate.scope // "full"')" --arg sc "$(get '.merge_gate.command // ""')" \
+      '{command: $c, passed: $p, log: $l, mode: "local", scope: $s} + (if $sc == "" then {} else {selected_command: $sc} end) + $o')
     [ "$rc" -eq 0 ] || rc=7
   else
     GATE_JSON=$(jq -c '.record' "$result")
