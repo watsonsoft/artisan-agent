@@ -207,7 +207,7 @@ last_count() {
 cmd_run() {
   local host_set=0 host="" cmd="" log="" sha="" rc=0 why="" started=0 passed=true summary="" np="" nf="" setup="" setup_secs="" reason=""
   local -a ci_args=()
-  local default_suite=0 entry="" out="" limit="" base="" selected=0 floor_files=""
+  local default_suite=0 entry="" out="" limit="" base="" selected=0
   DIR=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -321,7 +321,7 @@ cmd_run() {
 # base, or a floor that can't be read).
 SEL_STATE="" SEL_CMD="" SEL_BASE="" SEL_FILES='[]'
 select_floor() {
-  local base=$1 mode="" tcmd="" files="" quoted="" f="" state=""
+  local base=$1 mode="" tcmd="" files="" quoted="" f=""
   SEL_STATE=""
   mode=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get test_selection 2>/dev/null | jq -r '. // "on"') || mode=on
   [ "$mode" = on ] || return 0
