@@ -143,3 +143,65 @@ test_a_header_over_several_lines_gives_its_first_sentence_on_one_line() { # revi
   assert_contains "$out" "tests/billing.test.sh: Exports the CSV for billing
 "
 }
+
+# ---- risk (#839): the verifier's change-risk step ----
+
+# stub_claude risk-json: a `claude` first on PATH that records its arguments
+# in claude.args and its stdin in claude.prompt, and answers the judgment
+# risk-json the way `claude -p --output-format json` does.
+stub_claude() {
+  mkdir -p "$TEST_TMPDIR/bin"
+  printf '%s\n' "$1" >"$TEST_TMPDIR/judgment.json"
+  cat >"$TEST_TMPDIR/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+printf '[%s]\n' "$@" >"$TEST_TMPDIR/claude.args"
+cat >"$TEST_TMPDIR/claude.prompt"
+jq -n --rawfile j "$TEST_TMPDIR/judgment.json" '{type: "result", subtype: "success", is_error: false, total_cost_usd: 0.04,
+  result: ("Here is my judgment:\n```json\n" + $j + "```")}'
+STUB
+  chmod +x "$TEST_TMPDIR/bin/claude"
+  PATH="$TEST_TMPDIR/bin:$PATH"
+  export TEST_TMPDIR
+}
+
+# selection_on [config lines]: test selection on, with a command that
+# records the test files it was given in ran.txt, and a suite that records
+# that it ran in suite.txt; committed.
+selection_on() {
+  {
+    printf 'selected_tests_command: sh %s/runner.sh {tests}\n' "$TEST_TMPDIR"
+    printf '%s\n' "$@"
+  } >.artisan-agent/config.yml
+  printf 'printf "%%s\\n" "$@" >>%s/ran.txt\n' "$TEST_TMPDIR" >"$TEST_TMPDIR/runner.sh"
+  git add -A
+  git commit -qm "selection on"
+}
+
+risk() { # args...: selection.sh risk on main~1...HEAD, its record in risk.json
+  printf '# Ticket 9: Export JSON\n- [ ] the export writes JSON\n' >"$TEST_TMPDIR/ticket.md"
+  "$SEL" risk --base main~1 --ticket "$TEST_TMPDIR/ticket.md" --suite "echo suite >>$TEST_TMPDIR/suite.txt" \
+    --out "$TEST_TMPDIR/risk.json" "$@" >/dev/null 2>"$TEST_TMPDIR/risk.err"
+}
+
+test_risk_runs_the_extra_tests_the_judgment_lists_and_not_the_floor_again() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one function in the export", "tests": ["tests/billing.test.sh", "tests/export.test.sh", "tests/no-such.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "tests/billing.test.sh" "$(cat "$TEST_TMPDIR/ran.txt")" "only the extra test the floor lacks"
+  [ ! -e "$TEST_TMPDIR/suite.txt" ] || fail "the full suite ran for a low-risk change"
+  local args= prompt=
+  args=$(cat "$TEST_TMPDIR/claude.args")
+  assert_contains "$args" "[--model]
+[claude-sonnet-5-5]"
+  assert_contains "$args" "[--max-budget-usd]
+[0.25]"
+  prompt=$(cat "$TEST_TMPDIR/claude.prompt")
+  assert_contains "$prompt" "+echo export v2" "the diff"
+  assert_contains "$prompt" "the export writes JSON" "the ticket"
+  assert_contains "$prompt" "tests/billing.test.sh: billing.sh: charges the card" "the test index"
+  assert_eq 'low|one function in the export|tests/billing.test.sh|tests|true' \
+    "$(jq -r '[.risk, .reason, (.tests | join(" ")), .ran, .passed] | map(tostring) | join("|")' "$TEST_TMPDIR/risk.json")"
+}

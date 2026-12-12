@@ -4,6 +4,10 @@
 # Usage:
 #   selection.sh floor --base REF [--head REF]   the floor of the change base...head
 #   selection.sh index                           the test index
+#   selection.sh risk --base REF [--head REF] --ticket FILE --out FILE
+#                     [--suite CMD] [--config FILE]
+#                                                the change risk, and the tests
+#                                                it runs (the verifier's step)
 #
 # Run inside the project's repo; paths are relative to its root.
 #
@@ -28,6 +32,30 @@
 # names and contents, and rebuilt when any test file is added, removed or
 # changed; a rebuild says so on stderr.
 #
+# risk (#839) judges the change risk of base...head (low, medium or high) and
+# runs what that risk calls for, as the verifier's step. It reads
+# test_selection, selected_tests_command and areas from the project config
+# (config.sh, or FILE). With test_selection off or no selected_tests_command
+# it judges nothing and runs nothing. Otherwise:
+#   - the judgment: claude-sonnet-5-5 (ARTISAN_RISK_MODEL), capped at $0.25,
+#     gets the diff, the ticket (FILE) and the test index, and answers a risk,
+#     a one-line reason and the extra tests for effects the floor can't see.
+#     A docs-only change (every changed path a .md, .markdown, .rst or .adoc
+#     file, or under docs/) is low by the generic default, with no judgment.
+#     A judgment that fails or can't be read is medium, saying why.
+#   - the floors: an area (areas.<name>) with a risk: of low, medium or high,
+#     and a path the change touches, raises the risk to it, never lowers it.
+#   - what runs: high runs the full suite (CMD); otherwise the extra tests,
+#     less the floor and any that aren't test files, through
+#     selected_tests_command; none when there are none. In shadow mode
+#     nothing runs.
+# It writes one JSON record to --out (and prints it): mode, risk, reason,
+# judged ({risk, reason, tests, model, cost_usd}, or null), floors (the ones
+# that applied: {area | default, risk}), floor, tests (the extra tests),
+# ran (tests, suite or none), why (when none ran), command, exit_code, passed
+# and log (the run's output, beside --out). A red run exits 0: the record
+# says so.
+#
 # A test file is a tracked file whose name matches *.test.*, *.spec.*,
 # *_test.*, *_spec.* or test_*.*.
 #
@@ -42,6 +70,7 @@ LEARNED_FLOOR=.artisan-agent/learned-floor.txt
 # floor's temporary files, global so the EXIT trap still sees them.
 changed=
 tests=
+floor_file=
 
 # present: the lines of stdin that name a file in the working tree.
 present() {
@@ -163,13 +192,159 @@ cmd_index() {
   cat "$cache"
 }
 
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+RISK_MODEL=${ARTISAN_RISK_MODEL:-claude-sonnet-5-5}
+RISK_BUDGET_USD=0.25
+# The diff the judgment sees is cut at this many bytes, so its prompt fits the cap.
+RISK_DIFF_BYTES=120000
+
+# docs_only changed-file: whether every changed path is documentation.
+docs_only() {
+  [ -s "$1" ] || return 1
+  ! grep -Ev '\.(md|markdown|rst|adoc)$|^docs/' "$1" >/dev/null
+}
+
+# judge base head ticket-file floor-file: asks claude for the judgment and
+# prints it as {risk, reason, tests, model, cost_usd}, or with error and
+# risk medium when it fails or can't be read.
+judge() {
+  local base=$1 head=$2 ticket=$3 floor=$4 out= rc=0
+  out=$( {
+    printf 'You judge the change risk of one change, for test selection (ADR 0008). The worker already runs the floor: the tests that name a changed file, and the guard tests. Name the extra tests that could catch an effect the floor cannot see, such as one script reading another'"'"'s output or a field another script parses. Pick them from the test index only. Judge the risk: low (the change cannot break anything the floor and your extra tests do not cover), medium (it might), or high (it changes something many tests depend on: a shared library, a format, the test harness; the full suite runs). Answer with one JSON object and nothing else: {"risk": "low|medium|high", "reason": "<one line>", "tests": ["<test file>", ...]}.\n\n'
+    printf '## The ticket\n\n'; cat "$ticket"
+    printf '\n\n## The floor\n\n'; cat "$floor"
+    printf '\n## The test index\n\n'; cmd_index 2>/dev/null
+    printf '\n## The diff\n\n'
+    git diff --no-renames "$base...$head" -- | head -c "$RISK_DIFF_BYTES"
+  } | claude -p --model "$RISK_MODEL" --max-budget-usd "$RISK_BUDGET_USD" --output-format json \
+        --permission-mode dontAsk 2>/dev/null) || rc=$?
+  printf '%s' "$out" | python3 -I -c '
+import json, sys
+model, rc = sys.argv[1], sys.argv[2]
+def fail(why):
+    print(json.dumps({"risk": "medium", "reason": "the judgment failed (%s), so medium" % why,
+                      "tests": [], "model": model, "cost_usd": cost, "error": why}))
+    sys.exit(0)
+cost = None
+try:
+    session = json.loads(sys.stdin.read())
+    cost = session.get("total_cost_usd")
+    text = session.get("result") or ""
+except Exception:
+    fail("claude exited %s with no readable output" % rc)
+if session.get("is_error") or session.get("subtype", "success") != "success":
+    fail("claude ended %s" % session.get("subtype", "in error"))
+dec = json.JSONDecoder()
+for i, ch in enumerate(text):
+    if ch != "{":
+        continue
+    try:
+        j, _ = dec.raw_decode(text[i:])
+    except ValueError:
+        continue
+    if isinstance(j, dict) and j.get("risk") in ("low", "medium", "high"):
+        tests = [t for t in (j.get("tests") or []) if isinstance(t, str)]
+        print(json.dumps({"risk": j["risk"], "reason": " ".join(str(j.get("reason") or "no reason given").split()),
+                          "tests": tests, "model": model, "cost_usd": cost}))
+        sys.exit(0)
+fail("no risk of low, medium or high in its answer")
+' "$RISK_MODEL" "$rc"
+}
+
+# area_floors changed-file config-json: the areas whose risk floor applies,
+# [{area, risk}], an area applying when a changed path is one of its paths
+# or under one ending in /.
+area_floors() {
+  jq -c --rawfile ch "$1" '[($ch | split("\n") | map(select(. != ""))) as $c
+    | (.areas // {}) | to_entries[] | select((.value.risk // "") | IN("low", "medium", "high"))
+    | select(any(.value.paths // [] | .[] | tostring; . as $p
+        | any($c[]; . == $p or (($p | endswith("/")) and startswith($p)))))
+    | {area: .key, risk: .value.risk}]' <<<"$2"
+}
+
+cmd_risk() {
+  local base= head=HEAD ticket= out= suite= config= cfg= mode= stc= judged=null floors='[]' risk= reason=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base|--head|--ticket|--out|--suite|--config)
+        [ $# -ge 2 ] || usage
+        case "$1" in
+          --base) base=$2 ;; --head) head=$2 ;; --ticket) ticket=$2 ;;
+          --out) out=$2 ;; --suite) suite=$2 ;; --config) config=$2 ;;
+        esac
+        shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$base" ] && [ -n "$ticket" ] && [ -n "$out" ] || usage
+  [ -f "$ticket" ] || die "no ticket file $ticket"
+  case "$out" in /*) ;; *) out="$PWD_AT_START/$out" ;; esac
+  cfg=$("$SCRIPT_DIR/config.sh" show ${config:+--file "$config"}) || die "could not read the project config"
+  mode=$(jq -r '.test_selection | tostring' <<<"$cfg")
+  stc=$(jq -r '.selected_tests_command // "" | tostring' <<<"$cfg")
+  if [ "$mode" = off ] || [ "$mode" = false ] || [ -z "$stc" ]; then
+    local why="test selection is off"
+    [ -n "$stc" ] || why="no selected_tests_command is recorded"
+    jq -n --arg m "$mode" --arg why "$why" '{mode: $m, risk: null, reason: "not judged: \($why)", judged: null,
+      floors: [], floor: [], tests: [], ran: "none", why: "not judged: \($why)"}' | tee "$out"
+    return 0
+  fi
+  changed=$(mktemp "${TMPDIR:-/tmp}/selection-changed.XXXXXX")
+  tests=$(mktemp "${TMPDIR:-/tmp}/selection-tests.XXXXXX")
+  floor_file=$(mktemp "${TMPDIR:-/tmp}/selection-floor.XXXXXX")
+  trap 'rm -f "$changed" "$tests" "$floor_file"' EXIT
+  git diff --name-only --no-renames "$base...$head" -- >"$changed" 2>/dev/null || die "can't diff $base...$head"
+  ( cmd_floor --base "$base" --head "$head" ) >"$floor_file"
+  test_files >"$tests"
+  if docs_only "$changed"; then
+    risk=low reason="a docs-only change is low risk (the generic default)"
+    floors='[{"default": "docs-only", "risk": "low"}]'
+  else
+    judged=$(judge "$base" "$head" "$ticket" "$floor_file")
+    risk=$(jq -r .risk <<<"$judged") reason=$(jq -r .reason <<<"$judged")
+  fi
+  floors=$(jq -c --argjson a "$(area_floors "$changed" "$cfg")" '. + $a' <<<"$floors")
+  # A floor raises the risk, never lowers it.
+  local rec=
+  rec=$(jq -n --arg m "$mode" --arg r "$risk" --arg why "$reason" --argjson j "$judged" --argjson fl "$floors" \
+    --rawfile floor "$floor_file" --rawfile all "$tests" '
+    def rank: {low: 0, medium: 1, high: 2}[.];
+    ($floor | split("\n") | map(select(. != ""))) as $floor
+    | ([$fl[] | select((.risk | rank) > ($r | rank))] | max_by(.risk | rank)) as $up
+    | {mode: $m,
+       risk: (if $up then $up.risk else $r end),
+       reason: (if $up then "\($why); raised to \($up.risk) by the area \($up.area)'"'"'s risk floor" else $why end),
+       judged: $j, floors: $fl, floor: $floor,
+       tests: [($j.tests // [])[] | select(. as $t | ($all | split("\n") | index($t)) and ($floor | index($t) | not))] | unique}')
+  local ran=none why= command= rc=0 log="${out%.json}.log"
+  if [ "$mode" = shadow ]; then
+    why="shadow mode: nothing extra runs"
+  elif [ "$(jq -r .risk <<<"$rec")" = high ]; then
+    if [ -n "$suite" ]; then ran=suite command=$suite; else why="the risk is high, and no suite command was given"; fi
+  elif [ "$(jq '.tests | length' <<<"$rec")" -gt 0 ]; then
+    ran=tests command=$(jq -r --arg c "$stc" '(.tests | map(@sh) | join(" ")) as $t
+      | if ($c | contains("{tests}")) then $c | gsub("\\{tests\\}"; $t) else "\($c) \($t)" end' <<<"$rec")
+  else
+    why="no extra tests: the floor covers the change"
+  fi
+  if [ "$ran" != none ]; then
+    bash -c "$command" >"$log" 2>&1 || rc=$?
+  fi
+  jq --arg ran "$ran" --arg why "$why" --arg c "$command" --argjson rc "$rc" --arg log "$log" '
+    . + {ran: $ran}
+    + (if $ran == "none" then {why: $why}
+       else {command: $c, exit_code: $rc, passed: ($rc == 0), log: $log} end)' <<<"$rec" | tee "$out"
+}
+
 [ $# -ge 1 ] || usage
 cmd=$1
+PWD_AT_START=$PWD
 shift
 top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$top"
 case "$cmd" in
   floor) cmd_floor "$@" ;;
   index) cmd_index "$@" ;;
+  risk) cmd_risk "$@" ;;
   *) usage ;;
 esac
