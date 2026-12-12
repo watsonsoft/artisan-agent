@@ -724,6 +724,9 @@ cmd_render() {
            "**None.** No recorded checks (\($p.recorded_checks.reason)) and the draft names no suite; every merge needs one, so name it before approving."
          else "`\($p.suite_command // "none")`" end ),
       "",
+      ( ($p.config.selected_tests_command // "") | if test("^\\s*$") then
+        "Test selection is off: the project records no `selected_tests_command`, so every stage runs the full suite.",
+        "" else empty end ),
       ( $p.merge_gate_mode // null | if . == null then empty else
         "The merge gate runs \(if .mode == "ci" then "on CI" else "locally" end), set by \(
           if .source == "ARTISAN_MERGE_GATE" then "the ARTISAN_MERGE_GATE environment variable"

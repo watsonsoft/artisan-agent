@@ -784,3 +784,59 @@ test_ws_a_suite_that_exits_124_itself_within_the_limit_is_red_not_a_timeout() {
   assert_eq 7 "$RC" "$OUT"
   assert_eq "false null" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
 }
+
+# #838: the floor in place of the full suite. A runner that logs the files it
+# was given; test files a.test.sh (names feature.txt) and b.test.sh (does not).
+selection_project() { # [config lines...]
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/runner-args"\necho "1 passed, 0 failed"\n' "$TEST_TMPDIR" >"$P/runner.sh"
+  chmod +x "$P/runner.sh"
+  printf '# a\nfeature.txt\n' >"$P/a.test.sh"; printf '# b\nother\n' >"$P/b.test.sh"
+  { echo 'selected_tests_command: ./runner.sh {tests}'; printf '%s\n' "$@"; } >"$P/.artisan-agent-config.tmp"
+  mkdir -p "$P/.artisan-agent"; mv "$P/.artisan-agent-config.tmp" "$P/.artisan-agent/config.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m "tests and config"
+  git -C "$W" merge -q --no-edit main
+}
+
+test_ws_selection_on_runs_the_floor_through_the_command_not_the_full_suite() {
+  selection_project
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "a.test.sh" "$(cat "$TEST_TMPDIR/runner-args")"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the full suite ran"
+  assert_eq '["a.test.sh"]' "$(jq -c .selection.files <<<"$OUT")"
+  assert_eq "suite-box true true" "$(jq -r '"\(.where) \(.ran) \(.passed)"' <<<"$OUT")"
+}
+
+test_ws_an_empty_selection_never_calls_the_runner() {
+  selection_project
+  git -C "$W" mv feature.txt thing.txt; git -C "$W" commit -q -m rename
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the runner was called"
+  [ ! -e "$TEST_TMPDIR/ran" ] || fail "the full suite ran"
+  assert_eq "false true no tests selected" "$(jq -r '"\(.ran) \(.passed) \(.skipped)"' <<<"$OUT")"
+}
+
+test_ws_selection_off_runs_the_full_suite() {
+  selection_project 'test_selection: off'
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the runner was called"
+}
+
+test_ws_no_command_recorded_runs_the_full_suite() {
+  selection_project 'test_selection: on'
+  sed -i '/selected_tests_command/d' "$P/.artisan-agent/config.yml"; git -C "$P" commit -qam nocmd; git -C "$W" merge -q --no-edit main
+  ws_run --base main
+  assert_eq 0 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+}
+
+test_ws_without_a_base_runs_the_full_suite() {
+  selection_project
+  ws_run
+  assert_eq 0 "$RC" "$OUT"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"
+}
