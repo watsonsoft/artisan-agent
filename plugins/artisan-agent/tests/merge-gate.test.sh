@@ -1685,6 +1685,17 @@ test_mg_a_local_gate_for_a_medium_risk_ticket_runs_the_full_suite() {
   assert_eq "full" "$(state_get '[.events[] | select(.event == "merge-gate")][0].scope')"
 }
 
+test_mg_a_local_gate_for_a_ticket_with_a_high_risk_floor_runs_the_full_suite() {
+  setup_ci
+  verified_ticket
+  select_local low
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.tickets["1"].risk_floor = "high"'
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  [ -e "$TEST_TMPDIR/suite-ran-here" ] || fail "a miss's rework ran a selection"
+  assert_eq "full" "$(state_get '.tickets["1"].suite.scope')"
+}
+
 test_mg_a_local_gate_with_selection_off_or_no_judged_risk_runs_the_full_suite() {
   setup_ci
   verified_ticket

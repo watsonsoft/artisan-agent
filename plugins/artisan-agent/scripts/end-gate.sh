@@ -81,6 +81,12 @@
 #       is already green for this tip. Exit 0 green, 7 red, 6 when the end gate
 #       is not due. open runs it too; a red result there shows in the packet
 #       and stops cut, not open. A plan with no suite_command has none to run.
+#       A red result after merges that ran a selection is a miss (#843): it
+#       splits the merges since the last full green run, retesting each half
+#       in the integration worktree, records misses[] {ticket, test,
+#       caught_at: end, ...} and files a rework ticket in the run with
+#       risk_floor high. approve and cut wait for it; once it merges, run
+#       suite again on the new tip.
 #   end-gate.sh finish <run-dir>
 #       with end_gate.auto_merge true in the project config (#393), first
 #       merges the cut PRs in stack order (merge_stack; a failed merge stops

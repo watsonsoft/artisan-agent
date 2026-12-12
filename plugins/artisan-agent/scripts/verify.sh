@@ -424,8 +424,11 @@ cmd_start() {
     # tests (the full suite when high) and writes what ran for the judge.
     if [ -n "$riskout" ]; then
       printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
-      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
-        "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" "$RUN_DIR/$riskout"
+      local rfloor=""
+      rfloor=$(get -r --arg t "$t" '.plan.tickets[$t].risk_floor? // "" | select(IN("low", "medium", "high")) // ""')
+      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
+        "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" \
+        "$([ -z "$rfloor" ] || printf ' --risk-floor %s' "$rfloor")" "$RUN_DIR/$riskout"
     fi
     # A journey-step ticket's built screenshots (#333): the verifier compares
     # each with its design screenshot and lists what differs; the judge

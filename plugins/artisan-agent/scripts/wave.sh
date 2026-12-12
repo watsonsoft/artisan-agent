@@ -1985,8 +1985,9 @@ local_left_out() { jq -c '.record.left_out? // null | if . == null then {} else 
 # in the suite's place; empty for full). Only a local gate selects: CI runs the
 # gate workflow in full. A local gate runs the selection only when test
 # selection is on, selected_tests_command is recorded, and every ticket in the
-# gate was judged low risk by its verifier; the selection is the union of the
-# floor of pre...sha and each ticket's extra tests, those that are files here.
+# gate was judged low risk by its verifier, with no risk_floor above low;
+# the selection is the union of the floor of pre...sha and each ticket's
+# extra tests, those that are files here.
 # Anything it can't read is full.
 GATE_SCOPE=full GATE_COMMAND=
 gate_scope() {
@@ -1995,7 +1996,9 @@ gate_scope() {
   [ "$mode" = local ] || return 0
   fields tsel tcmd -- '[(.plan.config.test_selection // "on"), (.plan.config.selected_tests_command // "")]'
   [ "$tsel" = on ] && [ -n "${tcmd//[[:space:]]/}" ] || return 0
-  [ "$(get --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.risk? // "") == "low"] | all')" = true ] || return 0
+  # A ticket's own floor above low (a miss's rework is high, #843) is full too.
+  [ "$(get --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.risk? // "") == "low"
+      and ((.plan.tickets[$t].risk_floor? // "low") == "low")] | all')" = true ] || return 0
   files=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" floor --base "$pre" --head "$sha" 2>/dev/null) || return 0
   extra=$(get -r --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.tests? // [])[]] | .[]')
   while IFS= read -r f; do

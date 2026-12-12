@@ -1206,6 +1206,18 @@ test_v_a_high_risk_change_runs_the_full_suite_in_the_verifier() {
     "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .passed] | map(tostring) | join("|")')"
 }
 
+test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {
+  setup_wave
+  risk_project '{"risk": "low", "reason": "one line", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.tickets["1"].risk_floor = "high"'
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--risk-floor high"
+  assert_eq 'high|low|suite|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .judged.risk, .ran, .passed] | map(tostring) | join("|")')"
+}
+
 test_v_without_a_selected_tests_command_the_verifier_is_not_asked_for_the_change_risk() {
   setup_wave
   returned_ticket

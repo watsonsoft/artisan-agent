@@ -5,7 +5,7 @@
 #   selection.sh floor --base REF [--head REF]   the floor of the change base...head
 #   selection.sh index                           the test index
 #   selection.sh risk --base REF [--head REF] --ticket FILE --out FILE
-#                     [--suite CMD] [--config FILE]
+#                     [--suite CMD] [--config FILE] [--risk-floor RISK]
 #                                                the change risk, and the tests
 #                                                it runs (the verifier's step)
 #
@@ -45,14 +45,16 @@
 #     A judgment that fails or can't be read is medium, saying why.
 #   - the floors: an area (areas.<name>) with a risk: of low, medium or high,
 #     and a path the change touches (one of its paths, or under one), raises
-#     the risk to it, never lowers it.
+#     the risk to it, never lowers it. So does --risk-floor (low, medium or
+#     high), the ticket's own floor (plan.tickets.<t>.risk_floor: a miss's
+#     rework is high, #843).
 #   - what runs: high runs the full suite (CMD); otherwise the extra tests,
 #     less the floor and any that aren't test files, through
 #     selected_tests_command; none when there are none. In shadow mode
 #     nothing runs.
 # It writes one JSON record to --out (and prints it): mode, risk, reason,
 # judged ({risk, reason, tests, model, cost_usd}, or null), floors (the ones
-# that applied: {area | default, risk}), floor, tests (the extra tests),
+# that applied: {area | default | ticket, risk}), floor, tests (the extra tests),
 # ran (tests, suite or none), why (when none ran), command, exit_code, passed
 # and log (the run's output, beside --out). A red run exits 0: the record
 # says so.
@@ -269,14 +271,15 @@ area_floors() {
 }
 
 cmd_risk() {
-  local base= head=HEAD ticket= out= suite= config= cfg= mode= stc= judged=null floors='[]' risk= reason=
+  local base= head=HEAD ticket= out= suite= config= tfloor= cfg= mode= stc= judged=null floors='[]' risk= reason=
   while [ $# -gt 0 ]; do
     case "$1" in
-      --base|--head|--ticket|--out|--suite|--config)
+      --base|--head|--ticket|--out|--suite|--config|--risk-floor)
         [ $# -ge 2 ] || usage
         case "$1" in
           --base) base=$2 ;; --head) head=$2 ;; --ticket) ticket=$2 ;;
           --out) out=$2 ;; --suite) suite=$2 ;; --config) config=$2 ;;
+          --risk-floor) case "$2" in low|medium|high) tfloor=$2 ;; *) usage ;; esac ;;
         esac
         shift 2 ;;
       *) usage ;;
@@ -309,7 +312,8 @@ cmd_risk() {
     judged=$(judge "$base" "$head" "$ticket" "$floor_file")
     risk=$(jq -r .risk <<<"$judged") reason=$(jq -r .reason <<<"$judged")
   fi
-  floors=$(jq -c --argjson a "$(area_floors "$changed" "$cfg")" '. + $a' <<<"$floors")
+  floors=$(jq -c --argjson a "$(area_floors "$changed" "$cfg")" --arg tf "$tfloor" \
+    '. + $a + (if $tf == "" then [] else [{ticket: "risk_floor", risk: $tf}] end)' <<<"$floors")
   # A floor raises the risk, never lowers it.
   local rec=
   rec=$(jq -n --arg m "$mode" --arg r "$risk" --arg why "$reason" --argjson j "$judged" --argjson fl "$floors" \
@@ -319,7 +323,7 @@ cmd_risk() {
     | ([$fl[] | select((.risk | rank) > ($r | rank))] | max_by(.risk | rank)) as $up
     | {mode: $m,
        risk: (if $up then $up.risk else $r end),
-       reason: (if $up then "\($why); raised to \($up.risk) by the area \($up.area)'"'"'s risk floor" else $why end),
+       reason: (if $up then "\($why); raised to \($up.risk) by \(if $up.area then "the area \($up.area)'"'"'s" else "the ticket'"'"'s" end) risk floor" else $why end),
        judged: $j, floors: $fl, floor: $floor,
        tests: [($j.tests // [])[] | select(. as $t | ($all | split("\n") | index($t)) and ($floor | index($t) | not))] | unique}')
   local ran=none why= command= rc=0 log="${out%.json}.log"
