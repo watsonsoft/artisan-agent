@@ -228,7 +228,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `lessons` | `[]` |
 | `review_gates` | `[]` |
 | `end_gate` | absent: the end gate is not open |
-| `misses` | absent: no miss (#843). `[{ticket, test, tests, caught_at: "end", tip, good, merges, merge_commit, log, rework, at}]`: a red end-gate suite after selection merges, split to the ticket whose merge fails it; `rework` is the rework ticket filed for it |
+| `misses` | absent: no miss (#843). `[{ticket, test, tests, caught_at: "end", tip, good, merges, merge_commit, log, rework, at}]`: a red end-gate suite after selection merges, split to the ticket whose merge fails it; `rework` is the rework ticket filed for it; `learned` (#845) is how many `<path> <test>` lines it added to the run's `learned-floor.txt` (the run folder; the retro PR lands it as `.artisan-agent/learned-floor.txt`). With a miss recorded, the verifier passes `selection.sh risk --tighten` (judgements at least medium, reason recorded) and no local merge gate selects |
 | `end_gate.suite` | absent: the full suite has not run on the integration tip (`{tip, command, passed, log, at}`, set by `end-gate.sh suite` and `open`; `cut` wants `passed` for the current tip and `suite_command`; #840) |
 | `end_gate.remote_cleanup` | absent: not approved, so no branch on the remote is deleted (`{approved}`, set by `end-gate.sh approve`; #649) |
 | `overrun_gates` | `[]`: no overrun gate opened |

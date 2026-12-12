@@ -86,7 +86,10 @@
 #       in the integration worktree, records misses[] {ticket, test,
 #       caught_at: end, ...} and files a rework ticket in the run with
 #       risk_floor high. approve and cut wait for it; once it merges, run
-#       suite again on the new tip.
+#       suite again on the new tip. The missed test joins the run's
+#       learned-floor.txt for each path the ticket's merge changed (#845);
+#       from then on every verifier judgement is at least medium and no
+#       local merge gate selects.
 #   end-gate.sh finish <run-dir>
 #       with end_gate.auto_merge true in the project config (#393), first
 #       merges the cut PRs in stack order (merge_stack; a failed merge stops
@@ -564,8 +567,32 @@ find_miss() {
         caught_at: "end", merge_commit: $c}; $now)' \
     --arg t "$t" --arg test "$test" --argjson tests "$tests" --arg tip "$tip" --arg good "$good" \
     --argjson ts "$tickets" --arg c "$c" --arg l "merges/end-suite-${tip:0:7}.log"
+  [ -z "$t" ] || learn_miss "$c" "$tests" "$tip"
   echo "a miss: $([ -n "$t" ] && echo "#$t's merge" || echo "merge ${c:0:7}") (${c:0:7}) fails ${test:-the full suite}" >&2
   [ -z "$t" ] || file_miss_rework "$tip"
+}
+
+# learn_miss merge-commit tests-json tip: the missed tests join the learned
+# floor (#845, ADR 0008) for each path the ticket's merge changed, as
+# "<path> <test file>" lines in the run's learned-floor.txt, which later
+# floors read (selection.sh --learned) and the retro PR lands. Only a test
+# that is a file in the integration worktree joins. The miss records the
+# paths as learned.
+learn_miss() {
+  local c="$1" tests="$2" tip="$3" wt= paths= test= f= p= file="$RUN_DIR/learned-floor.txt" lines=
+  wt=$(integration_worktree)
+  paths=$(git -C "$MAIN" diff --name-only --no-renames "$c^1" "$c" 2>/dev/null) || return 0
+  while IFS= read -r test; do
+    f=${test%% *}; f=${f%:}
+    [ -n "$f" ] && [ -f "$wt/$f" ] || continue
+    while IFS= read -r p; do
+      [ -n "$p" ] && lines="$lines$p $f"$'\n'
+    done <<<"$paths"
+  done < <(jq -r '.[]' <<<"$tests")
+  [ -n "$lines" ] || return 0
+  { [ ! -f "$file" ] || cat "$file"; printf '%s' "$lines"; } | sort -u >"$file.tmp" && mv "$file.tmp" "$file"
+  apply '(.misses | map(.tip == $tip) | rindex(true)) as $i | .misses[$i].learned = $n' \
+    --arg tip "$tip" --argjson n "$(printf '%s' "$lines" | grep -c .)"
 }
 
 # file_miss_rework tip: the rework for the miss found on tip, filed in the

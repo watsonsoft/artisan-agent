@@ -247,6 +247,32 @@ test_a_ticket_risk_floor_raises_the_judgment_and_runs_the_full_suite() {
   assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "raised to high by the ticket's risk floor"
 }
 
+test_tighten_raises_a_low_judgment_to_medium_with_the_reason_and_leaves_a_higher_one() { # #845
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one line", "tests": []}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk --tighten "#2 missed tests/x.test.sh" || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "medium|low" "$(jq -r '[.risk, .judged.risk] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "raised to medium by a miss earlier in the run: #2 missed tests/x.test.sh"
+  assert_eq "tightened" "$(jq -r '.floors[0] | keys[] | select(. != "risk")' "$TEST_TMPDIR/risk.json")"
+  risk --tighten "#2 missed tests/x.test.sh" --risk-floor high || fail "risk failed"
+  assert_eq "high" "$(jq -r .risk "$TEST_TMPDIR/risk.json")"
+}
+
+test_learned_reads_a_second_file_for_the_floor_and_the_risk_record() { # #845
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one line", "tests": []}'
+  printf 'src/export.sh tests/never.test.sh\n' >"$TEST_TMPDIR/run-learned.txt"
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  assert_contains "$("$SEL" floor --base main~1 --learned "$TEST_TMPDIR/run-learned.txt")" "tests/never.test.sh"
+  risk --learned "$TEST_TMPDIR/run-learned.txt" || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_contains "$(jq -r '.floor | join(" ")' "$TEST_TMPDIR/risk.json")" "tests/never.test.sh"
+}
+
 test_a_docs_only_change_is_low_by_the_generic_default_unless_an_area_floor_raises_it() {
   seed_repo
   selection_on

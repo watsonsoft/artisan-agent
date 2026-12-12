@@ -1996,10 +1996,12 @@ gate_scope() {
   [ "$mode" = local ] || return 0
   fields tsel tcmd -- '[(.plan.config.test_selection // "on"), (.plan.config.selected_tests_command // "")]'
   [ "$tsel" = on ] && [ -n "${tcmd//[[:space:]]/}" ] || return 0
+  # After a miss no merge gate selects again in the run (#845).
+  [ "$(get '(.misses // []) | length == 0')" = true ] || return 0
   # A ticket's own floor above low (a miss's rework is high, #843) is full too.
   [ "$(get --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.risk? // "") == "low"
       and ((.plan.tickets[$t].risk_floor? // "low") == "low")] | all')" = true ] || return 0
-  files=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" floor --base "$pre" --head "$sha" 2>/dev/null) || return 0
+  files=$(cd "$(integration_worktree)" && "$SCRIPT_DIR/selection.sh" floor --base "$pre" --head "$sha" --learned "$RUN_DIR/learned-floor.txt" 2>/dev/null) || return 0
   extra=$(get -r --argjson ts "$tickets" '[$ts[] as $t | (.tickets[$t].evidence.risk.tests? // [])[]] | .[]')
   while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$(integration_worktree)/$f" ] || continue

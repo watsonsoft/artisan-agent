@@ -1218,6 +1218,21 @@ test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {
     "$(state_get '.tickets["1"].evidence.risk | [.risk, .judged.risk, .ran, .passed] | map(tostring) | join("|")')"
 }
 
+test_v_after_a_miss_the_verifier_tightens_and_reads_the_runs_learned_floor() { # #845
+  setup_wave
+  risk_project '{"risk": "low", "reason": "one line", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.misses = [{ticket: "9", test: "tests/x.test.sh"}]'
+  printf 'a.txt tests/x.test.sh\n' >"$RUN_DIR/learned-floor.txt"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  local prompt=; prompt=$(cat "$RUN_DIR/prompts/verify-1.1.md")
+  assert_contains "$prompt" "--tighten"
+  assert_contains "$prompt" "#9\\ missed\\ tests/x.test.sh"
+  assert_contains "$prompt" "--learned $RUN_DIR/learned-floor.txt"
+  assert_eq 'medium|low' "$(state_get '.tickets["1"].evidence.risk | [.risk, .judged.risk] | join("|")')"
+}
+
 test_v_without_a_selected_tests_command_the_verifier_is_not_asked_for_the_change_risk() {
   setup_wave
   returned_ticket

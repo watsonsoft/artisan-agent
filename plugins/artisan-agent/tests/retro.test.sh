@@ -506,6 +506,27 @@ test_a_generalising_check_is_promoted_as_a_check_and_domain_stays_with_the_proje
   case "$(cat "$ARTISAN_HOME/CODING_STANDARDS.md")" in *"Export means"*) fail "a domain lesson promoted" ;; esac
 }
 
+test_the_retro_pr_carries_the_runs_learned_floor_merged_into_the_projects_file() { # #845
+  sample_run; seed_lessons
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  printf 'src/a.sh tests/a.test.sh\nsrc/b.sh tests/a.test.sh\n' >"$RUN_DIR/learned-floor.txt"
+  echo '{"L1":"yes","L2":"yes","L3":"yes","L4":"no","L5":"yes","L6":"yes"}' >"$TEST_TMPDIR/decisions.json"
+  "$RETRO" deliver "$RUN_DIR" "$TEST_TMPDIR/decisions.json" --pr >/dev/null
+  local wt="$TEST_TMPDIR/project-wt/retro-r1"
+  assert_eq "src/a.sh tests/a.test.sh
+src/b.sh tests/a.test.sh" "$(cat "$wt/.artisan-agent/learned-floor.txt")"
+  assert_contains "$(git -C "$wt" log --format=%s main..HEAD)" "Learned floor: tests the run r1 missed"
+}
+
+test_a_run_with_a_learned_floor_and_no_kept_lessons_still_gets_a_pr_branch() { # #845
+  sample_run; seed_lessons
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  printf 'src/a.sh tests/a.test.sh\n' >"$RUN_DIR/learned-floor.txt"
+  echo '{"L1":"no","L2":"no","L3":"no","L4":"no","L5":"no","L6":"no"}' >"$TEST_TMPDIR/decisions.json"
+  "$RETRO" deliver "$RUN_DIR" "$TEST_TMPDIR/decisions.json" --pr >/dev/null
+  assert_eq "src/a.sh tests/a.test.sh" "$(git -C "$TEST_TMPDIR/origin.git" show retro/r1:.artisan-agent/learned-floor.txt)"
+}
+
 test_a_failed_delivery_leaves_the_misses_for_the_next_retro() {
   sample_run; seed_lessons
   "$RETRO" check "$RUN_DIR" >/dev/null

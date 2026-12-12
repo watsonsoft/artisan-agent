@@ -2,10 +2,12 @@
 # The selection module (ADR 0008, #793): what a change's tests are.
 #
 # Usage:
-#   selection.sh floor --base REF [--head REF]   the floor of the change base...head
+#   selection.sh floor --base REF [--head REF] [--learned FILE]
+#                                                the floor of the change base...head
 #   selection.sh index                           the test index
 #   selection.sh risk --base REF [--head REF] --ticket FILE --out FILE
 #                     [--suite CMD] [--config FILE] [--risk-floor RISK]
+#                     [--tighten REASON] [--learned FILE]
 #                                                the change risk, and the tests
 #                                                it runs (the verifier's step)
 #
@@ -19,7 +21,8 @@
 #   - is in the learned floor for a changed path: .artisan-agent/learned-floor.txt
 #     at the repo root, one "<path> <test file>" per line (# comments and
 #     blank lines skipped), where <path> is a file, or a folder ending in /
-#     that covers every path under it.
+#     that covers every path under it. --learned FILE names a second file in
+#     the same form (a run's misses, not yet in the repo's file, #845).
 # The changed paths are git diff --name-only REF...HEAD (head defaults to
 # HEAD). Only test files present in the working tree are printed. An empty
 # floor prints nothing.
@@ -47,14 +50,15 @@
 #     and a path the change touches (one of its paths, or under one), raises
 #     the risk to it, never lowers it. So does --risk-floor (low, medium or
 #     high), the ticket's own floor (plan.tickets.<t>.risk_floor: a miss's
-#     rework is high, #843).
+#     rework is high, #843). So does --tighten REASON: after a miss in the run
+#     every judgement is at least medium (#845), the reason recorded.
 #   - what runs: high runs the full suite (CMD); otherwise the extra tests,
 #     less the floor and any that aren't test files, through
 #     selected_tests_command; none when there are none. In shadow mode
 #     nothing runs.
 # It writes one JSON record to --out (and prints it): mode, risk, reason,
 # judged ({risk, reason, tests, model, cost_usd}, or null), floors (the ones
-# that applied: {area | default | ticket, risk}), floor, tests (the extra tests),
+# that applied: {area | default | ticket | tightened, risk}), floor, tests (the extra tests),
 # ran (tests, suite or none), why (when none ran), command, exit_code, passed
 # and log (the run's output, beside --out). A red run exits 0: the record
 # says so.
@@ -70,6 +74,8 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'selection.sh: %s\n' "$*" >&2; exit 1; }
 
 LEARNED_FLOOR=.artisan-agent/learned-floor.txt
+# A second learned-floor file (--learned): a run's misses, not yet in the repo.
+EXTRA_LEARNED=
 # floor's temporary files, global so the EXIT trap still sees them.
 changed=
 tests=
@@ -125,7 +131,11 @@ guard_tests() {
 # learned_tests changed-file: the learned floor's test files for the changed paths.
 learned_tests() {
   local changed=$1
-  [ -f "$LEARNED_FLOOR" ] || return 0
+  local files=() f=
+  for f in "$LEARNED_FLOOR" "$EXTRA_LEARNED"; do
+    if [ -n "$f" ] && [ -f "$f" ]; then files+=("$f"); fi
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
   awk 'NR == FNR { changed[$0] = 1; next }
     /^[[:space:]]*(#|$)/ { next }
     {
@@ -133,7 +143,13 @@ learned_tests() {
       if (t == "") next
       if (p in changed) { print t; next }
       if (p ~ /\/$/) for (c in changed) if (index(c, p) == 1) { print t; next }
-    }' "$changed" "$LEARNED_FLOOR"
+    }' "$changed" "${files[@]}"
+}
+
+# set_learned file: the --learned file, as an absolute path (the command cds to
+# the repo's root).
+set_learned() {
+  case "$1" in /*) EXTRA_LEARNED=$1 ;; *) EXTRA_LEARNED="$PWD_AT_START/$1" ;; esac
 }
 
 cmd_floor() {
@@ -142,6 +158,7 @@ cmd_floor() {
     case "$1" in
       --base) [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
       --head) [ $# -ge 2 ] || usage; head=$2; shift 2 ;;
+      --learned) [ $# -ge 2 ] || usage; set_learned "$2"; shift 2 ;;
       *) usage ;;
     esac
   done
@@ -271,14 +288,15 @@ area_floors() {
 }
 
 cmd_risk() {
-  local base= head=HEAD ticket= out= suite= config= tfloor= cfg= mode= stc= judged=null floors='[]' risk= reason=
+  local base= head=HEAD ticket= out= suite= config= tfloor= tighten= cfg= mode= stc= judged=null floors='[]' risk= reason=
   while [ $# -gt 0 ]; do
     case "$1" in
-      --base|--head|--ticket|--out|--suite|--config|--risk-floor)
+      --base|--head|--ticket|--out|--suite|--config|--risk-floor|--tighten|--learned)
         [ $# -ge 2 ] || usage
         case "$1" in
           --base) base=$2 ;; --head) head=$2 ;; --ticket) ticket=$2 ;;
           --out) out=$2 ;; --suite) suite=$2 ;; --config) config=$2 ;;
+          --tighten) tighten=$2 ;; --learned) set_learned "$2" ;;
           --risk-floor) case "$2" in low|medium|high) tfloor=$2 ;; *) usage ;; esac ;;
         esac
         shift 2 ;;
@@ -312,8 +330,9 @@ cmd_risk() {
     judged=$(judge "$base" "$head" "$ticket" "$floor_file")
     risk=$(jq -r .risk <<<"$judged") reason=$(jq -r .reason <<<"$judged")
   fi
-  floors=$(jq -c --argjson a "$(area_floors "$changed" "$cfg")" --arg tf "$tfloor" \
-    '. + $a + (if $tf == "" then [] else [{ticket: "risk_floor", risk: $tf}] end)' <<<"$floors")
+  floors=$(jq -c --argjson a "$(area_floors "$changed" "$cfg")" --arg tf "$tfloor" --arg tg "$tighten" \
+    '. + $a + (if $tf == "" then [] else [{ticket: "risk_floor", risk: $tf}] end)
+      + (if $tg == "" then [] else [{tightened: $tg, risk: "medium"}] end)' <<<"$floors")
   # A floor raises the risk, never lowers it.
   local rec=
   rec=$(jq -n --arg m "$mode" --arg r "$risk" --arg why "$reason" --argjson j "$judged" --argjson fl "$floors" \
@@ -323,7 +342,7 @@ cmd_risk() {
     | ([$fl[] | select((.risk | rank) > ($r | rank))] | max_by(.risk | rank)) as $up
     | {mode: $m,
        risk: (if $up then $up.risk else $r end),
-       reason: (if $up then "\($why); raised to \($up.risk) by \(if $up.area then "the area \($up.area)'"'"'s" else "the ticket'"'"'s" end) risk floor" else $why end),
+       reason: (if $up then "\($why); raised to \($up.risk) by \(if $up.area then "the area \($up.area)'"'"'s risk floor" elif $up.tightened then "a miss earlier in the run: \($up.tightened)" else "the ticket'"'"'s risk floor" end)" else $why end),
        judged: $j, floors: $fl, floor: $floor,
        tests: [($j.tests // [])[] | select(. as $t | ($all | split("\n") | index($t)) and ($floor | index($t) | not))] | unique}')
   local ran=none why= command= rc=0 log="${out%.json}.log"

@@ -301,7 +301,7 @@ base_ref() {
 
 project_lessons() { # worktree-making, one commit per lesson, one PR
   local ids=$1 pr=$2 wt= branch= base= id= lf= path= n=0 voice_note=""
-  [ -n "$ids" ] || [ "${PRODUCT_MOVE:-0}" = 1 ] || return 0
+  [ -n "$ids" ] || [ "${PRODUCT_MOVE:-0}" = 1 ] || [ -s "$RD/learned-floor.txt" ] || return 0
   branch="retro/$RUN"; wt="$(dirname "$MAIN")/$(basename "$MAIN")-wt/retro-$RUN"
   if [ ! -d "$wt" ]; then
     base=$(base_ref)
@@ -326,6 +326,15 @@ project_lessons() { # worktree-making, one commit per lesson, one PR
       commit_in "$wt" "$(printf 'Voice default: take the plugin default voice rules (run %s)\n\nReplaces only the default block and its version; the own rules are untouched.' "$RUN")" VOICE_STANDARDS.md
       mark voice-default:product project "$branch"; voice_note="Voice default: the project's default block is replaced with the plugin's current version; the own rules are untouched."
     fi
+  fi
+  # The run's learned floor (#845): the tests its misses showed, per path.
+  if [ -s "$RD/learned-floor.txt" ] && ! delivered learned-floor project; then
+    mkdir -p "$wt/.artisan-agent"
+    { [ ! -f "$wt/.artisan-agent/learned-floor.txt" ] || cat "$wt/.artisan-agent/learned-floor.txt"; cat "$RD/learned-floor.txt"; } \
+      | awk '!seen[$0]++' >"$wt/.artisan-agent/learned-floor.txt.new"
+    mv "$wt/.artisan-agent/learned-floor.txt.new" "$wt/.artisan-agent/learned-floor.txt"
+    commit_in "$wt" "$(printf 'Learned floor: tests the run %s missed, by path\n\nselection.sh floor reads .artisan-agent/learned-floor.txt (ADR 0008).' "$RUN")" .artisan-agent/learned-floor.txt
+    mark learned-floor project "$branch"
   fi
   if [ "$(git -C "$wt" rev-list --count "$(base_ref)..HEAD" 2>/dev/null || echo 0)" = 0 ]; then
     git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true

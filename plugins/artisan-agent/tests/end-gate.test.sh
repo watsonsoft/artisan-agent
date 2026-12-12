@@ -1369,6 +1369,27 @@ test_a_red_end_suite_after_selection_merges_names_the_ticket_and_records_the_mis
   assert_eq "$M3" "$(git -C "$wt" rev-parse HEAD)"
 }
 
+# A miss tightens the run (#845): the missed test joins the run's learned
+# floor for each path the ticket's merge changed.
+test_a_miss_adds_the_missed_test_to_the_runs_learned_floor_for_the_tickets_paths() {
+  suite_ready 'if [ -f t2.txt ] && [ ! -f fixed.txt ]; then echo "FAIL t1.txt: test_one"; exit 1; fi'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '
+    .tickets["1"].suite = {passed: true, scope: "full"}
+    | .tickets["2"].suite = {passed: true, scope: "selection"}
+    | .tickets["3"].suite = {passed: true, scope: "selection"}'
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "2" "$(state_get '.misses[0].ticket')"
+  assert_eq "t2.txt t1.txt" "$(cat "$RUN_DIR/learned-floor.txt")" "<path> <test file>"
+  assert_eq 1 "$(state_get '.misses[0].learned')"
+}
+
+test_a_miss_naming_no_test_file_adds_nothing_to_the_learned_floor() {
+  miss_ready
+  "$E" open "$RUN_DIR" >/dev/null 2>&1
+  assert_eq 1 "$(state_get '.misses | length')"
+  [ ! -s "$RUN_DIR/learned-floor.txt" ] || fail "learned a test that is no file here"
+}
+
 test_a_red_end_suite_with_no_selection_merge_is_not_a_miss() {
   suite_ready 'exit 1'
   "$E" open "$RUN_DIR" >/dev/null 2>&1
