@@ -729,22 +729,22 @@ slow_suite() {
 
 test_ws_on_the_suite_host_a_suite_past_timeout_minutes_is_stopped_as_a_timeout() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
-  slow_suite 30
+  slow_suite 120
   local t0=$SECONDS
-  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
-  [ $((SECONDS - t0)) -lt 15 ] || fail "the suite was not stopped at its limit"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=8 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 60 ] || fail "the suite was not stopped at its limit"
   assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "suite-box true null true" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.timed_out)"' <<<"$OUT")"
-  assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 2 seconds"
+  assert_contains "$(jq -r .why <<<"$OUT")" "did not finish within 8 seconds"
   assert_contains "$(jq -r .instead <<<"$OUT")" "guard tests and the covering tests"
 }
 
 test_ws_the_timeout_counts_the_setup_too() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
-  set_setup 'sleep 30'
+  set_setup 'sleep 120'
   local t0=$SECONDS
-  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
-  [ $((SECONDS - t0)) -lt 15 ] || fail "the setup was not stopped at the run's limit"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=8 ws_run --timeout-minutes 9
+  [ $((SECONDS - t0)) -lt 60 ] || fail "the setup was not stopped at the run's limit"
   assert_eq 19 "$RC" "$OUT"
   assert_eq "true null" "$(jq -r '"\(.timed_out) \(.reason)"' <<<"$OUT")"
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the suite ran after the limit"

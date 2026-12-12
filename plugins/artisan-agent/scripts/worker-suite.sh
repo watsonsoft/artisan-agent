@@ -280,8 +280,10 @@ cmd_run() {
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" "$limit" || rc=$?
     unset ARTISAN_COLLECT_DIR ARTISAN_COLLECT_GLOB
     case "$rc" in
-      # 124 before the limit is up is the suite's own exit status (its own timeout fired): red
-      124) [ -z "$limit" ] || [ $(( $(date +%s) - started )) -lt "$limit" ] || { [ -z "$SHADOW_DIR" ] || rm -rf "$SHADOW_DIR"; timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
+      # 124 well before the limit is up is the suite's own exit status (its own timeout fired): red.
+      # The timer counts monotonic seconds and this check counts wall-clock seconds, and the two
+      # differ by a second or two on a loaded host (#852), so the last 2 seconds count as the limit.
+      124) [ -z "$limit" ] || [ $(( $(date +%s) - started + 2 )) -lt "$limit" ] || { [ -z "$SHADOW_DIR" ] || rm -rf "$SHADOW_DIR"; timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
       "$REMOTE_SETUP_FAILED") why=$(grep '^setup: ' "$log" | tail -1); reason=setup ;;
       255) why="the ssh link to $host failed during the run" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;

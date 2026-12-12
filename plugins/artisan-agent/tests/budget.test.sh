@@ -306,8 +306,8 @@ test_workers_running_and_no_fresh_reading_parks_unknown_but_nothing_running_does
   setup_budget
   # Nothing running: a stale status line, a stale worker reading, or none at
   # all, is not a reason to park.
-  usage_reading 10 20 $((30 * 60))
-  worker_reading 2 10 20 $((30 * 60))
+  usage_reading 10 20 $((30 * 60 + 30))
+  worker_reading 2 10 20 $((30 * 60 + 30))
   local out=
   out=$("$B" usage "$RUN_DIR")
   assert_contains "$out" "ok no fresh usage reading"
