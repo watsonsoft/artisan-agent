@@ -2,7 +2,8 @@
 # runner picker, pool forcing and macOS input. These test this repo's CI, not
 # the plugin, so they live here at repo level and don't ship in the plugin.
 # Run them with the plugin's harness: plugins/artisan-agent/tests/run.sh tests
-# (the Linux job's first shard does). Static checks on the workflow file.
+# (the Linux job's first shard does, and a recorded check in
+# CODING_STANDARDS.md). Static checks on the workflow file.
 # Bash 3.2-safe: grep and awk only.
 
 REPO_ROOT=$(cd "$PLUGIN_ROOT/../.." && pwd)
@@ -226,4 +227,15 @@ test_the_tests_input_is_declared_empty_by_default_and_runs_the_selection_through
 test_an_empty_tests_input_runs_the_sharded_suite_and_a_selection_runs_in_shard_one_only() {
   assert_eq 2 "$(grep -c -e '-z "\$TESTS"' "$WORKFLOW")" "both test steps branch on an empty input"
   assert_eq 2 "$(grep -c -e '\${{ matrix.shard }} = 1' "$WORKFLOW")" "both run a selection in shard 1 only"
+}
+
+# --- the recorded checks run these tests too (#821) ---
+
+# CI alone running them let hand-in and a local merge gate pass a broken one.
+# The command is the Linux job's, so checks.sh unrecorded-jobs can match it.
+test_a_recorded_check_runs_this_repos_own_tests() {
+  local recorded=""
+  recorded=$("$PLUGIN_ROOT/scripts/checks.sh" list --dir "$REPO_ROOT")
+  grep -qx 'bash plugins/artisan-agent/tests/run.sh tests' <<<"$recorded" \
+    || fail "no recorded check runs the repo-level tests/: $recorded"
 }

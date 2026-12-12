@@ -18,6 +18,7 @@ Things that must always come back to the Artisan. Only the Artisan changes this 
 ## Checks
 
 - `bash plugins/artisan-agent/tests/run.sh -j 8`: proven to fail on 2026-11-19, breaking: an `exit 1` appended to plugins/artisan-agent/scripts/state.sh (runs_locally: always)
+- `bash plugins/artisan-agent/tests/run.sh tests`: proven to fail on 2026-12-12, breaking: `fail-fast: false` set to `true` in .github/workflows/script-tests.yml
 
 ## Conventions
 
