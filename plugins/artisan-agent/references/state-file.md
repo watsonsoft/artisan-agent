@@ -19,6 +19,7 @@ The state file is the record of a run's plan, progress and evidence that lets an
       workers/<id>.<n>/            per session: runner.pid, session.pgid, prompt.md, output.json, logs (scripts/README.md)
       prompts/<id>.<n>.md          the prompt wave.sh or verify.sh wrote for each session (verify-<t>.<v>.criteria.json: a verifier's criteria)
       prompts/<ticket>.<n>.failure.md  a retry's failure evidence from attempt n-1, also in its prompt
+      prompts/<ticket>.<n>.from        the branch head attempt n's unverified work starts after; an attempt handed a vanished one's work keeps that one's (#833)
       verify/<ticket>.<n>.evidence.json  the evidence contract verify.sh judge built for attempt n; <ticket>.<n>.comment.md, posted on a fail
       merges/<ticket>.<n>.suite.log  the full suite's output after merging; <ticket>.comment.md, the evidence posted
       workers/orchestrator-w<w>.<n>/transcript.path  the orchestrator's transcript (its SessionStart hook), for drain.sh check

@@ -544,6 +544,35 @@ EOF2
   assert_contains "$(cat "$RUN_DIR/workers/1.2/prompt.md")" "- It left no commits on agent/1."
 }
 
+# three_attempts: the run allows each ticket a third attempt.
+three_attempts() {
+  jq '.plan.attempts_per_ticket = 3' "$RUN_DIR/state.json" >"$TEST_TMPDIR/state.json"
+  cp "$TEST_TMPDIR/state.json" "$RUN_DIR/state.json"
+}
+
+# A retry that verified and vanished too leaves the work still to verify.
+test_a_second_vanished_attempt_leaves_the_first_ones_work_to_verify() {
+  setup_waves 3 1
+  three_attempts
+  printf 'VANISH="1 2"\n' >"$WAVES/ticket-1"
+  run_wave 1
+  assert_eq "merged 3" "$(status_of 1) $(state_get '.tickets["1"].attempts')"
+  assert_contains "$(cat "$RUN_DIR/workers/1.3/prompt.md")" "The branch holds its work. Verify it first"
+}
+
+# The commits of an attempt that failed are not the vanished one's work.
+test_a_vanished_attempt_that_added_nothing_to_a_failed_one_is_an_ordinary_retry() {
+  setup_waves 3 1
+  three_attempts
+  cat >"$WAVES/ticket-1" <<'EOF2'
+FAIL=1
+[ "$n" != 2 ] || { w="$(dirname "$ARTISAN_RESULT_FILE")/../workers/$t.$n"; kill -KILL "$(cat "$w/runner.pid")"; kill -KILL 0; }
+EOF2
+  run_wave 1
+  assert_eq "merged 3" "$(status_of 1) $(state_get '.tickets["1"].attempts')"
+  case "$(cat "$RUN_DIR/workers/1.3/prompt.md")" in *"Verify it first"*) fail "told to verify a failed attempt's work" ;; esac
+}
+
 # #2 waited on #1 while #1 was in flight, then went once #1 failed (#708).
 # When #1 retries, its brief says #2 merged since its last attempt; #3,
 # which merged too but shares no files with #1, isn't named.

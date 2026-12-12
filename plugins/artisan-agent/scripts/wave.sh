@@ -1561,16 +1561,23 @@ EOF
   # The last attempt vanished (also one requeued after a host restart, which is
   # no failure) after committing (#833): the retry verifies that work before it
   # builds anything. A steered attempt is not one: its notes change the work.
-  local holds_work=
+  # .from is the branch head past which the work is unverified: this attempt's
+  # start, or the vanished attempt's whose work it was handed.
+  mkdir -p "$RUN_DIR/prompts"
+  local holds_work= from= since=
+  from=$(git -C "$MAIN" rev-parse "refs/heads/$branch")
+  since=$(cat "$RUN_DIR/prompts/$t.$((n - 1)).from" 2>/dev/null) || since=
   case "${prev_cls:-}" in
     "failed vanished"*)
-      if [ ! -f "$RUN_DIR/results/$t.$((n - 1)).result.json" ] && [ ! -f "$RUN_DIR/steering/$t.$((n - 1)).json" ] \
-        && [ "$(git -C "$MAIN" rev-list --count --no-merges "refs/heads/$branch" "^$base")" -gt 0 ]; then
+      if [ ! -f "$RUN_DIR/results/$t.$((n - 1)).result.json" ] && [ ! -f "$RUN_DIR/steering/$t.$((n - 1)).json" ] && [ -n "$since" ] \
+        && [ "$(git -C "$MAIN" rev-list --count --no-merges "$from" "^$since" "^$base")" -gt 0 ]; then
         holds_work=1
+        from=$since
         printf -- '- The last attempt vanished (its runner was gone, with no result) after committing to %s. The branch holds its work. Verify it first; do not rebuild it. Run the floor: %s floor --base %s --head HEAD --learned %s, and run the test files it prints. Then check git diff %s...HEAD against every acceptance criterion. When the floor passes and the branch covers them all, build nothing: go on to the review and the evidence record. Build, test-first, only what is missing or red. Invoke the tdd and code-review skills all the same: the verifier requires both.\n' \
           "$branch" "$SCRIPT_DIR/selection.sh" "$base" "$RUN_DIR/learned-floor.txt" "$base" >>"$prompt"
       fi ;;
   esac
+  printf '%s\n' "$from" >"$RUN_DIR/prompts/$t.$n.from"
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
       "$attempts_allowed" "$last_failure" >>"$prompt"
