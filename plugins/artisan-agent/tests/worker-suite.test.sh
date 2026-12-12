@@ -828,7 +828,7 @@ test_ws_selection_off_runs_the_full_suite() {
 
 test_ws_no_command_recorded_runs_the_full_suite() {
   selection_project 'test_selection: on'
-  sed -i '/selected_tests_command/d' "$P/.artisan-agent/config.yml"; git -C "$P" commit -qam nocmd; git -C "$W" merge -q --no-edit main
+  sed -i.bak '/selected_tests_command/d' "$P/.artisan-agent/config.yml"; rm "$P/.artisan-agent/config.yml.bak"; git -C "$P" commit -qam nocmd; git -C "$W" merge -q --no-edit main
   ws_run --base main
   assert_eq 0 "$RC" "$OUT"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the full suite did not run"

@@ -83,7 +83,7 @@ test_prove_results_reports_missing_and_unattributed_results() {
   local rc=0 out=
   out=$("$PS" prove-results --test tests/a.sh --results 'nowhere/*.xml' --break "$BRK" -- bash suite.sh) || rc=$?
   [ "$rc" -eq 7 ] || fail "expected no-results (7), got $rc: $out"
-  sed -i 's/file=\\"$f\\" //' suite.sh; git commit -qam nofile
+  sed -i.bak 's/file=\\"$f\\" //' suite.sh; rm suite.sh.bak; git commit -qam nofile
   rc=0; out=$("$PS" prove-results --test tests/a.sh --results 'reports/*.xml' --break "$BRK" -- bash suite.sh) || rc=$?
   [ "$rc" -eq 8 ] || fail "expected unattributed (8), got $rc: $out"
 }

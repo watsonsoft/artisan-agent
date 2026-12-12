@@ -60,7 +60,7 @@ test_a_failed_test_outside_the_selection_is_a_shadow_miss_with_its_test_and_tick
 test_a_failed_test_inside_the_selection_is_no_miss() {
   seed_repo
   junit
-  sed -i 's|<testcase name="exports" time="1.5"/>|<testcase name="exports" time="1.5"><failure/></testcase>|' results/junit.xml
+  sed -i.bak 's|<testcase name="exports" time="1.5"/>|<testcase name="exports" time="1.5"><failure/></testcase>|' results/junit.xml; rm results/junit.xml.bak
   shadow || fail "shadow failed"
   assert_eq '["tests/billing.test.sh","tests/slow.test.sh"]' "$(jq -c '[.misses[].test]' "$TEST_TMPDIR/shadow.json")"
   assert_eq '["tests/billing.test.sh","tests/export.test.sh","tests/slow.test.sh"]' "$(jq -c .failed "$TEST_TMPDIR/shadow.json")" "the selection's own failure is still a failure"
