@@ -2,6 +2,21 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.21.0 (2026-12-11)
+
+Project setup that reaches outside the repo, build proof for the design stage, and runs that survive a host restart, from run p567-1211.
+
+- **Changes outside the repo:** project setup shows the GitHub settings, branch ruleset, secrets and runner flags it would change, and applies only the ones you approve by id. It manages one ruleset of its own, can create the repo and push to it, and flags unprotected deploy jobs (#558).
+- **Setup hands off to CI:** project setup writes upstream's setup files itself, runs `/artisan-agent:ci` in the setup worktree so the CI harness lands in the same PR, and asks question 4 after the Agent standards repo is known (#559). A rerun rewrites old config keys, moving `ci_gate.fallback_host` to this machine's `host.json` (#561). With an Agent standards repo named, it trims keys equal to the plugin default (#568).
+- **Machine setup:** drafts a starter Agent standards repo (#560) and honours `ARTISAN_HOME` for the individual home (#803).
+- **CI work flagged early:** the pipeline marks CI tickets as it writes them, so they go first in every plan (#562).
+- **Build proof:** a UI ticket stores a built screenshot for each changed journey step, and the verifier counts it for its criterion (#333). The slice gate shows each design screenshot beside the built one (#334). `design.sh capture` commits a design's screenshots (#382), and `design.sh` opens its ticket through `tracker.sh` (#368). The verifier runs a UI ticket's page scripts when node is present (#268).
+- **Advisory reviews at the end gate:** skills from other plugins can review the run's diff read-only, within a budget, and their findings appear as sections of the end gate packet (#320).
+- **One chat by default:** the Run chat no longer runs a recurring sweep (#321).
+- **Runs that survive a restart:** an orchestrator parked on CI exits once nothing in flight can progress, so the park can be cleared without killing it (#823). Workers killed along with their orchestrator are requeued without using an attempt (#824). Scripts judge a worker ended by its runner pid (#805).
+- **Merge gates:** automatic quarantine writes the template quarantine format (#806), and a flaky gate on an urgent merge is reported (#807).
+- **Fixes:** tests hold a lock without a fixed `sleep 60` (#804); owner-specific text and tests are gone from the plugin (#563); the config trim runs on macOS, where it used GNU-only `sed` and `awk -v` (#568).
+
 ## 0.20.0 (2026-12-11)
 
 Merge gates and tests that hold up under load, from run p567-1210.
