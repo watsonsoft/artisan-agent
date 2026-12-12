@@ -12,7 +12,7 @@
 #                                                it runs (the verifier's step)
 #   selection.sh shadow --base REF [--head REF] --ticket T --out FILE
 #                       [--root DIR] [--results GLOB] [--also TEST]...
-#                       [--config FILE] [--learned FILE]
+#                       [--mode MODE] [--config FILE] [--learned FILE]
 #                                                shadow mode's comparison
 #                                                (a stage's selection against
 #                                                the full suite's results)
@@ -80,8 +80,9 @@
 # a miss, {test, ticket}. A failure with no file can't be placed: it is
 # listed in unattributed, and counts as no miss. With no test_results, no
 # file matching, or a file that isn't JUnit XML, nothing is compared: measured
-# is false and why starts "not measured". With test_selection not shadow it
-# records mode only (measured null). The record, to --out and printed:
+# is false and why starts "not measured". With test_selection not shadow (the
+# config's, or --mode MODE, a run's override of it) it records mode only
+# (measured null). The record, to --out and printed:
 # mode, ticket, measured, why, selection, files (the results files read),
 # results ([{file, name, outcome, time}]), failed (the test files that
 # failed), misses, unattributed. Exit status as for the others.
@@ -431,14 +432,14 @@ print(json.dumps({"results": out}))
 }
 
 cmd_shadow() {
-  local base= head=HEAD ticket= out= root= results= config= cfg= mode= glob= f= sel= rec= read= why=
+  local base= head=HEAD ticket= out= root= results= config= cfg= mode= modeflag= sel= rec= read= why=
   local -a also=() files=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --base|--head|--ticket|--out|--root|--results|--config|--also|--learned)
+      --base|--head|--ticket|--out|--root|--results|--config|--also|--learned|--mode)
         [ $# -ge 2 ] || usage
         case "$1" in
-          --base) base=$2 ;; --head) head=$2 ;; --ticket) ticket=$2 ;; --out) out=$2 ;;
+          --base) base=$2 ;; --head) head=$2 ;; --ticket) ticket=$2 ;; --out) out=$2 ;; --mode) modeflag=$2 ;;
           --root) root=$2 ;; --results) results=$2 ;; --config) config=$2 ;;
           --also) also+=("$2") ;; --learned) set_learned "$2" ;;
         esac
@@ -450,7 +451,7 @@ cmd_shadow() {
   case "$out" in /*) ;; *) out="$PWD_AT_START/$out" ;; esac
   case "$root" in "") root=$PWD ;; /*) ;; *) root="$PWD_AT_START/$root" ;; esac
   cfg=$("$SCRIPT_DIR/config.sh" show ${config:+--file "$config"}) || die "could not read the project config"
-  mode=$(jq -r '.test_selection | tostring' <<<"$cfg")
+  mode=${modeflag:-$(jq -r '.test_selection | tostring' <<<"$cfg")}
   if [ "$mode" != shadow ]; then
     jq -n --arg m "$mode" --arg t "$ticket" '{mode: $m, ticket: $t, measured: null, why: "not in shadow mode"}' | tee "$out"
     return 0
