@@ -384,6 +384,81 @@ def stages_facts(path):
             "tool_failures_by_ticket": v.get("tool_failures_by_ticket") or {}}
 
 
+FIXES = {
+    "learned-floor": "a learned-floor path: the missed test runs for any later change to the paths that merge changed",
+    "area-floor": "a tighter area risk floor: the ticket's area judged at least medium, so its tests run",
+    "judgement-prompt": "a judgement prompt change: the risk judge's brief names what made this change look low risk",
+}
+
+
+def miss_fix(m):
+    """The fix proposed for one miss. A real miss that learned paths gets a
+    learned-floor path; a shadow miss, which names no merge, a tighter area
+    floor; a real miss that learned none, a judgement prompt change."""
+    if m["kind"] == "real":
+        kind = "learned-floor" if m.get("learned") else "judgement-prompt"
+    else:
+        kind = "area-floor"
+    return {"kind": kind, "text": FIXES[kind]}
+
+
+def earlier_misses(history_path, project, run):
+    """The miss count of the latest earlier run of this project in the
+    satisfaction record, or None when it has none."""
+    got = None
+    for h in lines(history_path) if history_path else []:
+        if h.get("type", "answers") != "answers" or h.get("project") != project or h.get("run") == run:
+            continue
+        c = ((h.get("facts") or {}).get("selection") or {}).get("count")
+        if isinstance(c, int):
+            got = c
+    return got
+
+
+def selection_facts(s, merged, history_path=None):
+    """The misses of test selection (#847): real ones (the end gate's suite
+    went red after selection merges) and shadow ones (a failed test outside
+    the selection shadow mode would have run), the share of merged tickets with
+    one, and the minutes saved: the time of the tests outside the selection,
+    from the per-test times shadow mode read from test_results."""
+    misses = []
+    for m in s.get("misses") or []:
+        misses.append({"kind": "real", "test": m.get("test"), "tickets": [str(m["ticket"])] if m.get("ticket") is not None else [],
+                       "learned": m.get("learned") or 0})
+    for m in s.get("shadow_misses") or []:
+        misses.append({"kind": "shadow", "test": m.get("test"), "tickets": [str(t) for t in m.get("tickets") or []]})
+    for m in misses:
+        m["fix"] = miss_fix(m)
+    hit = set(t for m in misses for t in m["tickets"])
+    seconds, seen, measured = 0.0, set(), False
+    for n, t in sorted((s.get("tickets") or {}).items()):
+        sh = t.get("shadow")
+        if not isinstance(sh, dict) or sh.get("measured") is not True:
+            continue
+        key = str(sh.get("ticket") or n)  # one comparison per gate, shared by its tickets
+        if key in seen:
+            continue
+        seen.add(key)
+        measured = True
+        sel = set(sh.get("selection") or [])
+        seconds += sum(float(r.get("time") or 0) for r in sh.get("results") or [] if r.get("file") not in sel)
+    count = len(misses)
+    mode = ((s.get("plan") or {}).get("config") or {}).get("test_selection") or "on"
+    before = earlier_misses(history_path, s.get("repo") or "unknown", s.get("run_id"))
+    return {
+        "count": count,
+        "real": len([m for m in misses if m["kind"] == "real"]),
+        "shadow": len([m for m in misses if m["kind"] == "shadow"]),
+        "tickets_with_miss": len(hit),
+        "miss_rate": (round(100.0 * len(hit & set(merged)) / len(merged)) if merged else None),
+        "minutes_saved": (num(seconds / 60.0) if measured else None),
+        "minutes_saved_why": (None if measured else "not measured: no test_results, so no per-test times were read"),
+        "misses": misses,
+        "previous_count": before,
+        "recommend_shadow": mode != "shadow" and count + (before or 0) > 1,
+    }
+
+
 def facts(state_path, jobs_md, actions_path=None, misses_path=None, history_path=None, denied_path=None, stages_path=None):
     s = load(state_path)
     jobs = job_focuses(jobs_md)
@@ -484,6 +559,7 @@ def facts(state_path, jobs_md, actions_path=None, misses_path=None, history_path
         "artisan_wait": artisan_wait(s),
         "open_decision_wait": open_decision_wait(s),
         "stages": stages_facts(stages_path),
+        "selection": selection_facts(s, merged, history_path),
     }
 
 
@@ -631,6 +707,36 @@ def money(x):
     return "n/a" if x is None else "$%.2f" % float(x)
 
 
+def selection_cell(sel):
+    if not sel["count"]:
+        return "none"
+    rate = ("%s%% of merged tickets" % sel["miss_rate"]) if sel["miss_rate"] is not None else "no merged tickets"
+    return "%d (%d real, %d shadow), %s" % (sel["count"], sel["real"], sel["shadow"], rate)
+
+
+def saved_cell(sel):
+    if sel["minutes_saved"] is None:
+        return sel["minutes_saved_why"] or "not measured"
+    return "%s minutes, estimated from the per-test times in test_results" % sel["minutes_saved"]
+
+
+def miss_lines(sel):
+    """The round's judgement calls for the run's misses: one proposed fix
+    each, and the shadow recommendation."""
+    out = ["### Selection misses", ""]
+    for i, m in enumerate(sel["misses"], 1):
+        who = "ticket %s" % ", ".join(m["tickets"]) if m["tickets"] else "no ticket named"
+        out.append("%d. **M%d** %s miss: %s (%s). Fix it with %s?" % (
+            i, i, m["kind"].capitalize(), m["test"], who, m["fix"]["text"]))
+        out.append("   Recommend: yes")
+    if sel["recommend_shadow"]:
+        before = sel.get("previous_count") or 0
+        out += ["", "More than one miss over the last two runs (%d here, %d before). "
+                "Recommend `test_selection: shadow`: every gate runs the full suite and compares it with the selection, so misses show without costing a red gate."
+                % (sel["count"], before)]
+    return out + [""]
+
+
 def signals_table(f):
     a = f["actions"]
     if a["total"]:
@@ -658,8 +764,10 @@ def signals_table(f):
           if f["hours"] else "%d merged" % f["merged"])
     cost = "%s per merged ticket (run %s against an estimate of %s)" % (
         money(f["cost_per_merged_usd"]), money(f["cost_usd"]), money(f["estimate_usd"]))
+    sel = f.get("selection")  # facts from before #847 have none
+    extra = [] if not sel else [("Selection misses", selection_cell(sel)), ("Minutes saved by selection", saved_cell(sel))]
     rows = [("Focus shares", focus), ("Rubber-stamp rate", rubber), ("Leverage", lev),
-            ("Throughput", tp), ("Waited on the Artisan", waited_cell(f)), ("Cost per merged ticket", cost)]
+            ("Throughput", tp), ("Waited on the Artisan", waited_cell(f)), ("Cost per merged ticket", cost)] + extra
     return "| Signal | This run |\n|---|---|\n" + "\n".join("| %s | %s |" % r for r in rows)
 
 
@@ -780,6 +888,8 @@ def render(checked_path, facts_path, questions_path, motivation_path=None):
             if l.get("alternative"):
                 out.append("   Strongest alternative: %s" % l["alternative"])
         out.append("")
+    if (f.get("selection") or {}).get("misses") or (f.get("selection") or {}).get("recommend_shadow"):
+        out += miss_lines(f["selection"])
     out += ["### Signals", "", signals_table(f), ""]
     if "merge_gates" in f:  # facts from before #199 have none
         out += [gate_costs_table(f["merge_gates"], f["artisan_wait"]), ""]
