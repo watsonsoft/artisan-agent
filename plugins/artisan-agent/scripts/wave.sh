@@ -2054,11 +2054,14 @@ gate_shadow() {
 # integration worktree before a local gate, so the gate's results are its own
 # and not an earlier gate's.
 shadow_clear() {
-  local tsel= glob=
+  local tsel= glob= f=
   fields tsel glob -- '[(.plan.config.test_selection // "on"), (.plan.config.test_results // "")]'
   [ "$tsel" = shadow ] && [ -n "$glob" ] || return 0
   # shellcheck disable=SC2086
-  ( cd "$(integration_worktree)" && shopt -s nullglob && set -- $glob && { [ $# -eq 0 ] || rm -f -- "$@"; } ) || true
+  # Only files git doesn't track: a committed fixture the glob matches stays.
+  ( cd "$(integration_worktree)" && shopt -s nullglob && for f in $glob; do
+      git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || rm -f -- "$f"
+    done ) || true
 }
 
 # finish_merge ticket attempt worktree pre wait: the merge gate for the merge

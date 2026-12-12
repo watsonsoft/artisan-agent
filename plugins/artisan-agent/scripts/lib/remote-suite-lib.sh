@@ -152,8 +152,8 @@ local_suite() {
   # are kept in ARTISAN_COLLECT_DIR, since the clone is removed.
   if [ -n "${ARTISAN_COLLECT_DIR:-}" ] && [ -n "${ARTISAN_COLLECT_GLOB:-}" ]; then
     # shellcheck disable=SC2086
-    ( cd "$d/w" && shopt -s nullglob && set -- $ARTISAN_COLLECT_GLOB && [ $# -eq 0 ] \
-        || tar -cf - "$@" | tar -xf - -C "$ARTISAN_COLLECT_DIR" ) >/dev/null 2>&1 || true
+    ( cd "$d/w" && shopt -s nullglob && set -- $ARTISAN_COLLECT_GLOB \
+        && { [ $# -eq 0 ] || tar -cf - "$@" | tar -xf - -C "$ARTISAN_COLLECT_DIR"; } ) >/dev/null 2>&1 || true
   fi
   rm -rf "$d"
   return "$rc"

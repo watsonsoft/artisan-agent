@@ -229,6 +229,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `review_gates` | `[]` |
 | `end_gate` | absent: the end gate is not open |
 | `misses` | absent: no miss (#843). `[{ticket, test, tests, caught_at: "end", tip, good, merges, merge_commit, log, rework, at}]`: a red end-gate suite after selection merges, split to the ticket whose merge fails it; `rework` is the rework ticket filed for it; `learned` (#845) is how many `<path> <test>` lines it added to the run's `learned-floor.txt` (the run folder; the retro PR lands it as `.artisan-agent/learned-floor.txt`). With a miss recorded, the verifier passes `selection.sh risk --tighten` (judgements at least medium, reason recorded) and no local merge gate selects |
+| `shadow_misses` | absent: none (#846). `[{test, tickets}]`: with `test_selection: shadow`, a local merge gate's failed test outside the selection it would have run (`wave.sh` `gate_shadow`, from the JUnit files `test_results` names), one per test per gate, with the gate's tickets. A shadow miss gates nothing. The gate's `shadow-miss` event names the tests, and each of the gate's tickets has the comparison as `tickets.<t>.shadow` (`{mode, ticket, measured, why?, selection, files, results, failed, misses, unattributed}`; `measured: false` with a `why` starting "not measured" when there are no results) |
 | `end_gate.suite` | absent: the full suite has not run on the integration tip (`{tip, command, passed, log, at}`, set by `end-gate.sh suite` and `open`; `cut` wants `passed` for the current tip and `suite_command`; #840) |
 | `end_gate.remote_cleanup` | absent: not approved, so no branch on the remote is deleted (`{approved}`, set by `end-gate.sh approve`; #649) |
 | `overrun_gates` | `[]`: no overrun gate opened |
@@ -338,7 +339,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `gate-opened` with `kind: "exception"` (or `"end"`)
 - the end gate's `advisory-review` (`n`, `skill`, `status`: done or not-run, `cost_usd`, also added to `costs.orchestrator_usd`), one per advisory skill `end-gate.sh open` ran or left out (#320)
 - the end gate's `end-gate-approved`, and `kept-cards-filed` (`issue`, `cards`, `left_out`) when approving it filed the run's kept-cards ticket (#426; also `end_gate.kept_cards`: `{issue, cards, left_out, at}`)
-- `pr-boundary-changed` (`from`, `to`, `by`; `end-gate.sh boundary --set`, #614), `end-suite` (`tip`, `passed`, `log`; #840), `end-split` (`sha`, `passed`, `log`) and `miss` (`ticket`, `test`, `caught_at`, `merge_commit`; #843), `pr-cut` and `run-ended` (`references/end-gate.md`)
+- `pr-boundary-changed` (`from`, `to`, `by`; `end-gate.sh boundary --set`, #614), `end-suite` (`tip`, `passed`, `log`; #840), `end-split` (`sha`, `passed`, `log`) `miss` (`ticket`, `test`, `caught_at`, `merge_commit`; #843), `shadow-miss` (`tickets`, `tests`, `sha`; #846), `pr-cut` and `run-ended` (`references/end-gate.md`)
 - `end-gate-setup-failed` (`n`, `branch`, `command`, `exit`, `stderr`, `decision`: a PR's `worktree_setup` failed at the end gate, #182)
 - `integration-setup-failed` (`branch`, `worktree`, `command`, `exit`, `stderr`: the run's `worktree_setup` failed in a new integration worktree at `wave.sh start`, which removed the worktree, and the branch if it made it, and exited 6, #252)
 - `gate-redirected`

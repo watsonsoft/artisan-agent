@@ -281,7 +281,7 @@ cmd_run() {
     unset ARTISAN_COLLECT_DIR ARTISAN_COLLECT_GLOB
     case "$rc" in
       # 124 before the limit is up is the suite's own exit status (its own timeout fired): red
-      124) [ -z "$limit" ] || [ $(( $(date +%s) - started )) -lt "$limit" ] || { timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
+      124) [ -z "$limit" ] || [ $(( $(date +%s) - started )) -lt "$limit" ] || { [ -z "$SHADOW_DIR" ] || rm -rf "$SHADOW_DIR"; timed_out "$host" "$sha" "$cmd" "$log" "$limit" "$started"; return; } ;;
       "$REMOTE_SETUP_FAILED") why=$(grep '^setup: ' "$log" | tail -1); reason=setup ;;
       255) why="the ssh link to $host failed during the run" ;;
       "$REMOTE_NO_CHECKOUT") why="could not check out $sha on $host" ;;
@@ -289,6 +289,7 @@ cmd_run() {
     esac
   fi
   if [ -n "$why" ]; then
+    [ -z "$SHADOW_DIR" ] || rm -rf "$SHADOW_DIR"
     not_run "$sha" "$cmd" "$why" "$reason" "${reason:+$log}"; return
   fi
 
@@ -351,7 +352,7 @@ shadow_compare() {
     base=$(jq -r '.integration.branch // ""' "$ARTISAN_RUN_DIR/state.json" 2>/dev/null) || base=
   fi
   t=$(git -C "$DIR" branch --show-current 2>/dev/null) || t=
-  case "$t" in agent/*) t=${t#agent/} ;; *) t=null ;; esac
+  case "$t" in agent/*) t=${t#agent/} ;; *) t=unknown ;; esac
   if [ -z "$base" ]; then
     SHADOW=$(jq -nc --arg t "$t" '{mode: "shadow", ticket: $t, measured: false, why: "not measured: no base to take the selection against"}')
   elif [ -z "$SHADOW_DIR" ]; then
