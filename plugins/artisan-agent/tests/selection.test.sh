@@ -220,7 +220,7 @@ test_risk_runs_the_full_suite_for_a_high_risk_judgment() {
 
 test_an_area_floor_above_the_judgment_raises_it_and_one_below_leaves_it() {
   seed_repo
-  selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low' '  billing:' '    paths: [src/]' '    risk: high'
+  selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low' '  billing:' '    paths: [src]' '    risk: high'
   stub_claude '{"risk": "medium", "reason": "the export feeds billing", "tests": []}'
   printf 'echo export v2\n' >src/export.sh
   git commit -qam change

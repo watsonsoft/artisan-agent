@@ -37,14 +37,15 @@
 # test_selection, selected_tests_command and areas from the project config
 # (config.sh, or FILE). With test_selection off or no selected_tests_command
 # it judges nothing and runs nothing. Otherwise:
-#   - the judgment: claude-sonnet-5-5 (ARTISAN_RISK_MODEL), capped at $0.25,
+#   - the judgment: claude-sonnet-5-5, capped at $0.25,
 #     gets the diff, the ticket (FILE) and the test index, and answers a risk,
 #     a one-line reason and the extra tests for effects the floor can't see.
 #     A docs-only change (every changed path a .md, .markdown, .rst or .adoc
 #     file, or under docs/) is low by the generic default, with no judgment.
 #     A judgment that fails or can't be read is medium, saying why.
 #   - the floors: an area (areas.<name>) with a risk: of low, medium or high,
-#     and a path the change touches, raises the risk to it, never lowers it.
+#     and a path the change touches (one of its paths, or under one), raises
+#     the risk to it, never lowers it.
 #   - what runs: high runs the full suite (CMD); otherwise the extra tests,
 #     less the floor and any that aren't test files, through
 #     selected_tests_command; none when there are none. In shadow mode
@@ -198,7 +199,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # The judgment needs no tool: its prompt holds the diff, the ticket and the
 # index. Read is the one it may use, so a look at a file is never a prompt.
 headless_args Read
-RISK_MODEL=${ARTISAN_RISK_MODEL:-claude-sonnet-5-5}
+RISK_MODEL=claude-sonnet-5-5
 RISK_BUDGET_USD=0.25
 # The diff the judgment sees is cut at this many bytes, so its prompt fits the cap.
 RISK_DIFF_BYTES=120000
@@ -258,12 +259,12 @@ fail("no risk of low, medium or high in its answer")
 
 # area_floors changed-file config-json: the areas whose risk floor applies,
 # [{area, risk}], an area applying when a changed path is one of its paths
-# or under one ending in /.
+# or under one, as gate-plan.sh places a ticket in its areas.
 area_floors() {
   jq -c --rawfile ch "$1" '[($ch | split("\n") | map(select(. != ""))) as $c
     | (.areas // {}) | to_entries[] | select((.value.risk // "") | IN("low", "medium", "high"))
-    | select(any(.value.paths // [] | .[] | tostring; . as $p
-        | any($c[]; . == $p or (($p | endswith("/")) and startswith($p)))))
+    | select(any(.value.paths // [] | .[] | tostring | sub("/+$"; ""); . as $p
+        | any($c[]; . == $p or startswith($p + "/"))))
     | {area: .key, risk: .value.risk}]' <<<"$2"
 }
 
