@@ -701,3 +701,37 @@ test_bc_a_named_ticket_that_passes_on_its_own_branch_is_an_interaction_miss_nami
   # The worktree is back on the branch at its tip.
   assert_eq "refs/heads/run/r1" "$(git -C "$IWT_844" symbolic-ref -q HEAD)"
 }
+
+test_bc_a_red_base_ci_finds_but_the_local_suite_passes_is_a_plain_red_base_not_a_miss() {
+  setup_ci
+  verified_ticket
+  earlier_merge 2 x.txt
+  earlier_merge 3 c.txt
+  # CI fails on c.txt; here check.sh passes on every commit, so no split can name a ticket.
+  echo c.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  cp "$TESTS_DIR/fixtures/ci-logs/failed.log" "$FAKE_GH_DIR/ci-log-failed"
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 0 "$(state_get '(.misses // []) | length')"
+  assert_eq 1 "$(state_get '[.decisions[] | select(.kind == "base-red" and .status == "waiting")] | length')"
+}
+
+test_bc_a_miss_rework_whose_gate_finds_the_base_still_red_is_charged_and_the_park_holds() {
+  selection_miss_ready
+  merge_1
+  assert_eq 19 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  local rw=
+  rw=$(state_get '.misses[0].rework')
+  WORKER_FILE=notfixed.txt WORKER_TEXT=hi "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" "$rw" >/dev/null
+  wait_for "$RUN_DIR/results/$rw.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" "$rw" >/dev/null
+  wait_for "$RUN_DIR/results/verify-$rw.1.exit.json" 30
+  "$SCRIPTS/verify.sh" judge "$RUN_DIR" "$rw" >/dev/null
+  MERGE_STATUS=0
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" "$rw" >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || MERGE_STATUS=$?
+  # The rework didn't fix the base: its gate is red and charged to it, not a free re-park.
+  assert_eq 7 "$MERGE_STATUS" "rework merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq 1 "$(state_get ".tickets[\"$rw\"].failures | length")"
+  assert_eq "$rw" "$(state_get '.base_park.miss.rework')"
+}

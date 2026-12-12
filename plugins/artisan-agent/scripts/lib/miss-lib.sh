@@ -70,6 +70,15 @@ find_miss() {
   [ "$(get --argjson ts "$tickets" 'any($ts[] as $t | .tickets[$t].suite.scope?; . == "selection")')" = true ] || return 0
   [ "$at" = end ] && MISS_SPLIT_EVENT=end-split || MISS_SPLIT_EVENT=merge-split
   wt=$(integration_worktree)
+  # A merge gate's red base came from CI: the split runs here, so the tip must
+  # fail here too, or no probe can name a ticket and it stays a plain red base.
+  if [ "$at" != end ]; then
+    integration_at "$wt" "$tip" || return 0
+    if miss_probe "$tip" "${tip:0:7}"; then
+      echo "the full suite passes here on ${tip:0:7}: the red base is not split as a miss" >&2
+      return 0
+    fi
+  fi
   hi=$((${#merges[@]} - 1))
   while [ $((hi - lo)) -gt 1 ]; do
     mid=$(((lo + hi) / 2)); c=${merges[$mid]}

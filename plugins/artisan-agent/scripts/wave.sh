@@ -1189,7 +1189,7 @@ $reviews"
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
   [ "$next" = parked ] || [ "$(get '.base_park != null')" != true ] \
-    || echo "parked base: $(base_red_line); merging waits, other work carries on; clear it with wave.sh unpark-base once the base is fixed"
+    || echo "parked base: $(base_red_line); merging waits, other work carries on; $(get -r 'if .base_park.miss.rework then "merge the rework #\(.base_park.miss.rework) once verified" else "clear it with wave.sh unpark-base once the base is fixed" end')"
   [ "$next" != done ] || echo "run the end gate: end-gate.sh open $RUN_DIR"
   urgent_lines
   # Why each frontier ticket would wait for a later wave (#660): a ticket
@@ -2328,7 +2328,9 @@ finish_gate() {
       apply '.merge_gate = null'
       url=$(jq -r '.url // "no run"' <<<"$GATE_JSON")
       # The base failed the same tests (#195): park, charge no one.
-      if [ "$rc" -eq 7 ] && [ "$(jq -r '.base_check.verdict // ""' <<<"$GATE_JSON")" = base-red ] && ! is_urgent_sync "$t"; then
+      # A miss's rework whose gate still finds the base red didn't fix it: charged as red (#844).
+      if [ "$rc" -eq 7 ] && [ "$(jq -r '.base_check.verdict // ""' <<<"$GATE_JSON")" = base-red ] && ! is_urgent_sync "$t" \
+          && [ "$(get --arg t "$t" '(.base_park.miss.rework // "" | tostring) == $t')" != true ]; then
         base_park "$(jq -nc --arg t "$t" --argjson n "$n" '{ticket: $t, attempt: $n}')" "#$t" "$pre" "$sha"
         state_die 19 "wave.sh: #$t not merged: $(base_red_line); it stays verified and uses no attempt, and nothing merges until the base is fixed (wave.sh unpark-base)"
       fi
