@@ -776,6 +776,19 @@ test_ws_a_setup_stopped_at_the_run_limit_does_not_keep_running() {
   [ ! -e "$TEST_TMPDIR/setup-finished" ] || fail "the setup kept running after the run was stopped"
 }
 
+test_ws_a_suite_stopped_at_its_limit_is_a_timeout_when_the_wall_clock_lags() { # #914
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  slow_suite 120
+  # A wall clock that stands still: on a loaded WSL2 host it ran seconds behind
+  # the timer, so a run stopped at its limit looked to end early (#914).
+  mkdir -p "$TEST_TMPDIR/lagbin"
+  printf '#!/bin/sh\nif [ "$1" = "+%%s" ]; then echo 1797000000; else exec /bin/date "$@"; fi\n' >"$TEST_TMPDIR/lagbin/date"
+  chmod +x "$TEST_TMPDIR/lagbin/date"
+  PATH="$TEST_TMPDIR/lagbin:$PATH" ARTISAN_SUITE_TIMEOUT_SECONDS=3 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "true null" "$(jq -r '"\(.timed_out) \(.passed)"' <<<"$OUT")"
+}
+
 test_ws_a_suite_that_exits_124_itself_within_the_limit_is_red_not_a_timeout() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   printf '#!/bin/sh\necho "9 passed, 1 failed"\nexit 124\n' >"$W/suite.sh"

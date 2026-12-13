@@ -34,7 +34,9 @@
 #       REMOTE_NO_BUNDLE when the bundle could not be made here (before ssh).
 #       LIMIT, when given, is the whole run's seconds there (#763): the clone,
 #       the setup and CMD together. Past it the setup or CMD is stopped and
-#       the return is 124.
+#       the return is 124. CMD that ends by itself writes a last line
+#       "$SUITE_EXIT_MARK N" to LOG, so suite_stopped_at_limit LOG tells
+#       the limit's 124 from CMD's own (#914).
 #
 # Portable to bash 3.2 (macOS) and Linux.
 
@@ -85,8 +87,21 @@ suite_clone_script() {
     fi
   fi
   if [ -z "$limit" ]; then printf '%s\n' "$cmd"; return; fi
-  printf '%s\n%s\n' "$left" "$(suite_timed_command "$cmd" '$R')"
+  # CMD writes SUITE_EXIT_MARK and its own exit status when it ends by
+  # itself. A 124 with no such line is the limit's (#914): telling them
+  # apart by the wall clock misread a stopped run as red when the clock
+  # stepped under load.
+  printf '%s\n%s\n' "$left" "$(suite_timed_command "$cmd
+r=\$?; echo \"$SUITE_EXIT_MARK \$r\"; exit \$r" '$R')"
 }
+
+# SUITE_EXIT_MARK: the line a command run under a LIMIT writes, with its exit
+# status, when it ends by itself (suite_clone_script).
+SUITE_EXIT_MARK='artisan-suite: the command exited'
+
+# suite_stopped_at_limit LOG: whether a run that returned 124 under a LIMIT
+# was stopped by it: its command never wrote SUITE_EXIT_MARK.
+suite_stopped_at_limit() { ! grep -q "^$SUITE_EXIT_MARK " "$1" 2>/dev/null; }
 
 # shellcheck source=capabilities-lib.sh
 . "${BASH_SOURCE[0]%/*}/capabilities-lib.sh"
