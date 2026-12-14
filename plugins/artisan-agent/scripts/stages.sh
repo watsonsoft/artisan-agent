@@ -8,6 +8,8 @@
 #   stages.sh status <run-dir>   the view as `wave.sh status` prints it: the
 #                                summary line, then a table of the open tickets
 #   stages.sh summary <run-dir>  the summary line alone
+#   stages.sh estimate <run-dir> the estimated finish (#996) and what it rests
+#                                on, two lines; nothing when no ticket is unmerged
 #
 # A ticket's stages come from the event log (references/state-file.md, "The
 # event log"), in order:
@@ -59,11 +61,14 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+# shellcheck source=lib/paths-lib.sh
+. "$SCRIPT_DIR/lib/paths-lib.sh"
 
 usage() { state_usage "$0"; }
 
+# The stage definitions the view and the estimate share.
 # shellcheck disable=SC2016
-STAGES_JQ='
+STAGES_DEFS='
   def stage_order: ["queued", "building", "hand_in_checks", "worker_ci", "verifying",
       "waiting_for_gate", "in_gate", "waiting_on_review"];
   def event_stage($t):
@@ -142,6 +147,9 @@ STAGES_JQ='
        // ($k.blocked_reason // "the Artisan"))
     elif ($k.blockers_waiting // []) != [] then ($k.blockers_waiting | map("#\(.number)") | join(", "))
     else "a free slot" end;
+'
+# shellcheck disable=SC2016
+STAGES_JQ="$STAGES_DEFS"'
   . as $s
   | ($s.events // []) as $ev
   | (first($ev[] | select(.event == "integration") | .at) // ($ev[0].at // $now)) as $runstart
@@ -184,6 +192,107 @@ STAGES_JQ='
      tool_failures_by_ticket: ($tf | with_entries(select(.value > 0)))}
   | .summary = "Time by stage: " + ([.totals_minutes | to_entries[] | "\(.key | stage_name) \(.value | hm)"]
       | if length == 0 then "nothing yet" else join(", ") end)'
+
+# The estimated finish (#996). A stage takes the median of its finished times
+# in this run; building falls back to the ticket's plan estimate, and verifying
+# and the gate, which the plan does not estimate, to nothing. A queued ticket
+# starts after those it is held behind: its blockers, and the unmerged tickets
+# ahead of it whose expected files it shares (as wave-width.sh holds it). The
+# end is the longest such chain, or the building left over Max Agents when that
+# is later. A ticket waiting on a review, and whatever it holds, is not counted.
+# shellcheck disable=SC2016
+ESTIMATE_JQ='
+  def median: sort | if length == 0 then null
+    else (.[(length - 1) / 2 | floor] + .[length / 2 | floor]) / 2 end;
+  def mins: ((. + 30) / 60 | floor) | hm;
+  # A timeline with the consecutive intervals of one stage joined.
+  def joined: reduce .[] as $i ([];
+    if length > 0 and last.stage == $i.stage then .[-1].to = $i.to else . + [$i] end);
+  . as $s
+  | ($s.events // []) as $ev
+  | (first($ev[] | select(.event == "integration") | .at) // ($ev[0].at // $now)) as $runstart
+  | [$s.plan.scope[] | tostring] as $scope
+  | [$scope[] as $t | ($s.tickets[$t] // {}) as $k
+     | ($s | timeline($t; $runstart; $now) | joined) as $tl
+     | ($k.status // "queued") as $status
+     | {t: $t, status: $status, open: ($status | open_status),
+        stage: (($k | held_stage(.)) // ($s | returned_stage($t; $k)) // ($tl | last.stage)),
+        since: ($tl | last.from),
+        # The last interval is still running, or is the end of the ticket.
+        done: [$tl[:-1][] | {stage, seconds: (.to - .from)}],
+        planned: ($s.plan.tickets[$t].expected.minutes | if . == null then null else . * 60 end)}] as $rows
+  | ([$rows[].done[]] | group_by(.stage)
+     | map({key: .[0].stage, value: (map(.seconds) | median)}) | from_entries) as $med
+  | [$rows[] | select(.open)] as $open
+  | select($open | length > 0)
+  | ($med.verifying // 0) as $v | ($med.in_gate // 0) as $g
+  # The gate run going on now, which a ticket waiting for the gate sits behind.
+  | ([$open[] | select(.stage == "in_gate") | [$g - ($now - .since), 0] | max] | max // 0) as $ahead
+  | def build: $med.building // .planned;
+    # Seconds of building, then of the whole way to merged, a ticket has left.
+    def build_left:
+      if .stage == "queued" then build
+      elif .stage == "building" then [build - ($now - .since), 0] | max
+      else 0 end;
+    def left:
+      if .stage == "queued" then build + $v + $g
+      elif .stage == "building" then build_left + $v + $g
+      elif .stage == "verifying" then ([$v - ($now - .since), 0] | max) + $g
+      elif .stage == "waiting_for_gate" then $ahead + $g
+      else [$g - ($now - .since), 0] | max end;
+    def files: $s.plan.tickets[.].expected_files // null;
+    def needs: . as $t
+      | [($s.tickets[$t].blockers_waiting // [] | .[].number | tostring),
+         ($s.plan.tickets[$t].blocked_by // [] | .[] | tostring
+          | select(. as $b | any($open[]; .t == $b)))] | unique;
+    # The tickets that can finish, each after those that hold it: the started
+    # ones, then the queued ones as their blockers are placed.
+    def order: . as $done
+      | ([$open[] | select(.stage == "queued") | .t | select(. as $t | $done | index($t) | not)
+          | select(needs - $done == [])] | first) as $next
+      | if $next == null then $done else $done + [$next] | order end;
+    ([$open[] | select(.stage != "queued" and .stage != "waiting_on_review") | .t] | order) as $order
+  | (reduce $order[] as $t ({};
+       . as $at | first($open[] | select(.t == $t)) as $row
+       | (if $row.stage != "queued" then []
+          else ($t | needs) + [$at | keys_unsorted[]
+                 | select(. as $o | dispatch_overlap($t | files; $o | files; [$s] | one_entry_files) != null)]
+          end) as $held
+       | ([$held[] | $at[.]] | max_by(.end)) as $p
+       | .[$t] = {end: (($p.end // 0) + ($row | if $med.building == null and $row.planned == null then 0 else left end)),
+                  chain: (($p.chain // []) + [$t])})) as $at
+  | [$open[] | select(.t as $t | $order | index($t))] as $counted
+  | (($open | length) - ($counted | length)) as $waiting
+  | [$counted[] | select($med.building == null and .planned == null
+       and (.stage == "queued" or .stage == "building")) | "#\(.t)"] as $blind
+  | if ($counted | length) == 0 then
+      "Estimated finish: none, every unmerged ticket waits on a review or a blocker"
+    elif ($blind | length) > 0 then
+      "Estimated finish: unknown (no build history and no plan estimate for \($blind | join(", ")))"
+    else
+      ($s.plan.max_agents // 5) as $max
+    | ([([$at[].end] | max),
+        (([$counted[] | build_left] | add) as $b | if $b > 0 then $b / $max + $v + $g else 0 end)] | max | floor) as $rem
+    | ($at | [.[]] | max_by(.end).chain) as $chain
+    | ($now + $rem) as $end
+    | (if ($end | strflocaltime("%F")) == ($now | strflocaltime("%F")) then "%H:%M" else "%a %H:%M" end) as $fmt
+    | ([["verify", $med.verifying], ["merge gate", $med.in_gate]]) as $late
+    | ([(if $med.building != null then "build \($med.building | mins)" else empty end),
+        ($late[] | select(.[1] != null) | "\(.[0]) \(.[1] | mins)")]
+       | if length > 0 then "median \(join(", ")) (observed)" else null end) as $seen
+    | ([$late[] | select(.[1] == null) | .[0]]) as $none
+    | "Estimated finish: \($end | strflocaltime($fmt)) (in \($rem | mins))",
+      "Based on: " + ([$seen,
+         (if $med.building != null then null
+          else "build from the plan\u0027s estimates (no build history)" end),
+         (if $none == [] then null else "no \($none | join(" or ")) history, not counted" end),
+         "\($counted | length) ticket\(if ($counted | length) == 1 then "" else "s" end) left"
+           + (if $waiting > 0 then " (\($waiting) more waiting on a review or a blocker, not counted)" else "" end),
+         "Max Agents \($max)",
+         (if ($chain | length) > 1 then "longest chain \($chain | map("#\(.)") | join(" → "))"
+          else "no ticket held behind another" end)]
+        | map(select(. != null)) | join("; "))
+    end'
 
 # Tool failures a worker worked around, per ticket: the exit records'
 # permission denials and the hand-ins whose suite host did not answer.
@@ -283,6 +392,10 @@ run_dir=$2
 case "$cmd" in
   json) view_json "$run_dir" ;;
   summary) view_json "$run_dir" | jq -r .summary ;;
+  estimate)
+    [ -f "$run_dir/state.json" ] || { echo "stages.sh: no state file at $run_dir/state.json" >&2; exit 4; }
+    jq -r --argjson now "$(state_now)" "$LABEL_JQ$PATHS_JQ$STAGES_DEFS$ESTIMATE_JQ" "$run_dir/state.json"
+    ;;
   status)
     view=$(view_json "$run_dir")
     jq -r .summary <<<"$view"
