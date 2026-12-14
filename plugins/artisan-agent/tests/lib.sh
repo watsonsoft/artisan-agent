@@ -61,7 +61,8 @@ kill_test_processes() {
 TEST_LIB_ARTISAN_VARS="ARTISAN_USAGE_FILE=$TEST_TMPDIR.usage.json
 ARTISAN_RUNNER_POLL_SECONDS=0.1
 ARTISAN_WAIT_ANY_POLL_SECONDS=0.1
-ARTISAN_MERGE_POLL_SECONDS=0.1"
+ARTISAN_MERGE_POLL_SECONDS=0.1
+ARTISAN_SAME_BEHAVIOUR_CLAUDE_BIN=$TESTS_DIR/fixtures/no-pairs-claude/claude"
 
 # artisan_vars_from_caller: print each ARTISAN_* variable in this shell that is
 # not one of TEST_LIB_ARTISAN_VARS with exactly its value; empty when none.

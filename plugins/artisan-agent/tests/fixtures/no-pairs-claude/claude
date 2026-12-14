@@ -1,0 +1,4 @@
+#!/bin/sh
+# The same-behaviour check's default stand-in (tests/lib.sh), so that no test
+# reaches the real claude through plan.sh build or lever.sh add: no pairs.
+printf '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"result":"{\\"pairs\\": []}"}\n'

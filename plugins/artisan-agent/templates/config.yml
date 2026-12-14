@@ -375,6 +375,15 @@ end_gate:
   advisory_budget_usd: 1.00
   advisory_timeout_minutes: 10
 
+# same_behaviour: the check for tickets that change the same behaviour (#995).
+# plan.sh build and lever.sh add make one headless call on model, capped at
+# budget_usd dollars, and show each pair with a recommendation (fold them, add a
+# blocking edge, or run both). A warning only; a call that fails or hits the cap
+# says so in one line and blocks nothing.
+same_behaviour:
+  model: claude-haiku-5-5
+  budget_usd: 0.10
+
 # The page-script check for a ticket whose diff changes an HTML page (#268). Empty
 # runs the built-in check: the verifier loads each changed page's scripts in node
 # against a stub document and window and fails on a syntax or top-level error
