@@ -2,6 +2,20 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.26.0 (2026-12-13)
+
+Run levers you can pull mid-wave, and throughput and reliability fixes, from run p920-1213 (18 tickets).
+
+- **Run levers:** `lever.sh decide` answers a waiting decision while the orchestrator holds the state lock: the answer waits in `levers/` and the next sweep applies it (#920). `lever.sh hold`, `release`, `set` and `files` steer one ticket, a run number or a ticket's expected files mid-wave (#912). `lever.sh pause` and `resume` stop dispatch while in-flight work finishes (#909). `lever.sh fast-track` pauses the run, ships a blocking fix to main on the urgent slot and resumes the run on it, finished by `lever.sh fast-track-finish` (#911).
+- **Decisions:** answering a design decision puts its ticket back in the queue with the ruling as its steering note, no attempt used (#976).
+- **Workers:** a Stop hook keeps a headless worker's session open until its result file exists, so it can't end while its background suite runs (#902). Attempt 1 of a ticket in a new run moves an `agent/<t>` branch left by an earlier run aside to `stale/agent-<t>-<run>` and starts fresh from the integration branch (#977).
+- **Clock:** durations and `last_event_at` come from a clock that never steps back, so the WSL2 clock stepping back no longer fails tests or records (#872).
+- **Status:** `wave.sh status` explains slowness when something is slow (#907), names a verified ticket waiting for its merge gate instead of `returned`, and lists every ticket that isn't queued or merged in its stage table (#978).
+- **Selection:** the change-risk judgement's input is capped to fit its budget, and a budget hit is recorded and shown (#889). The floor and the judge's extra tests skip `tests/fixtures/` (#877).
+- **Checks:** a failed ledger write or lookup is reported instead of passing silently (#974), and the flaky same-tree rerun and joined-rerun ledger tests are fixed (#879, #915). A suite test fails on a committed merge-conflict marker in any tracked file (#981).
+- **Cost:** capped one-turn headless steps load no MCP server they don't use, and the single-call ones turn prompt caching off (#975).
+- **End gate:** with `end_gate.release_version_file` and `end_gate.release_changelog` set, 'approve, merge and release' commits the version bump and changelog entry to the run's PR before it is cut (#913).
+
 ## 0.25.0 (2026-12-13)
 
 A testing ladder that follows ADR 0008 and ADR 0006 on CI, from run p952-1213, plus plan-step fixes from run p886-1213.
