@@ -1468,30 +1468,31 @@ cmd_dispatch() {
       running*) state_die 8 "wave.sh: #$t's attempt $((n - 1)) is still ending; dispatch the retry once it has" ;;
     esac
   fi
-  # The attempt before this one ended without a completion line (#464): its
-  # uncommitted work is committed as WIP so a fresh worker can take the branch,
-  # whoever asked for the retry. It is the ticket's one automatic retry when
-  # none ran yet (recorded below, once the worktree is made).
+  # The attempt before this one ended without a completion line (#464): its one
+  # automatic retry when none ran yet (recorded below, once the worktree is
+  # made), whoever asked for the retry.
   local not_completed=false auto_retry=false lost=false steered=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
   fi
-  # A requeued attempt's session was lost (#824): its uncommitted work is
-  # committed as WIP too.
+  # A requeued attempt's session was lost (#824); a steered one was stopped, or
+  # its design question ruled (#976). Both only name the WIP commit below.
   [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
-  # So is what a steered attempt left: a ruled design question (#976) has no
-  # lever.sh steer to commit it.
   [ "$n" -le 1 ] || steered=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].steering // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
-    # A retry continues the same branch in a fresh worktree; the old one must be clean.
+    # A retry continues the same branch in a fresh worktree. However the last
+    # attempt ended (also blocked, #982), what it left uncommitted is committed
+    # as WIP first. Not off the branch: removing the worktree would lose that
+    # commit.
     restore_rewritten_settings "$prev" "$t"
-    if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$steered" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
-      local wip_why="ended without a completion line"
+    if [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ] && is_attempt_worktree "$prev" "$branch"; then
+      local wip_why="left uncommitted work"
+      [ "$not_completed" = false ] || wip_why="ended without a completion line"
       [ "$lost" = false ] || wip_why="was lost and requeued"
       [ "$steered" = false ] || wip_why="was stopped and steered"
       if git -C "$prev" add -A >/dev/null 2>&1 \
-        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
+        && git -C "$prev" commit -q --no-verify -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
                       commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
       else
