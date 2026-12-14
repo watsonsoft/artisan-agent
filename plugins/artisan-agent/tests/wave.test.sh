@@ -891,6 +891,46 @@ test_start_refuses_when_the_fetch_fails_naming_the_remote() {
   return 0
 }
 
+# A blocked worker's uncommitted work does not block its retry (#982).
+test_a_retry_after_a_blocked_worker_commits_its_uncommitted_work() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=30
+  local wt= status=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wt=$(state_get '.tickets["1"].worktree')
+  kill_test_processes
+  echo half >"$wt/half.txt"
+  # A hook that rejects half-finished work must not block the retry either.
+  printf '#!/bin/sh\n[ ! -e half.txt ]\n' >"$PROJECT/.git/hooks/pre-commit"
+  chmod +x "$PROJECT/.git/hooks/pre-commit"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
+  "$SCRIPTS/wave.sh" block "$RUN_DIR" 1 "the worker ended blocked"
+  "$SCRIPTS/lever.sh" decide "$RUN_DIR" 1 retry --note "Carry on" >/dev/null
+  export WORKER_SLEEP=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || status=$?
+  assert_eq 0 "$status" "$(cat "$TEST_TMPDIR/err")"
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+  assert_eq wip-commit "$(state_get '[.events[] | select(.event == "wip-commit")] | last | .event')"
+}
+
+# Off the branch, a WIP commit would go with the worktree (#982).
+test_a_retry_leaves_a_detached_worktree_with_uncommitted_work_in_place() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=30
+  local wt= status=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wt=$(state_get '.tickets["1"].worktree')
+  kill_test_processes
+  git_quiet -C "$wt" checkout --detach
+  echo half >"$wt/half.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "queued"'
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>&1 || status=$?
+  assert_eq 6 "$status"
+  assert_eq half "$(cat "$wt/half.txt")"
+}
+
 test_blocking_a_returned_ticket_queues_a_decision_and_logs_it() {
   setup_wave
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
@@ -1273,6 +1313,117 @@ test_attempt_2_reuses_attempt_1s_branch() {
   git -C "$PROJECT" merge-base --is-ancestor "$first" agent/1 || fail "attempt 2 lost attempt 1's commit"
   assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
   assert_eq 0 "$(state_get '[.events[] | select(.event == "branch-moved")] | length')"
+}
+
+# #984: Claude Code's plugin commands rewrite .claude/settings.json with its
+# keys reordered. The same JSON as HEAD's is not uncommitted work.
+commit_settings() {
+  mkdir -p "$PROJECT/.claude"
+  printf '{\n  "model": "x",\n  "permissions": {"allow": ["a"], "deny": ["b"]}\n}\n' >"$PROJECT/.claude/settings.json"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m "settings"
+}
+REORDERED_SETTINGS='{"permissions": {"deny": ["b"], "allow": ["a"]}, "model": "x"}'
+
+# verified_ticket_1: #1 dispatched, returned and passed by its verifier.
+verified_ticket_1() {
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+  "$SCRIPTS/verify.sh" judge "$RUN_DIR" 1 >/dev/null
+}
+
+test_a_reordered_settings_file_is_restored_and_the_merge_goes_on() {
+  setup_wave
+  commit_settings
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local iwt= status=0
+  iwt=$(state_get '.integration.worktree')
+  verified_ticket_1
+  echo "$REORDERED_SETTINGS" >"$iwt/.claude/settings.json"
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >"$TEST_TMPDIR/merge.out" 2>"$TEST_TMPDIR/merge.err" || status=$?
+  assert_eq 0 "$status" "$(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq merged "$(state_get '.tickets["1"].status')"
+  assert_eq "" "$(git -C "$iwt" status --porcelain)"
+  assert_eq "1 .claude/settings.json $iwt" \
+    "$(state_get '.events[] | select(.event == "settings-restored") | "\(.ticket) \(.file) \(.worktree)"')"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "restored .claude/settings.json"
+}
+
+test_a_settings_file_with_a_changed_value_still_blocks_the_merge() {
+  setup_wave
+  commit_settings
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local iwt= status=0 changed='{"model": "y", "permissions": {"allow": ["a"], "deny": ["b"]}}'
+  iwt=$(state_get '.integration.worktree')
+  verified_ticket_1
+  echo "$changed" >"$iwt/.claude/settings.json"
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/merge.err" || status=$?
+  assert_eq 1 "$status"
+  assert_contains "$(cat "$TEST_TMPDIR/merge.err")" "uncommitted changes"
+  assert_eq "$changed" "$(cat "$iwt/.claude/settings.json")"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "settings-restored")] | length')"
+}
+
+# A changed value staged under a reordered file is a change too.
+test_a_staged_settings_change_still_blocks_the_merge() {
+  setup_wave
+  commit_settings
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local iwt= status=0
+  iwt=$(state_get '.integration.worktree')
+  verified_ticket_1
+  echo '{"model": "y"}' >"$iwt/.claude/settings.json"
+  git -C "$iwt" add .claude/settings.json
+  echo "$REORDERED_SETTINGS" >"$iwt/.claude/settings.json"
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/merge.err" || status=$?
+  assert_eq 1 "$status"
+  assert_eq '{"model": "y"}' "$(git -C "$iwt" show :.claude/settings.json)"
+}
+
+test_a_reordered_settings_file_in_the_last_attempts_worktree_does_not_stop_the_retry() {
+  setup_wave
+  commit_settings
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for_runner_gone 1.1
+  local prev=
+  prev=$(state_get '.tickets["1"].worktree')
+  echo "$REORDERED_SETTINGS" >"$prev/.claude/settings.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "queued" | .pid = null)' >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || fail "$(cat "$TEST_TMPDIR/err")"
+  [ ! -e "$prev" ] || fail "the last attempt's worktree is still there"
+  assert_eq "1 .claude/settings.json $prev" \
+    "$(state_get '.events[] | select(.event == "settings-restored") | "\(.ticket) \(.file) \(.worktree)"')"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_reordered_settings_file_does_not_keep_a_merged_tickets_worktree() {
+  setup_wave
+  commit_settings
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  verified_ticket_1
+  local wt=
+  wt=$(state_get '.tickets["1"].worktree')
+  echo "$REORDERED_SETTINGS" >"$wt/.claude/settings.json"
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || fail "$(cat "$TEST_TMPDIR/err")"
+  [ ! -e "$wt" ] || fail "the worker's worktree is still there"
+  assert_eq "1 .claude/settings.json $wt" \
+    "$(state_get '.events[] | select(.event == "settings-restored") | "\(.ticket) \(.file) \(.worktree)"')"
+}
+
+test_a_reordered_settings_file_does_not_block_a_stopped_dispatchs_worktree() {
+  setup_wave
+  commit_settings
+  leftover_dispatch
+  echo "$REORDERED_SETTINGS" >"$LEFTOVER_WT/.claude/settings.json"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || fail "$(cat "$TEST_TMPDIR/err")"
+  assert_eq in_flight "$(state_get '.tickets["1"].status')"
+  assert_eq "1 .claude/settings.json $LEFTOVER_WT" \
+    "$(state_get '.events[] | select(.event == "settings-restored") | "\(.ticket) \(.file) \(.worktree)"')"
+  wait_for "$RUN_DIR/results/1.1.exit.json" 60
 }
 
 # #184: the orchestrator's runner judges its exit in its exit hook, so the

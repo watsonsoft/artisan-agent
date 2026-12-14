@@ -97,6 +97,8 @@
 #       gate, #978), after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
+#       The header ends with "Estimated finish:" and "Based on:" lines
+#       (stages.sh estimate, #996) while any ticket is unmerged.
 #       Last comes the status view (stages.sh status, #710): a "Time by
 #       stage:" line, then each open ticket's stage, the minutes in it, what
 #       it waits on and the tool failures its workers worked around, then,
@@ -164,12 +166,17 @@
 #       /artisan-agent:implement. A retry is a fresh worker on the same
 #       branch, given the failed attempt's evidence, and only once the
 #       failed attempt's session has ended (8 until then). Prints its pid.
+#       A settings file in the last attempt's worktree whose JSON equals
+#       HEAD's is restored first, as merge does.
 #       An urgent ticket (lever.sh urgent) takes the one extra slot above Max
 #       Agents (9 while another urgent ticket holds it), skips the blocker and
 #       overlap checks and branches from main; keeps the guard and its cost cap.
 #       A ticket the Artisan stopped and steered (lever.sh steer) is dispatched
 #       again like a retry, with their notes in its prompt.
 #   wave.sh merge <run-dir> <ticket>... [--wait SECONDS]
+#       A .claude/settings.json or settings.local.json in the integration
+#       worktree whose JSON equals HEAD's is restored from HEAD first (a
+#       settings-restored event, #984); any other change refuses (1).
 #       the merge gate is a queue (#703): with merge batching on, the gate
 #       free and the run not parked, the tickets named are joined by every
 #       other verified ticket waiting (returned, passing verdict at its branch
@@ -1200,6 +1207,7 @@ cmd_status() {
       # A hands-on ticket the Artisan finished, and any that can now start (human.sh).
       "$SCRIPT_DIR/human.sh" sync "$RUN_DIR" >/dev/null 2>"$RUN_DIR/.human.err" \
         || echo "human.sh sync failed: $(tr '\n' ' ' <"$RUN_DIR/.human.err")" >&2
+      grep -E ': moved |could not move' "$RUN_DIR/.human.err" >&2 || true
       # Exception gates for tickets the run gave up on (gate-action.sh, #70).
       "$SCRIPT_DIR/gate-action.sh" sync "$RUN_DIR" >/dev/null 2>"$RUN_DIR/.gate-action.err" \
         || echo "gate-action.sh sync failed: $(tr '\n' ' ' <"$RUN_DIR/.gate-action.err")" >&2
@@ -1283,6 +1291,8 @@ $reviews"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
   [ "$next" != halted ] || get "$STATE_JQ_DEFS"'halted_line'
   "$SCRIPT_DIR/budget.sh" last "$RUN_DIR" 2>/dev/null || true
+  # When the run should end, and what that rests on (#996).
+  "$SCRIPT_DIR/stages.sh" estimate "$RUN_DIR" 2>/dev/null || echo "Estimated finish: could not be read"
   echo
   ticket_table
   stage_table
@@ -1345,18 +1355,6 @@ check_blockers() { # ticket
   done
 }
 
-# move_branch_aside ticket branch: renames a branch an earlier run left to
-# stale/agent-<ticket>-<run id>, keeping its commits, so the dispatch makes the
-# branch afresh (#977). Nothing to do when there is none.
-move_branch_aside() {
-  local t="$1" branch="$2" tip="" to="stale/agent-$1-$RUN_ID"
-  tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || return 0
-  git -C "$MAIN" branch -m "$branch" "$to" >&2 || die "could not move the earlier run's $branch to $to"
-  apply 'event({event: "branch-moved", ticket: $t, from: $f, to: $to, commit: $c}; $now)' \
-    --arg t "$t" --arg f "$branch" --arg to "$to" --arg c "$tip"
-  echo "wave.sh: #$t: moved $branch to $to: no attempt of this run made it" >&2
-}
-
 # is_attempt_worktree path branch: 0 when path is the root of a worktree of
 # this repo with branch checked out, the worktree a dispatch makes.
 is_attempt_worktree() {
@@ -1385,6 +1383,7 @@ clear_leftover_worktree() {
   esac
   is_attempt_worktree "$wt" "$branch" \
     || die "$wt is in the way of #$t attempt $n and is not its worktree on $branch; not touching it"
+  restore_rewritten_settings "$wt" "$t"
   if ! git -C "$MAIN" worktree remove "$wt" 2>/dev/null; then
     block "$t" "attempt $n's worktree $wt, left by a dispatch that stopped before launching its worker, has uncommitted work"
     state_die 6 "wave.sh: #$t blocked: the worktree $wt a stopped dispatch left has uncommitted work"
@@ -1473,29 +1472,31 @@ cmd_dispatch() {
       running*) state_die 8 "wave.sh: #$t's attempt $((n - 1)) is still ending; dispatch the retry once it has" ;;
     esac
   fi
-  # The attempt before this one ended without a completion line (#464): its
-  # uncommitted work is committed as WIP so a fresh worker can take the branch,
-  # whoever asked for the retry. It is the ticket's one automatic retry when
-  # none ran yet (recorded below, once the worktree is made).
+  # The attempt before this one ended without a completion line (#464): its one
+  # automatic retry when none ran yet (recorded below, once the worktree is
+  # made), whoever asked for the retry.
   local not_completed=false auto_retry=false lost=false steered=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
   fi
-  # A requeued attempt's session was lost (#824): its uncommitted work is
-  # committed as WIP too.
+  # A requeued attempt's session was lost (#824); a steered one was stopped, or
+  # its design question ruled (#976). Both only name the WIP commit below.
   [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
-  # So is what a steered attempt left: a ruled design question (#976) has no
-  # lever.sh steer to commit it.
   [ "$n" -le 1 ] || steered=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].steering // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
-    # A retry continues the same branch in a fresh worktree; the old one must be clean.
-    if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$steered" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
-      local wip_why="ended without a completion line"
+    # A retry continues the same branch in a fresh worktree. However the last
+    # attempt ended (also blocked, #982), what it left uncommitted is committed
+    # as WIP first. Not off the branch: removing the worktree would lose that
+    # commit.
+    restore_rewritten_settings "$prev" "$t"
+    if [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ] && is_attempt_worktree "$prev" "$branch"; then
+      local wip_why="left uncommitted work"
+      [ "$not_completed" = false ] || wip_why="ended without a completion line"
       [ "$lost" = false ] || wip_why="was lost and requeued"
       [ "$steered" = false ] || wip_why="was stopped and steered"
       if git -C "$prev" add -A >/dev/null 2>&1 \
-        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
+        && git -C "$prev" commit -q --no-verify -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
                       commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
       else
@@ -2097,6 +2098,7 @@ merge_one() {
   [ "$base_parked" = false ] \
     || state_die 19 "wave.sh: #$t not merged: merging is parked: $(base_red_line); clear it once the base is fixed (wave.sh unpark-base)"
   abandon_pending_resolution "$wt"
+  restore_rewritten_settings "$wt" "$t"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
   # The worktree starts at the branch tip: a merge a crash left ungated is dropped (#788).
   pre=$(git -C "$wt" rev-parse "refs/heads/$ib")
@@ -2535,6 +2537,7 @@ finish_gate() {
   note_skipped_gate "$record" "$(jq -nc --arg t "$t" '{ticket: $t}')"
   note_flaky "$record" "$t" "#$t"
   if [ -n "$worker_wt" ] && [ -d "$worker_wt" ]; then
+    restore_rewritten_settings "$worker_wt" "$t"
     git -C "$MAIN" worktree remove "$worker_wt" 2>/dev/null \
       || echo "wave.sh: left $worker_wt in place (it has changes); the merge stands" >&2
   fi
@@ -2590,6 +2593,7 @@ batch_start() {
     attempts=$(jq -c --arg t "$t" --argjson n "$ATTEMPT" '. + {($t): $n}' <<<"$attempts")
   done
   abandon_pending_resolution "$wt"
+  restore_rewritten_settings "$wt" "$(jq -r '.[0]' <<<"$list")"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
   # A ticket whose branch carries an undone merge is left out, blocked (#573).
   for t in $(jq -r '.[]' <<<"$list"); do
@@ -2803,8 +2807,9 @@ batch_merge_prefix() {
     [ "$(get -r --arg t "$t" '.tickets[$t] | "\(.status) \(.merge_commit)"')" = "merged $c" ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
     record_session_cost "$t" "$(get --arg t "$t" '.merge_batch.attempts[$t]')"
     apply '.tickets[$t].suite = $r' --arg t "$t" --argjson r "$record"
-    :
+    worker_wt=$(get -r --arg t "$t" '.tickets[$t].worktree // ""')
     if [ -n "$worker_wt" ] && [ -d "$worker_wt" ]; then
+      restore_rewritten_settings "$worker_wt" "$t"
       git -C "$MAIN" worktree remove "$worker_wt" 2>/dev/null \
         || echo "wave.sh: left $worker_wt in place (it has changes); the merge stands" >&2
     fi
@@ -3193,6 +3198,30 @@ abandon_gate() {
     | .merge_gate = null'
 }
 
+# restore_rewritten_settings worktree ticket: Claude Code's plugin commands
+# rewrite the project's settings files with their keys reordered (#984). One
+# whose JSON equals HEAD's, in the index and on disk, is restored from HEAD and
+# logged, so it never counts as uncommitted work. Any other change stays.
+# During a merge the disk file is compared with, and restored from, the index,
+# which keeps what the merge staged (#1000).
+restore_rewritten_settings() {
+  local wt="$1" t="$2" f= from=HEAD base=HEAD: source=HEAD
+  if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    from= base=: source="the index"
+  fi
+  for f in .claude/settings.json .claude/settings.local.json; do
+    [ -f "$wt/$f" ] && [ ! -L "$wt/$f" ] || continue
+    [ -n "$(git -C "$wt" status --porcelain -- "$f" 2>/dev/null)" ] || continue
+    jq -ne --slurpfile base <(git -C "$wt" show "$base$f" 2>/dev/null) \
+      --slurpfile index <(git -C "$wt" show ":$f" 2>/dev/null) --slurpfile disk "$wt/$f" \
+      '($base | length) == 1 and $index == $base and $disk == $base' >/dev/null 2>&1 || continue
+    git -C "$wt" checkout -q ${from:+"$from"} -- "$f" || continue
+    apply 'event({event: "settings-restored", ticket: $t, file: $f, worktree: $w}; $now)' \
+      --arg t "$t" --arg f "$f" --arg w "$wt"
+    echo "wave.sh: restored $f in $wt from $source: only its JSON's layout had changed" >&2
+  done
+}
+
 # A conflict left in progress whose resolution never came back (the
 # orchestrator ended mid-try): abort it, and block its ticket, whose one try
 # is used. Runs before any other merge.
@@ -3252,6 +3281,7 @@ cmd_resolved() {
       while IFS= read -r -d '' p; do
         if grep -q -E '^(<<<<<<<|>>>>>>>)( |$)' -- "$wt/$p" 2>/dev/null; then markers="$markers$p "; fi
       done < <(jq -j '.[] + "\u0000"' <<<"$pjson")
+      restore_rewritten_settings "$wt" "$t"
       if [ -n "$left" ]; then why="still conflicted: $left"
       elif [ -n "$markers" ]; then why="conflict markers left in ${markers% }"
       elif ! git -C "$wt" diff --quiet; then why="changes left unstaged: $(git -C "$wt" diff --name-only | tr '\n' ' ')"

@@ -86,7 +86,7 @@ plugins/artisan-agent/tests/run.sh --check-quarantine [dir]
 With no `dir` it runs every test in `tests/`. Options:
 
 - `-j N` runs up to N tests at once. Output order, format and exit status are those of a serial run.
-- `--shard i/n` runs only every n-th test, starting at the i-th, so n machines split the suite between them. A shard with no test exits 2.
+- `--shard i/n` runs only every n-th test, starting at the i-th, so n machines split the suite between them. A shard with no test exits 2, except with `--files`: the named files' tests are split across the shards, and a shard whose share is empty passes.
 - `--rerun-failed` runs each failed test once more on its own. One that then passes is printed on a `FLAKY` line and doesn't fail the suite.
 - `--check-quarantine` runs no test: it checks that every entry in `tests/quarantine.txt` names an open issue.
 
@@ -94,7 +94,7 @@ To quarantine a flaky test, add a line `<file>: <test> #<issue> <why>` to `tests
 
 The scripts need `jq`, `python3`, `perl` (to detach workers on macOS, which has no `setsid`) and git 2.31 or later.
 
-It exits 0 when every test passes, 1 when any fails, and 2 when it finds no tests. Scripts must run on macOS's `/bin/bash` 3.2 as well as Linux, so avoid bash 4 features (`mapfile`, associative arrays, `${var,,}`) and GNU-only flags. The [Script tests workflow](.github/workflows/script-tests.yml) runs on pull requests and on demand, never on a plain push. Linux is one job, on a GitHub-hosted runner by default or on Ubicloud when dispatched with `runner: ubicloud`. macOS (and so `/bin/bash` 3.2) is three jobs, shards 1, 2 and 3 of 3 on `macos-latest`; a dispatch with `macos: false` leaves them out. Every test job passes `--rerun-failed`, and a separate job runs `--check-quarantine`. Flaky and quarantined tests are listed in the run's step summary.
+It exits 0 when every test passes, 1 when any fails, and 2 when it finds no tests. Scripts must run on macOS's `/bin/bash` 3.2 as well as Linux, so avoid bash 4 features (`mapfile`, associative arrays, `${var,,}`) and GNU-only flags. The [Script tests workflow](.github/workflows/script-tests.yml) runs on pull requests (except those that change only root Markdown files or `docs/`) and on demand, never on a plain push. Linux is three jobs, shards 1, 2 and 3 of 3, on the `watsonsoft` runner pool when it takes the run within 10 minutes and on `ubuntu-latest` otherwise; a dispatch's `runner` input can force the pool, GitHub or Ubicloud. A pull request from a fork never runs on the pool. macOS (and so `/bin/bash` 3.2) is three more jobs, the same shards on `macos-latest`. A pull request runs them, and a dispatch leaves macOS out unless `macos: true`. A dispatch with `tests` (file names separated by spaces) runs those files in place of the suite, their tests split across the three shards; a shard whose share is empty passes. The first Linux shard also runs all of this repo's own tests in `tests/`, so the Linux shards leave any selected `tests/` file to that step. Every test job passes `--rerun-failed` for the plugin's tests (the `tests/` step runs without it), and a separate job runs `--check-quarantine`. Flaky and quarantined tests are listed in the run's step summary.
 
 ## Releasing
 

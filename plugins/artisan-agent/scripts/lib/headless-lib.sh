@@ -35,6 +35,15 @@ headless_trimmed_args() {
   HEADLESS_ARGS+=(--strict-mcp-config)
 }
 
+# limited secs cmd...: runs cmd for at most secs seconds; 124 when stopped.
+limited() {
+  local secs=$1; shift
+  if timeout 1 true >/dev/null 2>&1; then timeout -k 5 "$secs" "$@"; return; fi
+  perl -e '$SIG{ALRM} = sub { kill "TERM", $pid; sleep 5; kill "KILL", $pid; exit 124 };
+           $pid = fork; if (!$pid) { exec @ARGV[1..$#ARGV] or exit 127 }
+           alarm $ARGV[0]; waitpid $pid, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$secs" "$@"
+}
+
 # headless_denials session-json: prints, one per line, the tools the session
 # was denied (its final result event's permission_denials). Nothing when it
 # was denied none or the file is not JSON. Needs jq.
