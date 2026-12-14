@@ -73,6 +73,24 @@ test_mb_three_green_tickets_ready_together_are_gated_by_one_ci_run_and_all_merge
   [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "the suite ran on this machine"
 }
 
+# #984: a settings file rewritten with the same JSON does not stop a batch.
+test_mb_a_reordered_settings_file_is_restored_and_the_batch_merges() {
+  setup_batch
+  local iwt=
+  iwt=$(state_get '.integration.worktree')
+  mkdir -p "$iwt/.claude"
+  printf '{"a": 1, "b": 2}\n' >"$iwt/.claude/settings.local.json"
+  git_quiet -C "$iwt" add -f .claude/settings.local.json
+  git_quiet -C "$iwt" commit -q -m "settings"
+  ready 1 a.txt
+  ready 2 b.txt
+  printf '{"b": 2, "a": 1}\n' >"$iwt/.claude/settings.local.json"
+  merge_batch 1 2
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq "merged merged" "$(state_get '[.tickets["1","2"].status] | join(" ")')"
+  assert_eq .claude/settings.local.json "$(state_get '.events[] | select(.event == "settings-restored") | .file')"
+}
+
 test_mb_one_red_ticket_in_a_batch_of_four_is_found_in_three_more_gates_and_only_it_is_charged_a_failed_attempt() {
   setup_batch
   echo BROKEN >"$FAKE_GH_DIR/ci-red-if-file"
