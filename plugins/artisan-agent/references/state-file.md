@@ -324,7 +324,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `dispatch` (`ticket`, `attempt`, `pid`; `unrecorded: true` when the sweep recorded a launch whose dispatch was stopped before it recorded it, #190)
 - `result` (`ticket`, `attempt`, `status`)
 - `verify` and `verified` (above)
-- `settings-restored` (`ticket`: the one dispatched or merged, a merge batch's first; `file`, `worktree`; `wave.sh dispatch` and `wave.sh merge`, #984: a settings file whose JSON equals HEAD's was restored from HEAD)
+- `settings-restored` (`ticket`: the one dispatched or merged, a merge batch's first; `file`, `worktree`; `wave.sh dispatch`, `merge` and `resolved`, #984 and #1000, before a worktree is checked or removed: a settings file whose JSON equals HEAD's was restored from HEAD, or during a merge one equal to the index's restored from the index)
 - `wip-commit` (`ticket`, `attempt`, `commit`, `automatic: true`; `wave.sh dispatch`, #464: the uncommitted work of a not-completed attempt committed as WIP) and `auto-retry` (`ticket`, `attempt`, `why`, `automatic: true`: the ticket's one automatic retry started); `max-turns-exit` (`ticket`, `attempt`; `wave.sh merge` and `verify.sh`, #474: the attempt hit `--max-turns` after writing a complete result naming a commit, so it went to the verifier instead of failing; logged once per attempt)
 - `failed` (`ticket`, `attempt`, `reason`, `next`, and `kind: "ci"` for a red CI merge gate)
 - `blocked` (`ticket`, `reason`)

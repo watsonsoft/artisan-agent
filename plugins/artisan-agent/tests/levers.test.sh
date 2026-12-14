@@ -768,6 +768,23 @@ test_resolved_goes_on_over_a_reordered_settings_file() {
   assert_eq '{ "a": 1, "b": 2 }' "$(git -C "$PROJECT" show run/r1:.claude/settings.local.json)"
 }
 
+# A value the merge itself staged, then rewritten, is still only a rewrite.
+test_resolved_goes_on_over_a_rewrite_of_a_settings_value_the_merge_staged() {
+  setup_urgent_conflict
+  mkdir -p "$UWT/.claude"
+  printf '{"a": 1, "b": 2}\n' >"$UWT/.claude/settings.local.json"
+  git_quiet -C "$UWT" add -f .claude/settings.local.json
+  git_quiet -C "$UWT" commit -m "settings"
+  assert_status 11 "$E" urgent-finish "$RUN_DIR" 3
+  resolve_by_hand
+  printf '{"a": 3, "b": 2}\n' >"$UWT/.claude/settings.local.json"
+  git -C "$UWT" add -f .claude/settings.local.json
+  printf '{"b": 2, "a": 3}\n' >"$UWT/.claude/settings.local.json"
+  "$W" resolved "$RUN_DIR" 3 >"$TEST_TMPDIR/out" 2>&1 || fail "resolved failed: $(cat "$TEST_TMPDIR/out")"
+  assert_eq '{"a": 3, "b": 2}' "$(git -C "$PROJECT" show run/r1:.claude/settings.local.json)"
+  assert_contains "$(cat "$TEST_TMPDIR/out")" "from the index"
+}
+
 test_a_resolved_main_merge_commits_runs_the_full_suite_and_records_main_merged() {
   setup_urgent_conflict
   assert_status 11 "$E" urgent-finish "$RUN_DIR" 3
