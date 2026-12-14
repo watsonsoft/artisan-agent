@@ -749,6 +749,25 @@ test_the_stderr_of_a_conflicting_urgent_finish_names_the_paths_and_the_resolve_s
   assert_contains "$err" "wave.sh resolved"
 }
 
+# #984, #1000: a settings file rewritten with the same JSON is no unstaged change.
+test_resolved_goes_on_over_a_reordered_settings_file() {
+  setup_urgent_conflict
+  mkdir -p "$UWT/.claude"
+  printf '{"a": 1, "b": 2}\n' >"$UWT/.claude/settings.local.json"
+  git_quiet -C "$UWT" add -f .claude/settings.local.json
+  git_quiet -C "$UWT" commit -m "settings"
+  assert_status 11 "$E" urgent-finish "$RUN_DIR" 3
+  resolve_by_hand
+  # What the merge staged stays; only the rewrite on top of it goes.
+  printf '{ "a": 1, "b": 2 }\n' >"$UWT/.claude/settings.local.json"
+  git -C "$UWT" add -f .claude/settings.local.json
+  printf '{"b": 2, "a": 1}\n' >"$UWT/.claude/settings.local.json"
+  "$W" resolved "$RUN_DIR" 3 >"$TEST_TMPDIR/out" 2>&1 || fail "resolved failed: $(cat "$TEST_TMPDIR/out")"
+  assert_eq merged "$(state_get '.tickets["3"].status')"
+  assert_eq .claude/settings.local.json "$(state_get '.events[] | select(.event == "settings-restored") | .file')"
+  assert_eq '{ "a": 1, "b": 2 }' "$(git -C "$PROJECT" show run/r1:.claude/settings.local.json)"
+}
+
 test_a_resolved_main_merge_commits_runs_the_full_suite_and_records_main_merged() {
   setup_urgent_conflict
   assert_status 11 "$E" urgent-finish "$RUN_DIR" 3
