@@ -312,3 +312,12 @@ test_a_selected_repo_level_test_runs_once_on_linux() {
     assert_eq 0 "$(grep -c unselected log || true)" "no unselected test runs ($selection)"
   done
 }
+
+# The README's paragraph on the gate workflow (#1002).
+test_the_readme_describes_the_workflow_as_it_runs() {
+  local para=
+  para=$(grep -F '[Script tests workflow](.github/workflows/script-tests.yml)' "$REPO_ROOT/README.md")
+  assert_contains "$para" 'Linux is three jobs, shards 1, 2 and 3 of 3'
+  assert_contains "$para" 'leaves macOS out unless `macos: true`'
+  assert_contains "$para" 'A dispatch with `tests`'
+}
