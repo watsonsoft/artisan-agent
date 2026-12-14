@@ -124,7 +124,9 @@
 #       `checks.sh suite` does, is non-hermetic when any check it joins is,
 #       and needs what any of them needs. A command that is neither a
 #       recorded check nor such a join is non-hermetic.
-#       No ledger, or nothing in it: []. Exit 0, 2 without T, C or L.
+#       No ledger, or nothing in it: []. An entry that can't be read, or isn't
+#       one JSON object, is named on stderr and left out. Exit 0, 1 when the
+#       ledger folder can't be read, 2 without T, C or L.
 #   checks.sh record [--dir D] [--ledger L] --commit S --command C --exit-code N --log F [--host H] [--seconds N]
 #       writes the ledger entry for C run on S in a fresh clone of it (the
 #       worker's full suite, worker-suite.sh), so the suite's result is in the
@@ -376,14 +378,34 @@ ledger_open() {
   LEDGER_COMMIT=
 }
 
+# ledger_read: every entry in the ledger as a {file, entry} line. An entry that
+# can't be read, or isn't one JSON object, is named on stderr and left out
+# (#979). Nothing for no ledger; 1 when the folder can't be read.
+ledger_read() {
+  [ -e "$LEDGER" ] || return 0
+  if ! { [ -d "$LEDGER" ] && [ -r "$LEDGER" ] && [ -x "$LEDGER" ]; }; then
+    printf 'checks.sh: cannot read the ledger %s\n' "$LEDGER" >&2
+    return 1
+  fi
+  local f="" line=""
+  for f in "$LEDGER"/*.json; do
+    [ -e "$f" ] || [ -L "$f" ] || continue # the glob matched nothing
+    if line=$(jq -cs --arg f "$f" 'select(length == 1 and (.[0] | type) == "object") | {file: $f, entry: .[0]}' "$f" 2>/dev/null) \
+      && [ -n "$line" ]; then
+      printf '%s\n' "$line"
+    else
+      printf 'checks.sh: skipping the corrupt or unreadable ledger entry %s\n' "$f" >&2
+    fi
+  done
+}
+
 # next_seq: one more than the highest seq in the ledger (0 when none has one).
 # written_at has whole seconds, so two entries for one check and tree can
 # share it; seq puts the later one last (#747).
 next_seq() {
-  local f=""
-  for f in "$LEDGER"/*.json; do
-    if [ -f "$f" ]; then jq '.seq // 0' "$f"; fi
-  done | jq -s 'max // 0 | . + 1'
+  local entries=""
+  entries=$(ledger_read) || return 1
+  printf '%s' "$entries" | jq -s 'map(.entry.seq // 0) | max // 0 | . + 1'
 }
 
 # LEDGER_ORDER: how ledger entries sort, oldest first: by seq, so a writer's
@@ -419,11 +441,10 @@ ledger_write() {
 # offered json tree command: the ledger entries offered for reuse here, as
 # [{file, entry}], oldest first.
 offered() {
-  local env="" f=""
+  local env="" entries=""
   env=$(environment_of "$1" "$3")
-  for f in "$LEDGER"/*.json; do
-    if [ -f "$f" ]; then jq -c --arg f "$f" '{file: $f, entry: .}' "$f"; fi
-  done | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
+  entries=$(ledger_read) || return 1
+  printf '%s' "$entries" | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
     '[.[] | select(.entry | .tree == $t and .command == $c
        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]
      | sort_by(.entry | '"$LEDGER_ORDER"')'
@@ -531,7 +552,8 @@ EOF
   local entries=() seed="" pick=0 spot=null agreed=false found="" order=()
   if [ "$REUSE" = 1 ] && [ -n "$LEDGER_TREE" ] && [ -n "${todo[*]+x}" ]; then
     for cmd in "${todo[@]}"; do
-      found=$(offered "$json" "$LEDGER_TREE" "$cmd" | jq -c 'last // empty | select(.entry.passed)')
+      # a ledger that can't be read offers nothing: every check runs
+      found=$(offered "$json" "$LEDGER_TREE" "$cmd" | jq -c 'last // empty | select(.entry.passed)') || break
       [ -n "$found" ] || break
       entries+=("$found")
     done
