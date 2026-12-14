@@ -2,6 +2,17 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.27.0 (2026-12-14)
+
+CI test selection split across the shards, worktree and retry fixes, and a finish estimate, from run p994-1213 (9 tickets).
+
+- **CI:** a dispatch with a `tests` input spreads the named files over the three shards on Linux and macOS, running each once, and a selection smaller than the shard count leaves no shard red (#994). The README describes the Script tests workflow as it runs (#1002).
+- **Worktrees:** a `.claude/settings.json` that Claude Code reordered but left JSON-equal is restored from HEAD and logged at every `wave.sh` worktree removal, merge and retry, instead of blocking them; a changed value still refuses (#984, #1000). `human.sh setup` moves an `agent/<t>` branch left by an earlier run aside, through the same code as dispatch (#980).
+- **Retries:** a retry after a blocked worker left uncommitted files commits them as a work-in-progress commit and dispatches, instead of blocking again (#982).
+- **Plan step:** `plan.sh build` and `lever.sh add` flag tickets that change the same behaviour, with a recommendation to fold them, add a blocking edge or run both (#995).
+- **Status:** `wave.sh status` gives an estimated finish time and what it rests on (#996).
+- **Checks:** `checks.sh ledger` names each corrupt or unreadable entry, and exits non-zero when the ledger folder can't be read (#979).
+
 ## 0.26.0 (2026-12-13)
 
 Run levers you can pull mid-wave, and throughput and reliability fixes, from run p920-1213 (18 tickets).
