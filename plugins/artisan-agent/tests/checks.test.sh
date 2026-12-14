@@ -450,6 +450,72 @@ test_c_lookup_orders_entries_with_seq_by_seq_over_written_at() {
   assert_eq '[false,true]' "$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok' | jq -c 'map(.passed)')"
 }
 
+test_c_lookup_names_a_corrupt_entry_that_does_not_sort_last() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  printf 'not json\n' >led/0-bad.json
+  : >led/0-empty.json
+  printf '[]\n' >led/0-list.json
+  cp "$(grep -l '"echo unit ok"' led/*.json)" led/0-unreadable.json && chmod 000 led/0-unreadable.json
+  local tree="" out="" rc=0 bad=""
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok' 2>err) || rc=$?
+  assert_eq 0 "$rc" "the other entries are still offered: $(cat err)"
+  assert_eq 1 "$(printf '%s' "$out" | jq length)"
+  for bad in 0-bad 0-empty 0-list 0-unreadable; do
+    assert_contains "$(cat err)" "led/$bad.json"
+  done
+}
+
+test_c_lookup_fails_on_an_unreadable_ledger_folder() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local tree="" out="" rc=0 mode=""
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  for mode in 000 355 644; do
+    chmod "$mode" led
+    rc=0
+    out=$("$CHECKS" ledger --ledger led --dir p --tree "$tree" --command 'echo unit ok' 2>err) || rc=$?
+    chmod 755 led
+    [ "$rc" != 0 ] || fail "mode $mode: exited 0: $out"
+    assert_contains "$(cat err)" "checks.sh: cannot read the ledger led"
+  done
+}
+
+test_c_lookup_fails_when_the_ledger_cannot_be_reached_through_its_parent() {
+  ledger_project
+  mkdir -p up/led
+  local out="" rc=0
+  chmod 000 up
+  out=$("$CHECKS" ledger --ledger up/led --dir p --tree 0000 --command 'echo unit ok' 2>err) || rc=$?
+  chmod 755 up
+  [ "$rc" != 0 ] || fail "exited 0: $out"
+  assert_contains "$(cat err)" "checks.sh: cannot read the ledger up/led"
+  assert_eq '[]' "$("$CHECKS" ledger --ledger no/such/ledger --dir p --tree 0000 --command 'echo unit ok')" "no ledger yet"
+}
+
+test_c_reuse_runs_every_check_when_the_ledger_cannot_be_read() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local out="" rc=0
+  chmod 355 led
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led --reuse 2>err) || rc=$?
+  chmod 755 led
+  assert_eq 0 "$rc" "$out $(cat err)"
+  assert_eq '[null,null]' "$(printf '%s' "$out" | jq -c '[.results[].reused]')"
+  assert_contains "$(cat err)" "checks.sh: cannot read the ledger"
+}
+
+# A corrupt entry doesn't stop later ones being written.
+test_c_a_write_names_a_corrupt_entry_and_still_ledgers() {
+  ledger_project
+  mkdir led && printf 'not json\n' >led/zz-bad.json
+  local out=""
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led 2>err) || fail "run failed: $out"
+  assert_eq '[1,2]' "$(printf '%s' "$out" | jq -r '.results[].ledger' | xargs jq -s -c 'map(.seq)')"
+  assert_contains "$(cat err)" "led/zz-bad.json"
+}
+
 # An older ledger's entries carry whole-second written_at and no seq: they
 # still read, newest written_at last (#747).
 test_c_lookup_reads_an_older_ledger_without_seq_newest_last() {
