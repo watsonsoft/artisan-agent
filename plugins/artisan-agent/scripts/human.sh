@@ -24,7 +24,8 @@
 #       the tracker or is the plan's hands-on ticket, and is not a Human
 #       check (references/human-checks.md), whose blockers are all
 #       merged: a worktree on the ticket's branch from the integration
-#       branch's tip, recorded as the ticket's "human" record. The ticket is
+#       branch's tip (an earlier run's agent/<t> is first moved aside, as
+#       wave.sh dispatch does, #980), recorded as the ticket's "human" record. The ticket is
 #       not dispatched, and its dependents wait (dispatch refuses them until
 #       it is merged). Prints "#<n> <worktree>".
 #   human.sh start <run-dir> <ticket>      the same, for one ticket
@@ -216,15 +217,25 @@ start_one() { # ticket: sets WORKTREE
   branch=$(get --arg t "$t" '.tickets[$t].branch')
   wt="$WT_ROOT/$RUN_ID-$t.human"
   mkdir -p "$WT_ROOT"
+  # No attempt and no hands-on setup of this run recorded the branch: an earlier
+  # run left it (#980).
+  if [ ! -e "$wt" ] && [ "$(get --arg t "$t" '.tickets[$t] | .attempts == 0 and (.worktree // "") == "" and .human == null')" = true ]; then
+    move_branch_aside "$t" "$branch"
+  fi
+  local made=0
   if git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
     git -C "$MAIN" worktree add -q "$wt" "$branch" >/dev/null 2>&1 || die "could not add worktree $wt for $branch"
   else
     git -C "$MAIN" worktree add -q -b "$branch" "$wt" "$base" >/dev/null 2>&1 || die "could not add worktree $wt"
+    made=1
   fi
   # The project's worktree_setup (#173). A hands-on ticket is the Artisan's, so
   # no attempt is spent: the worktree goes and the ticket stays queued.
   if ! worktree_setup "$wt"; then
     git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    # The branch just made goes too, or the next setup would move it aside as
+    # an earlier run's.
+    [ "$made" -eq 0 ] || git -C "$MAIN" branch -q -D "$branch" >/dev/null 2>&1 || true
     state_die 6 "human.sh: #$t: $SETUP_ERR"
   fi
   focus=$(get --arg t "$t" '(.plan.hands_on | if . != null and (.ticket | tostring) == $t then .focus else "" end)')
@@ -246,11 +257,13 @@ cmd_start() {
 
 cmd_setup() {
   open_run "${1:-}"
-  local t= rc=
+  local t= rc= err=
   for t in $(get "$STATE_JQ_DEFS"' . as $s | .plan.scope[] as $t
                | select(.tickets[$t].status == "queued" and .tickets[$t].human == null and ($s | is_human_check($t) | not)) | $t'); do
     rc=0
-    (start_one "$t" >/dev/null 2>&1) || rc=$?
+    # A ticket that can't start yet stays quiet; a moved branch is always said.
+    err=$(start_one "$t" 2>&1 >/dev/null) || rc=$?
+    printf '%s\n' "$err" | grep ': moved ' >&2 || true
     [ "$rc" -eq 0 ] || continue
     printf '#%s %s\n' "$t" "$(get --arg t "$t" '.tickets[$t].human.worktree')"
   done

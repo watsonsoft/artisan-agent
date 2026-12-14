@@ -337,6 +337,19 @@ integration_advance() {
   integration_at "$wt" "$c"
 }
 
+# move_branch_aside ticket branch: renames a branch an earlier run left to
+# stale/agent-<ticket>-<run id>, keeping its commits, so the caller makes the
+# branch afresh: a dispatch (#977) or a hands-on setup (#980). The caller has
+# checked that this run didn't make it. Nothing to do when there is none.
+move_branch_aside() {
+  local t="$1" branch="$2" tip="" to="stale/agent-$1-$RUN_ID"
+  tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || return 0
+  git -C "$MAIN" branch -m "$branch" "$to" >&2 || die "could not move the earlier run's $branch to $to"
+  apply 'event({event: "branch-moved", ticket: $t, from: $f, to: $to, commit: $c}; $now)' \
+    --arg t "$t" --arg f "$branch" --arg to "$to" --arg c "$tip"
+  echo "${0##*/}: #$t: moved $branch to $to: no attempt of this run made it" >&2
+}
+
 # The integration branch's gated tip: while a merge gate runs (wave.sh merge,
 # merge_gate in the state file) new work branches from the commit before the
 # merge it judges; while a merge batch is settling (merge_batch), from its

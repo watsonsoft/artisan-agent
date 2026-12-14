@@ -1350,18 +1350,6 @@ check_blockers() { # ticket
   done
 }
 
-# move_branch_aside ticket branch: renames a branch an earlier run left to
-# stale/agent-<ticket>-<run id>, keeping its commits, so the dispatch makes the
-# branch afresh (#977). Nothing to do when there is none.
-move_branch_aside() {
-  local t="$1" branch="$2" tip="" to="stale/agent-$1-$RUN_ID"
-  tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || return 0
-  git -C "$MAIN" branch -m "$branch" "$to" >&2 || die "could not move the earlier run's $branch to $to"
-  apply 'event({event: "branch-moved", ticket: $t, from: $f, to: $to, commit: $c}; $now)' \
-    --arg t "$t" --arg f "$branch" --arg to "$to" --arg c "$tip"
-  echo "wave.sh: #$t: moved $branch to $to: no attempt of this run made it" >&2
-}
-
 # is_attempt_worktree path branch: 0 when path is the root of a worktree of
 # this repo with branch checked out, the worktree a dispatch makes.
 is_attempt_worktree() {
