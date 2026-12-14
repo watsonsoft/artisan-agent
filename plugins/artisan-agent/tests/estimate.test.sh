@@ -119,3 +119,49 @@ test_status_names_every_unmerged_tickets_stage() {
   assert_contains "$out" "| #10 | waiting for the gate |"
   assert_contains "$out" "| #12 | in the gate |"
 }
+
+test_the_gate_run_going_on_also_holds_a_ticket_still_being_verified() {
+  seeded_run
+  set_state --argjson t "$T" '.events += [{at: ($t - 120), event: "result", ticket: "12", attempt: 1},
+      {at: ($t - 60), event: "result", ticket: "13", attempt: 1},
+      {at: ($t - 120), event: "merge-gate", ticket: "12", tickets: ["12"], attempt: 1}]
+    | .tickets["11"].status = "merged"
+    | .tickets["12", "13"] += {status: "returned", attempts: 1}
+    | .merge_gate = {ticket: "12", attempt: 1, mode: "local"}'
+  # #13 has 1m of verifying left, but the gate is busy for 6m more.
+  assert_contains "$(estimate)" "Estimated finish: 01:07 (in 14m)"
+}
+
+test_a_ticket_waits_for_a_free_slot_under_max_agents() {
+  init_run '["10", "11", "12"]'
+  set_state --argjson t "$T" '.events = [{at: $t, event: "integration"}] | .plan.max_agents = 2
+    | .plan.tickets["10", "11", "12"] += {expected: {minutes: 20}}
+    | .plan.tickets["10"].expected_files = ["a"] | .plan.tickets["11"].expected_files = ["b"]
+    | .plan.tickets["12"].expected_files = ["c"]'
+  assert_contains "$(estimate)" "(in 40m)"
+}
+
+test_the_chain_named_is_the_longest_not_the_last_to_finish() {
+  init_run '["10", "11", "12"]'
+  set_state --argjson t "$T" '.events = [{at: $t, event: "integration"}]
+    | .plan.tickets["10"] += {expected: {minutes: 60}, expected_files: ["a"]}
+    | .plan.tickets["11"] += {expected: {minutes: 10}, expected_files: ["b"]}
+    | .plan.tickets["12"] += {expected: {minutes: 10}, expected_files: ["b"]}'
+  assert_contains "$(estimate)" "longest chain #11 → #12"
+}
+
+test_a_ticket_sharing_a_file_with_one_waiting_on_an_urgent_gate_is_not_counted() {
+  seeded_run
+  set_state '.tickets["11"].status = "returned" | .urgent_gates["11"] = {status: "open"}'
+  assert_contains "$(estimate)" "1 ticket left (2 more waiting on a review or a blocker, not counted)"
+}
+
+test_an_estimate_that_cannot_be_given_still_says_what_it_rests_on() {
+  init_run '["10"]'
+  set_state --argjson t "$T" '.events = [{at: $t, event: "integration"}]'
+  assert_eq "Estimated finish: unknown (no build history and no plan estimate for #10)
+Based on: 1 ticket left; Max Agents 5" "$(estimate)"
+  set_state '.tickets["10"].gate_waits = [{kind: "slice", slice: "one"}]'
+  assert_eq "Estimated finish: none while every unmerged ticket waits on a review or a blocker
+Based on: 0 tickets left (1 more waiting on a review or a blocker, not counted); Max Agents 5" "$(estimate)"
+}
