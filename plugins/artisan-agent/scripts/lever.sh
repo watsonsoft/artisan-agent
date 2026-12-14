@@ -25,6 +25,9 @@
 #       It refuses (6), approved or not, a directory in --expected-files (a
 #       path ending in "/", or naming a directory), and warns on stderr, naming
 #       them, when the ticket overlaps more than half the queued tickets (#835).
+#       With the approval line it prints each pair the ticket makes with a
+#       queued or in-flight one that changes the same behaviour, and what it
+#       recommends (same-behaviour.sh, #995): a warning, never a refusal.
 #       With --approve the ticket joins the scope at a priority above the plan's (default 1; 0 is a planned ticket), and
 #       dispatches in the next wave ahead of lower-priority tickets. Both the
 #       estimate and the overrun allowance on it join the run budget.
@@ -240,6 +243,27 @@ warn_wide_overlap() {
         + (sort_by(tonumber) | map("#" + .) | join(", ")) end' >&2
 }
 
+# same_behaviour_lines ticket title files: the pairs the added ticket makes with
+# the run's queued and in-flight tickets (and ones added but not yet swept in)
+# that change the same behaviour (#995), or the line saying the check did not
+# run. A warning only.
+same_behaviour_lines() {
+  local t="$1" cfg= waiting='[]' f= out=
+  cfg=$("$SCRIPT_DIR/config.sh" defaults | jq -c --argjson run "$(get -c '.plan.config.same_behaviour // {}')" '.same_behaviour + $run') || return 0
+  for f in "$RUN_DIR"/levers/add-*.json "$RUN_DIR"/levers/urgent-*.json; do
+    [ ! -f "$f" ] || waiting=$(jq -c --slurpfile r "$f" '. + [$r[0] | {ticket, title, expected_files}]' <<<"$waiting")
+  done
+  out=$(get -c --arg t "$t" --arg title "$2" --arg files "$3" --argjson waiting "$waiting" '
+      . as $s
+      | [.tickets | to_entries[] | select(.value.status == "queued" or .value.status == "in_flight") | .key as $k
+         | $s.plan.tickets[$k] // {} | {ticket: $k, title, acceptance, expected_files, blocked_by}] as $open
+      | {repo: .repo, focus: $t,
+         tickets: ([{ticket: $t, title: $title, expected_files: ($files | split(",") | map(select(. != "")))}]
+                   + $open + [$waiting[] | select(.ticket as $w | $w != $t and all($open[]; .ticket != $w))])}' \
+    | "$SCRIPT_DIR/same-behaviour.sh" check --model "$(jq -r .model <<<"$cfg")" --budget-usd "$(jq -r .budget_usd <<<"$cfg")") || return 0
+  "$SCRIPT_DIR/same-behaviour.sh" lines <<<"$out"
+}
+
 cmd_add() { # kind run-dir ticket ...
   local kind="$1"
   shift
@@ -276,6 +300,7 @@ cmd_add() { # kind run-dir ticket ...
     || refuse "#$t has no --expected-files: a ticket with none runs alone in every wave it joins; name the paths it will touch (a/x.sh,b.sh)"
   approval_line "$kind" "$t" "$model" "$est" "$title"
   [ "$kind" != add ] || [ -z "${files//,/}" ] || warn_wide_overlap "$t" "$files"
+  [ "$kind" != add ] || same_behaviour_lines "$t" "$title" "$files"
   if [ "$kind" = add ] && [ "$approve" -eq 0 ]; then
     echo "Nothing is recorded. Approve with: lever.sh add $RUN_DIR $t --model $model --estimate-usd $est --expected-files ${files:-<paths>} --approve"
     return 0

@@ -113,6 +113,7 @@ A session that outlives its killed runner is `running`, not `vanished` (#805): `
 
 | Step | `--strict-mcp-config` | Prompt caching | Slash commands | Tools |
 |---|---|---|---|---|
+| Same-behaviour check (`same-behaviour.sh check`, from `plan.sh build` and `lever.sh add`) | yes | off: one model call | off | none (`--tools ""`) |
 | Risk judgement (`selection.sh risk`) | yes | off: one model call | off | none (`--tools ""`) |
 | Advisory review (`end-gate.sh`) | yes | on: several turns | kept: it runs a skill | its allowlist: `Skill`, file reads, `git` |
 | Price check (`model-prices.sh fetch`) | yes | on: several turns | kept | its allowlist: the prices file, the answer file, `WebFetch` on the pricing hosts |

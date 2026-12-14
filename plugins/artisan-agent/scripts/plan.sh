@@ -135,6 +135,12 @@
 #                  each such ticket overlaps the others, so the wave picker
 #                  runs them one at a time. Shown under "Needs your attention";
 #                  never blocks approval. [] when none.
+#   same_behaviour {ran, pairs: [{tickets, recommendation, why}], why?}: the
+#                  pairs of tickets that change the same behaviour, each with
+#                  fold, blocking_edge or run_both, from one capped cheap model
+#                  call (same-behaviour.sh, #995; config same_behaviour). Shown
+#                  under "Needs your attention", as is a call that failed or hit
+#                  its cap; never blocks approval.
 #   merge_gate     only on a machine whose merge gate runs on CI (merge-gate.sh
 #                  mode): {mode: "ci", workflow, timeout_minutes,
 #                  minutes_per_merge, from_runs, note?}, the expected CI
@@ -507,6 +513,19 @@ cmd_build() {
     | .shared_folder_warnings = [$entries[] as $e
         | {entry: $e, tickets: [$p.scope[] as $t | select($p | folders($t) | index($e)) | $t]}
         | select(.tickets | length > 1)]')
+  # Tickets that change the same behaviour (#995): a warning, never a refusal.
+  local same=""
+  same=$(printf '%s' "$out" | jq -c '{repo, tickets: [. as $p | .scope[] as $t | $p.tickets[$t]
+      | select((.human_check_for // null) == null)
+      | {ticket: $t, title, acceptance, expected_files, blocked_by}]}' \
+    | "$SCRIPT_DIR/same-behaviour.sh" check \
+        --model "$(jq -r .config.same_behaviour.model <<<"$out")" \
+        --budget-usd "$(jq -r .config.same_behaviour.budget_usd <<<"$out")") \
+    || same='{"ran":false,"pairs":[],"why":"the check failed"}'
+  if [ "$(jq -r .ran <<<"$same")" = false ]; then
+    printf 'plan.sh: %s\n' "$("$SCRIPT_DIR/same-behaviour.sh" lines <<<"$same")" >&2
+  fi
+  out=$(printf '%s' "$out" | jq --argjson s "$same" '.same_behaviour = $s')
   printf '%s\n' "$out"
 }
 
@@ -601,7 +620,9 @@ cmd_render() {
   [ -f "$plan" ] || die "no plan: $plan"
   local defaults=""
   defaults=$(config_yaml_json "$CONFIG_TEMPLATE") || die "unreadable defaults: $CONFIG_TEMPLATE"
-  jq -r --argjson defaults "$defaults" "$CONFIG_JQ_DEFS"'
+  local same=""
+  same=$(jq -c '.same_behaviour // {ran: true}' "$plan" | "$SCRIPT_DIR/same-behaviour.sh" lines) || die "unreadable plan: $plan"
+  jq -r --argjson defaults "$defaults" --arg same "$same" "$CONFIG_JQ_DEFS"'
     def money: "$" + (. * 100 | round | tostring | if length < 3 then ("00" + .)[-3:] else . end
                       | .[:-2] + "." + .[-2:]);
     def ticket($t): "#\($t)";
@@ -661,7 +682,7 @@ cmd_render() {
         (if .delay_minutes > 0 then "Building this by hand delays the run\(if .on_critical_path then " (it is on the critical path)" else " (its hands-on time exceeds its slack)" end): the run finishes about \(.delay_minutes) minutes later, and \(.dependents | map(ticket(.)) | join(", ") | if . == "" then "nothing" else . end) waits for it. Confirm the delay, or choose a ticket off the critical path." else "\(if .on_critical_path then "On the critical path, but no delay is expected" else "Off the critical path" end): the run is not delayed. It is held without dispatch, built in its own worktree, and goes through the same verifier, suite and merge as a worker'"'"'s ticket." end),
         "" end),
       ( if (($p.human_check_flags // []) + ($p.open_decision_flags // []) + ($p.proof_flags // [])) == [] and $p.worktree_setup_warning == null
-              and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] and ($p.unrunnable_checks // []) == [] then empty
+              and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] and ($p.unrunnable_checks // []) == [] and $same == "" then empty
         else "### Needs your attention" end ),
       ( ($p.unrunnable_checks // [])[]
         | "**This machine can'"'"'t run `\(.command)` (`needs: \(.needs | join(", "))`) and the project records no gate workflow**, so every attempt of every ticket fails on it. Fixes: \(.fixes). A warning only: it does not block approval.", "" ),
@@ -686,6 +707,7 @@ cmd_render() {
         "",
         "A measured criterion is met only by measuring, so it names the command that proves it in backticks (`references/human-checks.md`, \"Proof-command flags\"). Name one or relax the criterion (in the ticket, then rebuild), or override it with a reason (`--override-proof <ticket> \"<criterion>\" --why ...` on the build). Not approvable while one stands.",
         "" end ),
+      ( $same | select(. != "") | split("\n")[] | "**\(.)**", "" ),
       ( ($p.shared_folder_warnings // []) | if length == 0 then empty else
         ( .[] | "**`\(.entry)` is listed by \(.tickets | map(ticket(.)) | join(", ")).** A folder overlaps every file under it, so these tickets are treated as touching the same files and run one at a time. Name the specific files each one changes to let them share a wave. A warning only: it does not block approval.",
           "" ) end ),
