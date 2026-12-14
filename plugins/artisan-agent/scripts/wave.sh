@@ -97,6 +97,8 @@
 #       gate, #978), after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
+#       The header ends with "Estimated finish:" and "Based on:" lines
+#       (stages.sh estimate, #996) while any ticket is unmerged.
 #       Last comes the status view (stages.sh status, #710): a "Time by
 #       stage:" line, then each open ticket's stage, the minutes in it, what
 #       it waits on and the tool failures its workers worked around, then,
@@ -1289,6 +1291,8 @@ $reviews"
   [ "$reconciled" -eq 1 ] || echo "tracker: unreadable, frontier not recomputed ($(tr '\n' ' ' <"$RUN_DIR/.status.err"))"
   [ "$next" != halted ] || get "$STATE_JQ_DEFS"'halted_line'
   "$SCRIPT_DIR/budget.sh" last "$RUN_DIR" 2>/dev/null || true
+  # When the run should end, and what that rests on (#996).
+  "$SCRIPT_DIR/stages.sh" estimate "$RUN_DIR" 2>/dev/null || echo "Estimated finish: could not be read"
   echo
   ticket_table
   stage_table
