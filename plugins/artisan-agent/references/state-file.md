@@ -168,6 +168,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `suite_command` | the full suite, run with `sh -c` in the integration worktree after every merge |
 | `suite_source` | where the suite came from (`plan.sh build`): `recorded` (the project's recorded checks), `changed` (the Artisan approved another command), `discovered` (no recorded checks; found by the chat) or `none` |
 | `recorded_checks` | the recorded checks at plan time (`checks.sh json`): `{recorded, file, commands, suite}`, or `{recorded: false, reason}`; `references/checks.md` |
+| `same_behaviour` | `{ran, pairs: [{tickets, recommendation, why}], why?, cost_usd?}`: the tickets of the plan that change the same behaviour, each pair with `fold`, `blocking_edge` or `run_both` (`plan.sh build` through `same-behaviour.sh`, #995); shown under "Needs your attention", as is a check that did not run; never blocks approval |
 | `worktree_setup_warning` | `{file: "package.json"}` when the project has a `package.json` and the run's `config.worktree_setup` is empty (`plan.sh build`, #252); shown under "Needs your attention", never blocks approval; absent otherwise |
 | `checks` | `[{command, covers, proven_to_fail}]`: the checks the plan step proved capable of failing, shown in each gate's packet |
 | `orchestrator` | optional `model`, `estimate_usd` and `deadline_seconds` for the orchestrators (defaults: `claude-sonnet-5-5`, the wave's turn limit x config `orchestrator_usd_per_turn` (#216), the longest ticket deadline plus 30 minutes) |
