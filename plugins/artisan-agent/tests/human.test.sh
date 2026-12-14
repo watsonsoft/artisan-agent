@@ -152,6 +152,32 @@ test_h_setup_keeps_the_branch_an_attempt_of_this_run_made() {
   assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
 }
 
+# wave.sh status syncs between waves: the move is said there too.
+test_h_status_says_which_branch_the_sync_moved_aside() {
+  human_run
+  earlier_runs_branch
+  "$SCRIPTS/wave.sh" status "$RUN_DIR" >/dev/null 2>"$TEST_TMPDIR/err"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "moved agent/1 to stale/agent-1-r1"
+}
+
+test_h_setup_says_when_an_earlier_runs_branch_cannot_be_moved() {
+  human_run
+  earlier_runs_branch
+  git -C "$PROJECT" branch stale/agent-1-r1 main
+  "$SCRIPTS/human.sh" setup "$RUN_DIR" >/dev/null 2>"$TEST_TMPDIR/err"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "could not move the earlier run's agent/1"
+}
+
+# A dispatch of this run stopped before recording its worktree: the branch is
+# this run's, not an earlier one's.
+test_h_setup_keeps_the_branch_of_a_stopped_dispatch() {
+  human_run
+  leftover_dispatch
+  "$SCRIPTS/human.sh" setup "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "refs/heads/agent/1" "$(git -C "$LEFTOVER_WT" symbolic-ref HEAD)"
+  assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
+}
+
 test_h_the_run_parks_and_names_the_ticket_when_only_work_behind_it_remains() {
   human_run
   "$SCRIPTS/human.sh" sync "$RUN_DIR" >/dev/null

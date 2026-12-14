@@ -218,8 +218,9 @@ start_one() { # ticket: sets WORKTREE
   wt="$WT_ROOT/$RUN_ID-$t.human"
   mkdir -p "$WT_ROOT"
   # No attempt and no hands-on setup of this run recorded the branch: an earlier
-  # run left it (#980).
-  if [ ! -e "$wt" ] && [ "$(get --arg t "$t" '.tickets[$t] | .attempts == 0 and (.worktree // "") == "" and .human == null')" = true ]; then
+  # run left it (#980). A stopped dispatch's attempt-1 worktree makes it this
+  # run's.
+  if [ ! -e "$wt" ] && [ ! -e "$WT_ROOT/$RUN_ID-$t.1" ] && [ "$(get --arg t "$t" '.tickets[$t] | .attempts == 0 and (.worktree // "") == "" and .human == null')" = true ]; then
     move_branch_aside "$t" "$branch"
   fi
   local made=0
@@ -261,9 +262,9 @@ cmd_setup() {
   for t in $(get "$STATE_JQ_DEFS"' . as $s | .plan.scope[] as $t
                | select(.tickets[$t].status == "queued" and .tickets[$t].human == null and ($s | is_human_check($t) | not)) | $t'); do
     rc=0
-    # A ticket that can't start yet stays quiet; a moved branch is always said.
+    # A ticket that can't start yet stays quiet; a moved branch, or one that can't be, is said.
     err=$(start_one "$t" 2>&1 >/dev/null) || rc=$?
-    printf '%s\n' "$err" | grep ': moved ' >&2 || true
+    printf '%s\n' "$err" | grep -E ': moved |could not move' >&2 || true
     [ "$rc" -eq 0 ] || continue
     printf '#%s %s\n' "$t" "$(get --arg t "$t" '.tickets[$t].human.worktree')"
   done
