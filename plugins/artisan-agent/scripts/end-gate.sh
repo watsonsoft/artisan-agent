@@ -804,15 +804,6 @@ advisory_skills() {
 advisory_dir() { echo "$RUN_DIR/gates/advisory"; }
 advisory_range() { echo "$(get -r '.integration.base // empty')...$(integration_branch)"; }
 
-# limited secs cmd...: runs cmd for at most secs seconds; 124 when stopped.
-limited() {
-  local secs=$1; shift
-  if timeout 1 true >/dev/null 2>&1; then timeout -k 5 "$secs" "$@"; return; fi
-  perl -e '$SIG{ALRM} = sub { kill "TERM", $pid; sleep 5; kill "KILL", $pid; exit 124 };
-           $pid = fork; if (!$pid) { exec @ARGV[1..$#ARGV] or exit 127 }
-           alarm $ARGV[0]; waitpid $pid, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$secs" "$@"
-}
-
 # run_advisory n skill: runs one advisory skill and writes <n>.json:
 # {skill, status: done|not-run, why?, cost_usd, text?}. A record already there
 # for the same skill (open again after a crash) is kept. Its cap is
