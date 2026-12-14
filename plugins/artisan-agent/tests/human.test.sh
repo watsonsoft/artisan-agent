@@ -114,6 +114,70 @@ test_h_a_ready_for_human_ticket_gets_a_worktree_and_is_not_dispatched() {
   true
 }
 
+# #980: an earlier run's agent/<t> is moved aside, as dispatch does (#977).
+test_h_setup_moves_an_earlier_runs_branch_aside_and_starts_from_the_integration_tip() {
+  human_run
+  earlier_runs_branch
+  local out= wt="$TEST_TMPDIR/project-wt/r1-1.human"
+  out=$("$SCRIPTS/human.sh" setup "$RUN_DIR" 2>"$TEST_TMPDIR/err")
+  assert_eq "#1 $wt" "$out"
+  assert_eq "$(git -C "$PROJECT" rev-parse run/r1)" "$(git -C "$wt" rev-parse HEAD)" "from the integration tip"
+  assert_eq agent/1 "$(git -C "$wt" symbolic-ref --short HEAD)"
+  assert_eq "$OLD_TIP" "$(git -C "$PROJECT" rev-parse stale/agent-1-r1)"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "human.sh: #1: moved agent/1 to stale/agent-1-r1"
+  assert_eq "agent/1 stale/agent-1-r1 $OLD_TIP" \
+    "$(state_get '.events[] | select(.event == "branch-moved" and .ticket == "1") | "\(.from) \(.to) \(.commit)"')"
+}
+
+# A setup that failed leaves nothing for the next one to take for an earlier
+# run's: the retry moves nothing more and gets its worktree.
+test_h_setup_after_a_failed_worktree_setup_still_gets_a_worktree() {
+  human_run
+  earlier_runs_branch
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.worktree_setup = "false"'
+  assert_eq "" "$("$SCRIPTS/human.sh" setup "$RUN_DIR" 2>/dev/null)"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.worktree_setup = "true"'
+  assert_eq "#1 $TEST_TMPDIR/project-wt/r1-1.human" "$("$SCRIPTS/human.sh" setup "$RUN_DIR")"
+  assert_eq "$OLD_TIP" "$(git -C "$PROJECT" rev-parse stale/agent-1-r1)"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "branch-moved")] | length')"
+}
+
+# A branch an attempt of this run made is the ticket's work: it is reused.
+test_h_setup_keeps_the_branch_an_attempt_of_this_run_made() {
+  human_run
+  earlier_runs_branch
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1'
+  "$SCRIPTS/human.sh" setup "$RUN_DIR" >/dev/null
+  assert_eq "$OLD_TIP" "$(git -C "$TEST_TMPDIR/project-wt/r1-1.human" rev-parse HEAD)"
+  assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
+}
+
+# wave.sh status syncs between waves: the move is said there too.
+test_h_status_says_which_branch_the_sync_moved_aside() {
+  human_run
+  earlier_runs_branch
+  "$SCRIPTS/wave.sh" status "$RUN_DIR" >/dev/null 2>"$TEST_TMPDIR/err"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "moved agent/1 to stale/agent-1-r1"
+}
+
+test_h_setup_says_when_an_earlier_runs_branch_cannot_be_moved() {
+  human_run
+  earlier_runs_branch
+  git -C "$PROJECT" branch stale/agent-1-r1 main
+  "$SCRIPTS/human.sh" setup "$RUN_DIR" >/dev/null 2>"$TEST_TMPDIR/err"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "could not move the earlier run's agent/1"
+}
+
+# A dispatch of this run stopped before recording its worktree: the branch is
+# this run's, not an earlier one's.
+test_h_setup_keeps_the_branch_of_a_stopped_dispatch() {
+  human_run
+  leftover_dispatch
+  "$SCRIPTS/human.sh" setup "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "refs/heads/agent/1" "$(git -C "$LEFTOVER_WT" symbolic-ref HEAD)"
+  assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
+}
+
 test_h_the_run_parks_and_names_the_ticket_when_only_work_behind_it_remains() {
   human_run
   "$SCRIPTS/human.sh" sync "$RUN_DIR" >/dev/null

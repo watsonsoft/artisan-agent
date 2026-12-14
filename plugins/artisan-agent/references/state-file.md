@@ -339,7 +339,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `guardrail-base-kept` (`wave`, `ref_commit`, `in_force`, `decision`: the Artisan kept the guardrails as of the run's base) for the run's own steps
 - `halted` (`wave`, `tickets`; `reason: "orchestrator-exit"` when the Artisan answered an orchestrator-exit decision `halt`)
 - and `resumed` (`wave`) for the run as a whole
-- `branch-moved` (`ticket`, `from`, `to`, `commit`: attempt 1's dispatch renamed a branch this run didn't make to `stale/agent-<t>-<run id>`; `commit` is its tip, #977)
+- `branch-moved` (`ticket`, `from`, `to`, `commit`: attempt 1's dispatch (#977), or a hands-on setup (#980), renamed a branch this run didn't make to `stale/agent-<t>-<run id>`; `commit` is its tip)
 - `dispatch-refused` (`ticket`, `wave`, `exit`: a dispatch of a dispatchable ticket failed and left it queued, #824)
 - `orchestrator-exit` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restarts`: an orchestrator exited without finishing its wave and a decision was queued, #171)
 - `relaunch` (`id`, `attempt`, `wave`, `why`, `tickets`: `wave.sh relaunch` stopped that orchestrator at a safe point, #910; its exit is clean (`exit.relaunch: {why, at}`), counts no restart, and the next one is named ` (relaunched)`; `tickets` are those it left unfinished, which the relaunched one carries on)

@@ -1205,6 +1205,7 @@ cmd_status() {
       # A hands-on ticket the Artisan finished, and any that can now start (human.sh).
       "$SCRIPT_DIR/human.sh" sync "$RUN_DIR" >/dev/null 2>"$RUN_DIR/.human.err" \
         || echo "human.sh sync failed: $(tr '\n' ' ' <"$RUN_DIR/.human.err")" >&2
+      grep -E ': moved |could not move' "$RUN_DIR/.human.err" >&2 || true
       # Exception gates for tickets the run gave up on (gate-action.sh, #70).
       "$SCRIPT_DIR/gate-action.sh" sync "$RUN_DIR" >/dev/null 2>"$RUN_DIR/.gate-action.err" \
         || echo "gate-action.sh sync failed: $(tr '\n' ' ' <"$RUN_DIR/.gate-action.err")" >&2
@@ -1348,18 +1349,6 @@ check_blockers() { # ticket
       state_die 5 "wave.sh: refusing #$t: its blocker #$b$from, outside this run, is still open"
     fi
   done
-}
-
-# move_branch_aside ticket branch: renames a branch an earlier run left to
-# stale/agent-<ticket>-<run id>, keeping its commits, so the dispatch makes the
-# branch afresh (#977). Nothing to do when there is none.
-move_branch_aside() {
-  local t="$1" branch="$2" tip="" to="stale/agent-$1-$RUN_ID"
-  tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || return 0
-  git -C "$MAIN" branch -m "$branch" "$to" >&2 || die "could not move the earlier run's $branch to $to"
-  apply 'event({event: "branch-moved", ticket: $t, from: $f, to: $to, commit: $c}; $now)' \
-    --arg t "$t" --arg f "$branch" --arg to "$to" --arg c "$tip"
-  echo "wave.sh: #$t: moved $branch to $to: no attempt of this run made it" >&2
 }
 
 # is_attempt_worktree path branch: 0 when path is the root of a worktree of
