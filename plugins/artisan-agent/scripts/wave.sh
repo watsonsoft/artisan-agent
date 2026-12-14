@@ -3201,9 +3201,6 @@ abandon_gate() {
     | .merge_gate = null'
 }
 
-# A conflict left in progress whose resolution never came back (the
-# orchestrator ended mid-try): abort it, and block its ticket, whose one try
-# is used. Runs before any other merge.
 # restore_rewritten_settings worktree ticket: Claude Code's plugin commands
 # rewrite the project's settings files with their keys reordered (#984). One
 # whose JSON equals HEAD's, in the index and on disk, is restored from HEAD and
@@ -3223,6 +3220,9 @@ restore_rewritten_settings() {
   done
 }
 
+# A conflict left in progress whose resolution never came back (the
+# orchestrator ended mid-try): abort it, and block its ticket, whose one try
+# is used. Runs before any other merge.
 abandon_pending_resolution() { # integration worktree
   local wt="$1" t=
   t=$(get '[.tickets | to_entries[] | select(.value.resolve.outcome? == "pending") | .key] | first // ""')
