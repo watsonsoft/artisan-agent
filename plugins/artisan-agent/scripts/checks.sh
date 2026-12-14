@@ -112,7 +112,8 @@
 #       writer wrote is discarded (only that entry when it names no writer),
 #       spot_check is also written at once to FILE's name with .spot-mismatch,
 #       and every other check is run too. Without full cover, or from a
-#       checkout that is not clean, every check runs, as without --reuse.
+#       checkout that is not clean, or with a ledger that can't be read, every
+#       check runs, as without --reuse.
 #       Exit 0 every check passed, 7 a check failed, 16 nothing to run.
 #   checks.sh ledger [--file F | --dir D] [--ledger L] --tree T --command C
 #       the ledger entries offered for reuse here, as a JSON array, oldest
@@ -382,7 +383,10 @@ ledger_open() {
 # can't be read, or isn't one JSON object, is named on stderr and left out
 # (#979). Nothing for no ledger; 1 when the folder can't be read.
 ledger_read() {
-  [ -e "$LEDGER" ] || return 0
+  local near=$LEDGER
+  while [ ! -e "$near" ]; do near=$(dirname "$near"); done
+  # no ledger yet, unless a folder on the way to it can't be searched
+  [ "$near" = "$LEDGER" ] || [ ! -x "$near" ] || return 0
   if ! { [ -d "$LEDGER" ] && [ -r "$LEDGER" ] && [ -x "$LEDGER" ]; }; then
     printf 'checks.sh: cannot read the ledger %s\n' "$LEDGER" >&2
     return 1

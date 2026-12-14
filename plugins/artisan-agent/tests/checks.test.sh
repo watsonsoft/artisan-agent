@@ -482,6 +482,30 @@ test_c_lookup_fails_on_an_unreadable_ledger_folder() {
   done
 }
 
+test_c_lookup_fails_when_the_ledger_cannot_be_reached_through_its_parent() {
+  ledger_project
+  mkdir -p up/led
+  local out="" rc=0
+  chmod 000 up
+  out=$("$CHECKS" ledger --ledger up/led --dir p --tree 0000 --command 'echo unit ok' 2>err) || rc=$?
+  chmod 755 up
+  [ "$rc" != 0 ] || fail "exited 0: $out"
+  assert_contains "$(cat err)" "checks.sh: cannot read the ledger up/led"
+  assert_eq '[]' "$("$CHECKS" ledger --ledger no/such/ledger --dir p --tree 0000 --command 'echo unit ok')" "no ledger yet"
+}
+
+test_c_reuse_runs_every_check_when_the_ledger_cannot_be_read() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  local out="" rc=0
+  chmod 355 led
+  out=$(ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led --reuse 2>err) || rc=$?
+  chmod 755 led
+  assert_eq 0 "$rc" "$out $(cat err)"
+  assert_eq '[null,null]' "$(printf '%s' "$out" | jq -c '[.results[].reused]')"
+  assert_contains "$(cat err)" "checks.sh: cannot read the ledger"
+}
+
 # A corrupt entry doesn't stop later ones being written.
 test_c_a_write_names_a_corrupt_entry_and_still_ledgers() {
   ledger_project
