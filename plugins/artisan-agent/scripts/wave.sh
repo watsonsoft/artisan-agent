@@ -164,12 +164,17 @@
 #       /artisan-agent:implement. A retry is a fresh worker on the same
 #       branch, given the failed attempt's evidence, and only once the
 #       failed attempt's session has ended (8 until then). Prints its pid.
+#       A settings file in the last attempt's worktree whose JSON equals
+#       HEAD's is restored first, as merge does.
 #       An urgent ticket (lever.sh urgent) takes the one extra slot above Max
 #       Agents (9 while another urgent ticket holds it), skips the blocker and
 #       overlap checks and branches from main; keeps the guard and its cost cap.
 #       A ticket the Artisan stopped and steered (lever.sh steer) is dispatched
 #       again like a retry, with their notes in its prompt.
 #   wave.sh merge <run-dir> <ticket>... [--wait SECONDS]
+#       A .claude/settings.json or settings.local.json in the integration
+#       worktree whose JSON equals HEAD's is restored from HEAD first (a
+#       settings-restored event, #984); any other change refuses (1).
 #       the merge gate is a queue (#703): with merge batching on, the gate
 #       free and the run not parked, the tickets named are joined by every
 #       other verified ticket waiting (returned, passing verdict at its branch
@@ -1490,6 +1495,7 @@ cmd_dispatch() {
   [ "$n" -le 1 ] || steered=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].steering // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
+    restore_rewritten_settings "$prev" "$t"
     if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$steered" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
       local wip_why="ended without a completion line"
       [ "$lost" = false ] || wip_why="was lost and requeued"
@@ -2097,6 +2103,7 @@ merge_one() {
   [ "$base_parked" = false ] \
     || state_die 19 "wave.sh: #$t not merged: merging is parked: $(base_red_line); clear it once the base is fixed (wave.sh unpark-base)"
   abandon_pending_resolution "$wt"
+  restore_rewritten_settings "$wt" "$t"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
   # The worktree starts at the branch tip: a merge a crash left ungated is dropped (#788).
   pre=$(git -C "$wt" rev-parse "refs/heads/$ib")
@@ -2590,6 +2597,7 @@ batch_start() {
     attempts=$(jq -c --arg t "$t" --argjson n "$ATTEMPT" '. + {($t): $n}' <<<"$attempts")
   done
   abandon_pending_resolution "$wt"
+  restore_rewritten_settings "$wt" "$(jq -r '.[0]' <<<"$list")"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
   # A ticket whose branch carries an undone merge is left out, blocked (#573).
   for t in $(jq -r '.[]' <<<"$list"); do
@@ -3196,6 +3204,25 @@ abandon_gate() {
 # A conflict left in progress whose resolution never came back (the
 # orchestrator ended mid-try): abort it, and block its ticket, whose one try
 # is used. Runs before any other merge.
+# restore_rewritten_settings worktree ticket: Claude Code's plugin commands
+# rewrite the project's settings files with their keys reordered (#984). One
+# whose JSON equals HEAD's, in the index and on disk, is restored from HEAD and
+# logged, so it never counts as uncommitted work. Any other change stays.
+restore_rewritten_settings() {
+  local wt="$1" t="$2" f=
+  for f in .claude/settings.json .claude/settings.local.json; do
+    [ -f "$wt/$f" ] && [ ! -L "$wt/$f" ] || continue
+    [ -n "$(git -C "$wt" status --porcelain -- "$f" 2>/dev/null)" ] || continue
+    jq -ne --slurpfile head <(git -C "$wt" show "HEAD:$f" 2>/dev/null) \
+      --slurpfile index <(git -C "$wt" show ":$f" 2>/dev/null) --slurpfile disk "$wt/$f" \
+      '($head | length) == 1 and $index == $head and $disk == $head' >/dev/null 2>&1 || continue
+    git -C "$wt" checkout -q HEAD -- "$f" || continue
+    apply 'event({event: "settings-restored", ticket: $t, file: $f, worktree: $w}; $now)' \
+      --arg t "$t" --arg f "$f" --arg w "$wt"
+    echo "wave.sh: restored $f in $wt from HEAD: only its JSON's layout had changed" >&2
+  done
+}
+
 abandon_pending_resolution() { # integration worktree
   local wt="$1" t=
   t=$(get '[.tickets | to_entries[] | select(.value.resolve.outcome? == "pending") | .key] | first // ""')
