@@ -236,20 +236,22 @@ test_a_recorded_check_runs_this_repos_own_tests() {
 
 # --- a selection is split across the shards (#994) ---
 
-# run_test_step os shard tests: run that job's own test command, as the
-# workflow spells it, for one shard, in a scratch checkout holding the harness
-# and the fixture tests. HOME is scratch too: the step writes git's config.
+# run_test_step os shard tests: run that job's own test step, as the workflow
+# spells it, for one shard, in a scratch checkout holding the harness and the
+# fixture tests. sudo and chown are stubs, and HOME is scratch: the step writes
+# git's config. The Linux container runs a step under sh.
 run_test_step() {
-  local os=$1 shard=$2 tests=$3 cmd=
-  if [ "$os" = linux ]; then
-    cmd=$(linux_job | sed -n "s/^ *sudo -u tester .* bash -c '\(.*\)'\$/\1/p")
-  else
-    cmd=$(macos_job | awk '/^      - name: Run the script test harness/ {s=1} s && /^        run: \|/ {on=1; next} on && /^      - / {exit} on && /^$/ {exit} on {print}')
-  fi
+  local os=$1 shard=$2 tests=$3 cmd= sh=bash job=macos_job
+  if [ "$os" = linux ]; then sh=sh job=linux_job; fi
+  cmd=$($job | awk '/^      - name: Run the script test harness/ {s=1} s && /^        run: \|/ {on=1; next} on && /^      - / {exit} on && /^$/ {exit} on {print}')
   [ -n "$cmd" ] || fail "no test command in the $os job"
   cmd=${cmd//'${{ matrix.shard }}'/$shard}
-  mkdir -p home
-  (cd checkout && HOME="$TEST_TMPDIR/home" GIT_CONFIG_GLOBAL="$TEST_TMPDIR/home/.gitconfig" TESTS="$tests" bash -ec "$cmd" 2>&1)
+  mkdir -p home bin
+  printf '#!/bin/sh\nshift 3\nexec "$@"\n' >bin/sudo
+  printf '#!/bin/sh\n' >bin/chown
+  chmod +x bin/sudo bin/chown
+  (cd checkout && PATH="$TEST_TMPDIR/bin:$PATH" HOME="$TEST_TMPDIR/home" GIT_CONFIG_GLOBAL="$TEST_TMPDIR/home/.gitconfig" \
+    GITHUB_WORKSPACE=. TESTS="$tests" "$sh" -ec "$cmd" 2>&1)
 }
 
 # fixture_checkout: a checkout with the harness, and two test files whose three
@@ -287,5 +289,26 @@ test_a_selection_smaller_than_the_shard_count_leaves_no_red_shard() {
       assert_eq 0 "$rc" "$os shard $i/3: $out"
     done
     assert_eq b1 "$(cat log)" "$os: the one selected test ran once"
+  done
+}
+
+# On Linux, shard 1 also runs all of tests/ in its own step, so the harness step
+# leaves a selection's repo-level files to it.
+test_a_selected_repo_level_test_runs_once_on_linux() {
+  local i= out= rc= own=
+  fixture_checkout
+  mkdir checkout/tests
+  printf 'test_1() { echo own >>"%s/log"; }\n' "$TEST_TMPDIR" >checkout/tests/own.test.sh
+  own=$(linux_job | sed -n 's/^        run: sudo -u tester -H bash \(.*run.sh tests\)$/\1/p')
+  [ -n "$own" ] || fail "no command for this repo's own tests"
+  for selection in "tests/own.test.sh plugins/artisan-agent/tests/b.test.sh" tests/own.test.sh; do
+    : >log
+    for i in 1 2 3; do
+      rc=0; out=$(run_test_step linux "$i" "$selection") || rc=$?
+      assert_eq 0 "$rc" "shard $i/3 of $selection: $out"
+    done
+    out=$(cd checkout && bash $own 2>&1) || fail "the own-tests step: $out"
+    assert_eq 1 "$(grep -c own log)" "the selected repo-level test runs once ($selection)"
+    assert_eq 0 "$(grep -c unselected log || true)" "no unselected test runs ($selection)"
   done
 }

@@ -107,7 +107,8 @@
 #
 # Exit status: 0 when every test passes (flaky and quarantined ones aside),
 # 1 when any fails, 2 when no tests
-# were found (an empty suite is never reported green).
+# were found (an empty suite is never reported green; an empty --shard share of
+# a --files selection is not one).
 #
 # Portable to bash 3.2 (macOS) and Linux.
 
