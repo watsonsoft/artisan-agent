@@ -44,7 +44,7 @@ fill() {
   repo=$(jq -r '.repo // ""' <<<"$in")
   while IFS= read -r t; do
     [ -n "$t" ] && [ -n "$repo" ] && command -v gh >/dev/null 2>&1 || continue
-    issue=$(gh issue view "$t" -R "$repo" --json title,body,comments </dev/null 2>/dev/null) || continue
+    issue=$(limited 30 gh issue view "$t" -R "$repo" --json title,body,comments </dev/null 2>/dev/null) || continue
     title=$(jq -r '.title // ""' <<<"$issue") || continue
     criteria=$(printf '%s\n' "$issue" | python3 -I "$SCRIPT_DIR/lib/criteria.py" ticket 2>/dev/null | jq -c .criteria) || criteria='[]'
     in=$(jq -c --arg t "$t" --arg title "$title" --argjson c "${criteria:-[]}" '
@@ -90,7 +90,7 @@ cmd_check() {
         "${ARTISAN_SAME_BEHAVIOUR_CLAUDE_BIN:-${ARTISAN_CLAUDE_BIN:-claude}}" -p --model "$model" --max-budget-usd "$budget" \
         --output-format json "${HEADLESS_ARGS[@]}" --tools "" --disable-slash-commands 2>/dev/null ) ) || rc=$?
   rm -rf "$work"
-  local subtype= cost=
+  local subtype=
   subtype=$(jq -r '.subtype // "success"' <<<"$out" 2>/dev/null) || subtype=
   if [ "$subtype" = error_max_budget_usd ]; then not_run "it hit its \$$budget cap"; return 0; fi
   if [ "$rc" -ne 0 ] || [ -z "$subtype" ] || [ -z "$out" ] || [ "$subtype" != success ] \
@@ -98,8 +98,8 @@ cmd_check() {
     not_run "claude failed (exit $rc${subtype:+, $subtype})"
     return 0
   fi
-  jq -c --argjson in "$in" '
-    [$in.tickets[].ticket] as $ids | ($in.focus // null | if . == null then . else tostring end) as $focus
+  jq -c --slurpfile input <(printf '%s' "$in") '
+    $input[0] as $in | [$in.tickets[].ticket] as $ids | ($in.focus // null | if . == null then . else tostring end) as $focus
     | (.total_cost_usd) as $cost
     | (.result // "") | .[index("{"):rindex("}") + 1] | fromjson
     | if (.pairs | type) != "array" then error("no pairs") else . end

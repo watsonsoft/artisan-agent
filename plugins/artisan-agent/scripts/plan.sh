@@ -525,7 +525,7 @@ cmd_build() {
   if [ "$(jq -r .ran <<<"$same")" = false ]; then
     printf 'plan.sh: %s\n' "$("$SCRIPT_DIR/same-behaviour.sh" lines <<<"$same")" >&2
   fi
-  out=$(printf '%s' "$out" | jq --argjson s "$same" '.same_behaviour = $s')
+  out=$(printf '%s' "$out" | jq --slurpfile s <(printf '%s' "$same") '.same_behaviour = $s[0]')
   printf '%s\n' "$out"
 }
 

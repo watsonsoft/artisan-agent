@@ -244,23 +244,33 @@ warn_wide_overlap() {
 }
 
 # same_behaviour_lines ticket title files: the pairs the added ticket makes with
-# the run's queued and in-flight tickets (and ones added but not yet swept in)
-# that change the same behaviour (#995), or the line saying the check did not
-# run. A warning only.
+# the run's queued and in-flight tickets (a returned one is still in flight),
+# and ones added but not yet swept in, that change the same behaviour (#995), or
+# the line saying the check did not run. A warning only: it always returns 0.
 same_behaviour_lines() {
-  local t="$1" cfg= waiting='[]' f= out=
-  cfg=$("$SCRIPT_DIR/config.sh" defaults | jq -c --argjson run "$(get -c '.plan.config.same_behaviour // {}')" '.same_behaviour + $run') || return 0
+  same_behaviour_check "$@" 2>/dev/null \
+    || "$SCRIPT_DIR/same-behaviour.sh" lines <<<'{"ran":false,"why":"the run'"'"'s tickets could not be read"}' || true
+}
+
+# set -e does not reach inside a function called before ||, so each step
+# returns its own failure.
+same_behaviour_check() {
+  local t="$1" cfg= run_cfg= waiting='[]' f= input= out=
+  run_cfg=$(get -c '.plan.config.same_behaviour // {}') || return 1
+  cfg=$("$SCRIPT_DIR/config.sh" defaults | jq -c --slurpfile run <(printf '%s' "$run_cfg") '.same_behaviour + $run[0]') || return 1
   for f in "$RUN_DIR"/levers/add-*.json "$RUN_DIR"/levers/urgent-*.json; do
-    [ ! -f "$f" ] || waiting=$(jq -c --slurpfile r "$f" '. + [$r[0] | {ticket, title, expected_files}]' <<<"$waiting")
+    [ -f "$f" ] || continue
+    waiting=$(jq -c --slurpfile r "$f" '. + [$r[0] | {ticket, title, expected_files}]' <<<"$waiting") || return 1
   done
-  out=$(get -c --arg t "$t" --arg title "$2" --arg files "$3" --argjson waiting "$waiting" '
+  input=$(get -c --arg t "$t" --arg title "$2" --arg files "$3" --slurpfile waiting <(printf '%s' "$waiting") '
       . as $s
-      | [.tickets | to_entries[] | select(.value.status == "queued" or .value.status == "in_flight") | .key as $k
+      | [.tickets | to_entries[] | select(.value.status | IN("queued", "in_flight", "returned")) | .key as $k
          | $s.plan.tickets[$k] // {} | {ticket: $k, title, acceptance, expected_files, blocked_by}] as $open
       | {repo: .repo, focus: $t,
          tickets: ([{ticket: $t, title: $title, expected_files: ($files | split(",") | map(select(. != "")))}]
-                   + $open + [$waiting[] | select(.ticket as $w | $w != $t and all($open[]; .ticket != $w))])}' \
-    | "$SCRIPT_DIR/same-behaviour.sh" check --model "$(jq -r .model <<<"$cfg")" --budget-usd "$(jq -r .budget_usd <<<"$cfg")") || return 0
+                   + $open + [$waiting[0][] | select(.ticket as $w | $w != $t and ($s.tickets | has($w) | not))])}') || return 1
+  out=$("$SCRIPT_DIR/same-behaviour.sh" check --model "$(jq -r .model <<<"$cfg")" \
+    --budget-usd "$(jq -r .budget_usd <<<"$cfg")" <<<"$input") || return 1
   "$SCRIPT_DIR/same-behaviour.sh" lines <<<"$out"
 }
 

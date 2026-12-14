@@ -32,6 +32,25 @@ build() { # [plan.sh build options]
     || fail "build refused the draft: $(cat "$TEST_TMPDIR/err")"
 }
 
+# A run over tickets 1 and 2, with 1 to 3 in the fake tracker.
+lever_run() {
+  make_project
+  export FAKE_GH_DIR="$TEST_TMPDIR/tracker"
+  mkdir -p "$FAKE_GH_DIR"
+  local n=
+  for n in 1 2 3; do
+    jq -n --argjson n "$n" '{number: $n, title: "Ticket \($n)", state: "open", labels: [], body: "## Acceptance criteria\n\n- [ ] criterion of \($n)"}' \
+      >"$FAKE_GH_DIR/issue-$n.json"
+  done
+  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
+  jq -n '{run_id: "r1", repo: "local/sample", integration_branch: "run/r1", scope: ["1", "2"],
+    max_agents: 2, attempts_per_ticket: 2, suite_command: "true", estimate_usd: 0.5, budget_usd: 0.625,
+    tickets: ([1, 2] | map({key: "\(.)", value: {title: "Ticket \(.)", model: "claude-sonnet-5-5", estimate_usd: 0.25,
+      expected: {minutes: 5}, expected_files: ["f\(.).sh"], caps: {max_budget_usd: 0.5, max_turns: 20, deadline_seconds: 120}}}) | from_entries)}' \
+    >"$TEST_TMPDIR/plan.json"
+  "$SCRIPTS/state.sh" init "$RUN_DIR" "$TEST_TMPDIR/plan.json"
+}
+
 test_the_plan_shows_a_pair_with_its_recommendation_and_stays_approvable() {
   make_project
   stub_claude "Here they are:
@@ -85,21 +104,7 @@ test_a_pair_naming_no_ticket_of_the_plan_is_dropped() {
 }
 
 test_lever_add_shows_a_pair_between_the_added_ticket_and_a_queued_one() {
-  make_project
-  export FAKE_GH_DIR="$TEST_TMPDIR/tracker"
-  mkdir -p "$FAKE_GH_DIR"
-  local n=
-  for n in 1 2 3; do
-    jq -n --argjson n "$n" '{number: $n, title: "Ticket \($n)", state: "open", labels: [], body: "## Acceptance criteria\n\n- [ ] criterion of \($n)"}' \
-      >"$FAKE_GH_DIR/issue-$n.json"
-  done
-  PATH="$TESTS_DIR/fixtures/fake-gh:$PATH"
-  jq -n '{run_id: "r1", repo: "local/sample", integration_branch: "run/r1", scope: ["1", "2"],
-    max_agents: 2, attempts_per_ticket: 2, suite_command: "true", estimate_usd: 0.5, budget_usd: 0.625,
-    tickets: ([1, 2] | map({key: "\(.)", value: {title: "Ticket \(.)", model: "claude-sonnet-5-5", estimate_usd: 0.25,
-      expected: {minutes: 5}, expected_files: ["f\(.).sh"], caps: {max_budget_usd: 0.5, max_turns: 20, deadline_seconds: 120}}}) | from_entries)}' \
-    >"$TEST_TMPDIR/plan.json"
-  "$SCRIPTS/state.sh" init "$RUN_DIR" "$TEST_TMPDIR/plan.json"
+  lever_run
   stub_claude '{"pairs": [{"tickets": ["3", "2"], "recommendation": "fold", "why": "one fix"}, {"tickets": ["1", "2"], "recommendation": "fold"}]}'
   local out=; out=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh)
   assert_contains "$out" "Add #3"
@@ -111,4 +116,29 @@ test_lever_add_shows_a_pair_between_the_added_ticket_and_a_queued_one() {
   out=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh --approve)
   assert_eq 1 "$(grep -c 'same-behaviour check did not run' <<<"$out")"
   assert_contains "$out" "recorded: #3"
+}
+
+# A request file the sweep has applied stays in levers/: its ticket is compared
+# by its status in the run, never as one still to come.
+test_lever_add_compares_only_tickets_that_are_queued_or_in_flight() {
+  lever_run
+  mkdir -p "$RUN_DIR/levers"
+  echo '{"ticket": "1", "title": "Ticket 1", "expected_files": ["f1.sh"]}' >"$RUN_DIR/levers/add-1.json"
+  jq '.tickets["1"].status = "merged" | .tickets["2"].status = "returned"' "$RUN_DIR/state.json" >"$TEST_TMPDIR/state.tmp"
+  cp "$TEST_TMPDIR/state.tmp" "$RUN_DIR/state.json"
+  stub_claude '{"pairs": []}'
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh >/dev/null
+  local in=; in=$(cat "$TEST_TMPDIR/stub-claude.in")
+  assert_contains "$in" "## Ticket 2:"
+  case "$in" in *"## Ticket 1:"*) fail "compared a merged ticket" ;; esac
+}
+
+test_lever_add_says_the_check_did_not_run_when_it_cannot_read_a_request() {
+  lever_run
+  mkdir -p "$RUN_DIR/levers"
+  echo 'not json' >"$RUN_DIR/levers/add-9.json"
+  stub_claude '{"pairs": []}'
+  local out=; out=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh 2>/dev/null) \
+    || fail "add failed over the check"
+  assert_eq 1 "$(grep -c 'same-behaviour check did not run' <<<"$out")"
 }
