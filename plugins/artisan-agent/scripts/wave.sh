@@ -1492,7 +1492,7 @@ cmd_dispatch() {
       [ "$lost" = false ] || wip_why="was lost and requeued"
       [ "$steered" = false ] || wip_why="was stopped and steered"
       if git -C "$prev" add -A >/dev/null 2>&1 \
-        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
+        && git -C "$prev" commit -q --no-verify -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
                       commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
       else

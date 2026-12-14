@@ -901,6 +901,9 @@ test_a_retry_after_a_blocked_worker_commits_its_uncommitted_work() {
   wt=$(state_get '.tickets["1"].worktree')
   kill_test_processes
   echo half >"$wt/half.txt"
+  # A hook that rejects half-finished work must not block the retry either.
+  printf '#!/bin/sh\n[ ! -e half.txt ]\n' >"$PROJECT/.git/hooks/pre-commit"
+  chmod +x "$PROJECT/.git/hooks/pre-commit"
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
   "$SCRIPTS/wave.sh" block "$RUN_DIR" 1 "the worker ended blocked"
   "$SCRIPTS/lever.sh" decide "$RUN_DIR" 1 retry --note "Carry on" >/dev/null
