@@ -219,14 +219,8 @@ test_the_tests_input_is_declared_empty_by_default_and_runs_the_selection_through
   assert_contains "$decl" "default: ''" "the tests input defaults to empty"
   assert_contains "$decl" "required: false" "the tests input is optional"
   assert_eq 2 "$(grep -c 'TESTS: ${{ inputs.tests }}' "$WORKFLOW")" "the Linux and macOS test steps read the input"
-  assert_eq 2 "$(grep -c -e '--files \$TESTS' "$WORKFLOW")" "both run the selection through run.sh --files"
+  assert_eq 2 "$(grep -c -F -e '${TESTS:+--files $TESTS}' "$WORKFLOW")" "both run the selection through run.sh --files"
   assert_contains "$(grep '^run-name:' "$WORKFLOW")" "tests={1}" "the run name shows the tests input"
-}
-
-# A selection runs once, in shard 1; the full suite is unchanged when the input is empty.
-test_an_empty_tests_input_runs_the_sharded_suite_and_a_selection_runs_in_shard_one_only() {
-  assert_eq 2 "$(grep -c -e '-z "\$TESTS"' "$WORKFLOW")" "both test steps branch on an empty input"
-  assert_eq 2 "$(grep -c -e '\${{ matrix.shard }} = 1' "$WORKFLOW")" "both run a selection in shard 1 only"
 }
 
 # --- the recorded checks run these tests too (#821) ---
@@ -238,4 +232,60 @@ test_a_recorded_check_runs_this_repos_own_tests() {
   recorded=$("$PLUGIN_ROOT/scripts/checks.sh" list --dir "$REPO_ROOT")
   grep -qx 'bash plugins/artisan-agent/tests/run.sh tests' <<<"$recorded" \
     || fail "no recorded check runs the repo-level tests/: $recorded"
+}
+
+# --- a selection is split across the shards (#994) ---
+
+# run_test_step os shard tests: run that job's own test command, as the
+# workflow spells it, for one shard, in a scratch checkout holding the harness
+# and the fixture tests. HOME is scratch too: the step writes git's config.
+run_test_step() {
+  local os=$1 shard=$2 tests=$3 cmd=
+  if [ "$os" = linux ]; then
+    cmd=$(linux_job | sed -n "s/^ *sudo -u tester .* bash -c '\(.*\)'\$/\1/p")
+  else
+    cmd=$(macos_job | awk '/^      - name: Run the script test harness/ {s=1} s && /^        run: \|/ {on=1; next} on && /^      - / {exit} on && /^$/ {exit} on {print}')
+  fi
+  [ -n "$cmd" ] || fail "no test command in the $os job"
+  cmd=${cmd//'${{ matrix.shard }}'/$shard}
+  mkdir -p home
+  (cd checkout && HOME="$TEST_TMPDIR/home" GIT_CONFIG_GLOBAL="$TEST_TMPDIR/home/.gitconfig" TESTS="$tests" bash -ec "$cmd" 2>&1)
+}
+
+# fixture_checkout: a checkout with the harness, and two test files whose three
+# tests each log their own run.
+fixture_checkout() {
+  local dir=checkout/plugins/artisan-agent/tests
+  mkdir -p "$dir"
+  cp "$TESTS_DIR/run.sh" "$TESTS_DIR/lib.sh" "$dir/"
+  printf 'test_1() { echo a1 >>"%s/log"; }\ntest_2() { echo a2 >>"%s/log"; }\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$dir/a.test.sh"
+  printf 'test_1() { echo b1 >>"%s/log"; }\n' "$TEST_TMPDIR" >"$dir/b.test.sh"
+  printf 'test_1() { echo unselected >>"%s/log"; }\n' "$TEST_TMPDIR" >"$dir/c.test.sh"
+}
+
+test_a_selection_runs_each_named_test_once_spread_across_the_shards() {
+  local os= i= out= rc= t=plugins/artisan-agent/tests
+  fixture_checkout
+  for os in linux macos; do
+    : >log
+    for i in 1 2 3; do
+      rc=0; out=$(run_test_step "$os" "$i" "$t/a.test.sh $t/b.test.sh") || rc=$?
+      assert_eq 0 "$rc" "$os shard $i/3: $out"
+      assert_contains "$out" "1 passed, 0 failed" "$os shard $i/3 runs its share"
+    done
+    assert_eq "a1 a2 b1" "$(sort log | tr '\n' ' ' | sed 's/ $//')" "$os: each selected test ran once"
+  done
+}
+
+test_a_selection_smaller_than_the_shard_count_leaves_no_red_shard() {
+  local os= i= out= rc=
+  fixture_checkout
+  for os in linux macos; do
+    : >log
+    for i in 1 2 3; do
+      rc=0; out=$(run_test_step "$os" "$i" plugins/artisan-agent/tests/b.test.sh) || rc=$?
+      assert_eq 0 "$rc" "$os shard $i/3: $out"
+    done
+    assert_eq b1 "$(cat log)" "$os: the one selected test ran once"
+  done
 }

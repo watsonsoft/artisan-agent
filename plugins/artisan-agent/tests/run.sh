@@ -2,7 +2,7 @@
 # Script test harness for the pipeline's scripts.
 #
 # Usage: tests/run.sh [-j N] [--shard i/n] [--rerun-failed] [--guard] [dir]
-#        tests/run.sh [-j N] [--rerun-failed] --files FILE...
+#        tests/run.sh [-j N] [--shard i/n] [--rerun-failed] --files FILE...
 #        tests/run.sh --check-quarantine [dir]
 #
 #   -j N         run up to N tests at once, one test per job (default 1).
@@ -12,7 +12,7 @@
 #   --shard i/n  run only every n-th test, starting at the i-th (1 <= i <= n),
 #                of the full ordered list of tests, so n machines can split
 #                the suite. A shard that gets no test exits 2 like an empty
-#                suite. Combines with -j.
+#                suite, except with --files (below). Combines with -j.
 #   --rerun-failed
 #                after every test has run, run each failed test once more, on
 #                its own. One that passes is printed on a "FLAKY <file>: <test>"
@@ -37,6 +37,8 @@
 #                --rerun-failed; a file outside the suite folder runs as well.
 #                The quarantine's check that each entry names a test is not
 #                made, since the selection is not the whole suite.
+#                With --shard the selection's tests are split the same way, and
+#                a shard whose share is empty passes (#994).
 #   --check-quarantine
 #                run no test: check that every entry in dir/quarantine.txt
 #                names an open issue (gh issue view; set GH_REPO outside a
@@ -195,7 +197,7 @@ fi
 
 usage() {
   echo "usage: run.sh [-j N] [--shard i/n] [--rerun-failed] [--guard] [dir]" >&2
-  echo "       run.sh [-j N] [--rerun-failed] --files FILE..." >&2
+  echo "       run.sh [-j N] [--shard i/n] [--rerun-failed] --files FILE..." >&2
   echo "       run.sh --check-quarantine [dir]" >&2
   exit 2
 }
@@ -544,7 +546,9 @@ write_junit() {
 junit_out=${TESTS_JUNIT-}
 if [ -z "${TESTS_JUNIT+x}" ] && [ "$suite_dir" = "$TESTS_DIR" ] && [ -z "$files_only$guard_only" ]; then junit_out=$TESTS_DIR/results/junit.xml; fi
 [ -z "$junit_out" ] || write_junit "$junit_out"
-if [ "$total" -eq 0 ]; then
+# A selection split across shards (#994) can be smaller than the shard count:
+# a shard whose share is empty has nothing to run, and passes.
+if [ "$total" -eq 0 ] && ! { [ -n "$files_only" ] && [ "$n_run" -eq 0 ] && [ "$k" -gt 0 ]; }; then
   echo "run.sh: no tests found in $suite_dir" >&2
   exit 2
 fi
