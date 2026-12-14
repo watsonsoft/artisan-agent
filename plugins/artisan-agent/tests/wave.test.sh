@@ -891,6 +891,43 @@ test_start_refuses_when_the_fetch_fails_naming_the_remote() {
   return 0
 }
 
+# A blocked worker's uncommitted work does not block its retry (#982).
+test_a_retry_after_a_blocked_worker_commits_its_uncommitted_work() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=30
+  local wt= status=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wt=$(state_get '.tickets["1"].worktree')
+  kill_test_processes
+  echo half >"$wt/half.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
+  "$SCRIPTS/wave.sh" block "$RUN_DIR" 1 "the worker ended blocked"
+  "$SCRIPTS/lever.sh" decide "$RUN_DIR" 1 retry --note "Carry on" >/dev/null
+  export WORKER_SLEEP=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || status=$?
+  assert_eq 0 "$status" "$(cat "$TEST_TMPDIR/err")"
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+  assert_eq wip-commit "$(state_get '[.events[] | select(.event == "wip-commit")] | last | .event')"
+}
+
+# Off the branch, a WIP commit would go with the worktree (#982).
+test_a_retry_leaves_a_detached_worktree_with_uncommitted_work_in_place() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=30
+  local wt= status=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wt=$(state_get '.tickets["1"].worktree')
+  kill_test_processes
+  git_quiet -C "$wt" checkout --detach
+  echo half >"$wt/half.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "queued"'
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>&1 || status=$?
+  assert_eq 6 "$status"
+  assert_eq half "$(cat "$wt/half.txt")"
+}
+
 test_blocking_a_returned_ticket_queues_a_decision_and_logs_it() {
   setup_wave
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned"'
