@@ -1360,6 +1360,32 @@ test_a_reordered_settings_file_in_the_last_attempts_worktree_does_not_stop_the_r
   wait_for "$RUN_DIR/results/1.2.exit.json" 60
 }
 
+test_a_reordered_settings_file_does_not_keep_a_merged_tickets_worktree() {
+  setup_wave
+  commit_settings
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  verified_ticket_1
+  local wt=
+  wt=$(state_get '.tickets["1"].worktree')
+  echo "$REORDERED_SETTINGS" >"$wt/.claude/settings.json"
+  "$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || fail "$(cat "$TEST_TMPDIR/err")"
+  [ ! -e "$wt" ] || fail "the worker's worktree is still there"
+  assert_eq "1 .claude/settings.json $wt" \
+    "$(state_get '.events[] | select(.event == "settings-restored") | "\(.ticket) \(.file) \(.worktree)"')"
+}
+
+test_a_reordered_settings_file_does_not_block_a_stopped_dispatchs_worktree() {
+  setup_wave
+  commit_settings
+  leftover_dispatch
+  echo "$REORDERED_SETTINGS" >"$LEFTOVER_WT/.claude/settings.json"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err" || fail "$(cat "$TEST_TMPDIR/err")"
+  assert_eq in_flight "$(state_get '.tickets["1"].status')"
+  assert_eq "1 .claude/settings.json $LEFTOVER_WT" \
+    "$(state_get '.events[] | select(.event == "settings-restored") | "\(.ticket) \(.file) \(.worktree)"')"
+  wait_for "$RUN_DIR/results/1.1.exit.json" 60
+}
+
 # #184: the orchestrator's runner judges its exit in its exit hook, so the
 # decision and its event never wait on the chat's `wave.sh wait` or status.
 assert_one_exit_decision_and_event() { # cause

@@ -1379,6 +1379,7 @@ clear_leftover_worktree() {
   esac
   is_attempt_worktree "$wt" "$branch" \
     || die "$wt is in the way of #$t attempt $n and is not its worktree on $branch; not touching it"
+  restore_rewritten_settings "$wt" "$t"
   if ! git -C "$MAIN" worktree remove "$wt" 2>/dev/null; then
     block "$t" "attempt $n's worktree $wt, left by a dispatch that stopped before launching its worker, has uncommitted work"
     state_die 6 "wave.sh: #$t blocked: the worktree $wt a stopped dispatch left has uncommitted work"
@@ -2531,6 +2532,7 @@ finish_gate() {
   note_skipped_gate "$record" "$(jq -nc --arg t "$t" '{ticket: $t}')"
   note_flaky "$record" "$t" "#$t"
   if [ -n "$worker_wt" ] && [ -d "$worker_wt" ]; then
+    restore_rewritten_settings "$worker_wt" "$t"
     git -C "$MAIN" worktree remove "$worker_wt" 2>/dev/null \
       || echo "wave.sh: left $worker_wt in place (it has changes); the merge stands" >&2
   fi
@@ -2800,8 +2802,9 @@ batch_merge_prefix() {
     [ "$(get -r --arg t "$t" '.tickets[$t] | "\(.status) \(.merge_commit)"')" = "merged $c" ] || "$SCRIPT_DIR/state.sh" merge "$RUN_DIR" "$t" "$c"
     record_session_cost "$t" "$(get --arg t "$t" '.merge_batch.attempts[$t]')"
     apply '.tickets[$t].suite = $r' --arg t "$t" --argjson r "$record"
-    :
+    worker_wt=$(get -r --arg t "$t" '.tickets[$t].worktree // ""')
     if [ -n "$worker_wt" ] && [ -d "$worker_wt" ]; then
+      restore_rewritten_settings "$worker_wt" "$t"
       git -C "$MAIN" worktree remove "$worker_wt" 2>/dev/null \
         || echo "wave.sh: left $worker_wt in place (it has changes); the merge stands" >&2
     fi
@@ -3194,18 +3197,23 @@ abandon_gate() {
 # rewrite the project's settings files with their keys reordered (#984). One
 # whose JSON equals HEAD's, in the index and on disk, is restored from HEAD and
 # logged, so it never counts as uncommitted work. Any other change stays.
+# During a merge the disk file is compared with, and restored from, the index,
+# which keeps what the merge staged (#1000).
 restore_rewritten_settings() {
-  local wt="$1" t="$2" f=
+  local wt="$1" t="$2" f= from=HEAD base=HEAD: source=HEAD
+  if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    from= base=: source="the index"
+  fi
   for f in .claude/settings.json .claude/settings.local.json; do
     [ -f "$wt/$f" ] && [ ! -L "$wt/$f" ] || continue
     [ -n "$(git -C "$wt" status --porcelain -- "$f" 2>/dev/null)" ] || continue
-    jq -ne --slurpfile head <(git -C "$wt" show "HEAD:$f" 2>/dev/null) \
+    jq -ne --slurpfile base <(git -C "$wt" show "$base$f" 2>/dev/null) \
       --slurpfile index <(git -C "$wt" show ":$f" 2>/dev/null) --slurpfile disk "$wt/$f" \
-      '($head | length) == 1 and $index == $head and $disk == $head' >/dev/null 2>&1 || continue
-    git -C "$wt" checkout -q HEAD -- "$f" || continue
+      '($base | length) == 1 and $index == $base and $disk == $base' >/dev/null 2>&1 || continue
+    git -C "$wt" checkout -q ${from:+"$from"} -- "$f" || continue
     apply 'event({event: "settings-restored", ticket: $t, file: $f, worktree: $w}; $now)' \
       --arg t "$t" --arg f "$f" --arg w "$wt"
-    echo "wave.sh: restored $f in $wt from HEAD: only its JSON's layout had changed" >&2
+    echo "wave.sh: restored $f in $wt from $source: only its JSON's layout had changed" >&2
   done
 }
 
@@ -3268,6 +3276,7 @@ cmd_resolved() {
       while IFS= read -r -d '' p; do
         if grep -q -E '^(<<<<<<<|>>>>>>>)( |$)' -- "$wt/$p" 2>/dev/null; then markers="$markers$p "; fi
       done < <(jq -j '.[] + "\u0000"' <<<"$pjson")
+      restore_rewritten_settings "$wt" "$t"
       if [ -n "$left" ]; then why="still conflicted: $left"
       elif [ -n "$markers" ]; then why="conflict markers left in ${markers% }"
       elif ! git -C "$wt" diff --quiet; then why="changes left unstaged: $(git -C "$wt" diff --name-only | tr '\n' ' ')"
