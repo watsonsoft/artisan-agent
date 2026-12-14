@@ -515,9 +515,10 @@ test_ws_a_failed_ledger_lookup_says_so_and_runs_the_check() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   mkdir -p "$ARTISAN_RUN_DIR/ledger"
-  # an entry that is no JSON makes checks.sh ledger fail
-  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  # a ledger folder that can't be read makes checks.sh ledger fail
+  chmod 000 "$ARTISAN_RUN_DIR/ledger"
   ws_run
+  chmod 755 "$ARTISAN_RUN_DIR/ledger"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "worker-suite.sh: ledger lookup failed for ./suite.sh"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the check did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
 }
@@ -528,8 +529,9 @@ test_ws_each_failed_lookup_of_several_checks_is_said_a_ci_only_one_included() {
   git -C "$W" commit -q -am "two checks, one for CI"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   mkdir -p "$ARTISAN_RUN_DIR/ledger"
-  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  chmod 000 "$ARTISAN_RUN_DIR/ledger"
   ws_run
+  chmod 755 "$ARTISAN_RUN_DIR/ledger"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for ./suite.sh"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for echo e2e ok"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
