@@ -86,7 +86,7 @@ plugins/artisan-agent/tests/run.sh --check-quarantine [dir]
 With no `dir` it runs every test in `tests/`. Options:
 
 - `-j N` runs up to N tests at once. Output order, format and exit status are those of a serial run.
-- `--shard i/n` runs only every n-th test, starting at the i-th, so n machines split the suite between them. A shard with no test exits 2.
+- `--shard i/n` runs only every n-th test, starting at the i-th, so n machines split the suite between them. A shard with no test exits 2, except with `--files`: the named files' tests are split across the shards, and a shard whose share is empty passes.
 - `--rerun-failed` runs each failed test once more on its own. One that then passes is printed on a `FLAKY` line and doesn't fail the suite.
 - `--check-quarantine` runs no test: it checks that every entry in `tests/quarantine.txt` names an open issue.
 

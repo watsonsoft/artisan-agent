@@ -44,3 +44,18 @@ test_files_a_file_the_selection_names_twice_runs_once() {
   local out=; out=$("$RUN" --files suite/a.test.sh suite/a.test.sh 2>&1)
   assert_contains "$out" "1 passed, 0 failed"
 }
+
+# A selection split across a matrix (#994): --shard divides the files' tests,
+# and a selection smaller than the matrix leaves a shard with nothing to do.
+test_shards_of_a_selection_run_each_test_once_and_an_empty_share_is_green() {
+  mkdir suite
+  printf 'test_one() { echo ran-one >>"%s/log"; }\n' "$PWD" >suite/a.test.sh
+  printf 'test_two() { echo ran-two >>"%s/log"; }\n' "$PWD" >suite/c.test.sh
+  local i= out= rc=
+  for i in 1 2 3; do
+    rc=0; out=$("$RUN" --shard "$i/3" --files suite/a.test.sh suite/c.test.sh 2>&1) || rc=$?
+    assert_eq 0 "$rc" "shard $i/3 of a two-test selection: $out"
+  done
+  assert_contains "$out" "0 passed, 0 failed" "the empty shard says it ran nothing"
+  assert_eq "ran-one ran-two" "$(sort log | tr '\n' ' ' | sed 's/ $//')" "each test ran exactly once"
+}
